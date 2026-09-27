@@ -1,0 +1,28 @@
+{
+  "formatVersion": 1,
+  "plugins": {
+    "arena": {
+      "artifact": "artifacts/plugins/arena.plugin.schema.json",
+      "generatedBinding": "sdks/typescript/examples/arena.generated.ts",
+      "version": "1.0.0",
+      "schemaSha256": "d1ff9ebf01f05b5c28977c43731f142f567f7aa26d153ae20a2e58bf39b0bce7",
+      "protocolVersion": 1,
+      "codecProfile": "plugin-v1-decimal-int64",
+      "modules": [
+        "arena.movement"
+      ]
+    },
+    "route-rush": {
+      "artifact": "artifacts/plugins/route-rush.plugin.schema.json",
+      "generatedBinding": "sdks/typescript/examples/route-rush.generated.ts",
+      "version": "1.0.0",
+    "schemaSha256": "8a1ff8184f419ede1840989c99852fd4c2facd7abc6969383c2471af347c2a11",
+      "protocolVersion": 1,
+      "codecProfile": "plugin-v1-decimal-int64",
+      "modules": [
+        "route-rush.delivery",
+        "route-rush.world"
+      ]
+    }
+  }
+}

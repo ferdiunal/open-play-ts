@@ -1,0 +1,301 @@
+# Open Play TypeScript SDK — v0 + SPEC-0054
+
+**Durum:** SPEC-0015'in v0 REST yüzeyi korunuyor; SPEC-0054 S1–S5 çekirdeği (player cookie/session, plugin codegen ve typed binding, command journal, browser adapter, authenticated generic realtime), generic public-query/`GameClient` composition yüzeyi ve backend'den bağımsız paket kalite kapıları uygulandı. Google OAuth authorize başlangıcı ve callback/session completion typed olarak hazırdır; provider doğrulaması, state/nonce/PKCE ve gerçek session kanıtı backend'e aittir. S6 RouteRush ürün geçişi, S7 parity ve gerçek izole backend/browser kanıtı henüz açık; bu nedenle P0 spec kapanışı iddia edilmez. Paket `@ferdiunal/open-play-ts` adıyla GitHub Packages'a tag tabanlı Actions akışıyla yayımlanır. C#/Unity uygulanmadı ve açık backlog olarak kalır.
+
+## Gereksinimler ve yerel geliştirme
+
+Node **22+**, ESM, Fetch/AbortController/BigInt destekli modern tarayıcı. Browser/oyun girişleri `@ferdiunal/open-play-ts`, `/player`, `/game`, `/realtime` ve `/browser`; Node-only codegen/CLI `/codegen` altındadır. Pin'ler: lossless-json **4.3.1**, TypeScript **5.9.3**, Node tipleri **22.20.1**, esbuild **0.28.2**. İlk kurulum/lockfile üretimi ortamın owner onayına tabidir; kapılar paket indirmez, eksik bağımlılığı skip etmez.
+
+```bash
+# Bu dizinde, kurulum onayından sonra:
+npm install --ignore-scripts --no-audit --no-fund
+npm run build
+npm run typecheck
+npm test
+npm run test:browser
+```
+
+Lockfile oluştuktan sonraki tekrarlanabilir kurulum `npm ci --ignore-scripts --no-audit --no-fund` ile yapılır. Browser testi gerçek yerel Chromium gerektirir; test sırasıyla `CHROMIUM_BIN`, `chromium`, `chromium-browser`, `google-chrome` ve `google-chrome-stable` adaylarını dener. Paket bu aşamada npm'de yayımlanmış değildir; oyun build'i bu yerel pakete bağlanır/bundle eder.
+
+## Kapsam: 45 aktif operasyon
+
+Kaynak support matrisi `contract/support.json` içinde 45 operasyon taşır: SPEC-0015'ten 25 core ve SPEC-0029'dan 20 klan operasyonu. Tarihsel SPEC-0015 kanıtlarındaki 25 sayısı yalnız core dilimini ifade eder.
+
+| Alan | Metotlar |
+| --- | --- |
+| Trait | createTrait |
+| Definition | createDefinition, getDefinition |
+| Curve | upsertLevelCurve, getLevelCurve |
+| Karakter | createCharacter, listCharacters, getCharacter, deleteCharacter, executeCommand, getCharacterStats |
+| Tarihçe | listCharacterEvents, getCharacterTimeline, getCharacterStateAt |
+| Rule | createRule, listRules, getRule, deleteRule, enableRule, disableRule, dryRunRule |
+| Webhook kayıt | createWebhook, listWebhooks, getWebhook, deleteWebhook |
+| Klan | listClans, createClan, getClan, updateClan, getClanSettings, updateClanSettings, getClanInvite, respondClanInvite, getClanApplication, resolveClanApplication, createClanInvite, createClanApplication, leaveClan, kickClanMember, setClanMemberRole, transferClanLeadership, disbandClan, depositClanTreasury, withdrawClanTreasury, addClanXp |
+
+`executeCommand` yedi gerçek Command varyantını taşır; modifier/progression/rollback için hayali endpoint yoktur. Webhook rotate/update ucu yoktur; delete + create mevcut backend davranışıdır. Webhook event filtresi backend'in character **ve store** olay kümesini korur; bu, mağaza SDK endpoint'i teslimi değildir. Yeni player auth ve generic realtime alt girişleri SPEC-0054 kapsamındadır; commerce/admin, gRPC ve webhook teslimat worker'ı bu paketin kapsamı dışındadır.
+
+## Oyun/client örneği
+
+```ts
+import { CrxClient, CrxError } from '@ferdiunal/open-play-ts';
+
+// Değerleri uygulamanın güvenli configuration katmanı sağlar.
+// Server key'i tarayıcıya veya oyun build'ine ASLA gömmeyin.
+const sdk = new CrxClient({ baseUrl, apiKey: clientApiKey });
+const character = await sdk.getCharacter({ path: { id: characterId } });
+try {
+  const response = await sdk.executeCommand({
+    path: { id: character.id },
+    body: { type: 'set_flag', key: 'tutorial_seen', value: true },
+    headers: {
+      'Idempotency-Key': crypto.randomUUID(),
+      'If-Match': character.version.toString(),
+    },
+  });
+  const version: bigint = response.version;
+} catch (error) {
+  if (error instanceof CrxError) {
+    // kind/status/attempts güvenli metadata; anahtar, URL veya body loglanmaz.
+    handleSdkFailure(error.kind, error.status);
+  } else throw error;
+}
+```
+
+**API key ≠ player session ≠ offline access JWT.** Core AuthScope ortamı API key'den çözer; bu istemci yeni environment/session header'ı icat etmez. Client key ile izinli command `set_flag`'dir; diğer altı command server-key gerektirir. Yönetim/setup işleri backend'de server-key ile yapılır. Kontrol backend'in yetki kapısındadır; aynı TypeScript tipine sahip olmak izin sağlamaz. `examples/game.ts` derlenen client örneğidir.
+
+## Oyuncu, plugin ve realtime örneği
+
+Oyuncu façade'ı cookie jar'ını kullanır; session/refresh/token gövdesi public state'e veya journal'a girmez. IndexedDB açık bir tercihtir; SSR/Node tarafında `journal: 'memory'` seçimi yapılmalıdır.
+
+```ts
+import { CrxError, ErrorKind } from '@ferdiunal/open-play-ts';
+import { createPlayerClient } from '@ferdiunal/open-play-ts/player';
+import { createBrowserAdapter } from '@ferdiunal/open-play-ts/browser';
+import { ArenaBinding } from './generated/arena.js'; // plugin artifact'ından üretilir
+
+const browser = createBrowserAdapter({ journal: 'indexeddb', allowMemoryFallback: false });
+const client = createPlayerClient({ baseUrl, environmentId, browser });
+await client.session.restore(); // session yoksa signedOut; guest yaratmaz
+if (client.session.state.status !== 'authenticated') {
+  await client.session.signInEmail({ email, password });
+}
+
+const arena = client.plugin(ArenaBinding);
+const action = await arena.commands.claim.prepare(
+  { offerId }, // operation ve alanlar ArenaBinding artifact'ına göre typed'dır
+  { expectedVersion },
+);
+try {
+  const receipt = await action.send();
+  renderReceipt(receipt);
+} catch (error) {
+  if (error instanceof CrxError && error.kind === ErrorKind.UnknownOutcome) {
+    // Lookup gerçek B3 resultPath'i kullanır; yeni key üretilmez.
+    const outcome = await action.lookup();
+    if (outcome.status === 'committed') renderReceipt(outcome.result);
+    else if (outcome.status === 'notFound') renderReceipt(await action.resume()); // exact aynı key
+    else renderUnresolved(outcome.status); // pending/expired/rejected: kör replay yok
+  } else throw error;
+}
+
+const connection = await client.realtime.connect();
+const scene = await connection.join(arena.modules.driving, { sceneId });
+const unsubscribe = scene.on(arena.modules.driving.state, (snapshot) => render(snapshot));
+await scene.input.send({ throttle: 10 }); // strict input; generated schema doğrular
+unsubscribe();
+await scene.leave();
+await client.session.logout(); // server logout; dispose yalnız local kaynakları kapatır
+await client.dispose();
+await browser.dispose();
+```
+
+`scene.resume()` aynı subscription'ı tekrar bağlar; reconnect sırasında ticket yenilenir, cursor/epoch ve full snapshot bariyeri SDK tarafından yönetilir. Latest state microtask içinde coalesce edilebilir; strict input replay edilmez, signal best-effort'tur. `claim`, `driving`, `offerId` ve `sceneId` burada örnektir; gerçek adlar generated plugin artifact'ından gelir.
+
+`CommandHandle.lookup()` sonucu oyun-bağımsız bir `committed | pending | rejected | notFound | expired` discriminated union'dır. `committed` response schema ile decode edilir; `pending`, `rejected` ve `expired` aynı command'ı tekrar göndermez. `notFound`, backend B3 sözleşmesi exact-key replay'e izin veriyorsa yalnız aynı idempotency key ile `resume()` kapısını açar. Gerçek result endpoint'i descriptor'ın `resultPath` alanından generated binding ile gelir; SDK RouteRush endpoint'i uydurmaz.
+
+### Oyun-bağımsız `GameClient` ve public query
+
+`GameClient` RouteRush'a veya belirli bir oyun motoruna ait değildir. Bir `PlayerClient`, private/public generated binding'ler ve tek realtime sahibi aynı lifecycle altında tutulur. Binding pin'i plugin id, exact schema hash, protocol major ve codec profile alanlarını doğrular; semver veya oyun adı tek başına yeterli değildir.
+
+```ts
+import { createGameClient } from '@ferdiunal/open-play-ts';
+import { createBrowserAdapter } from '@ferdiunal/open-play-ts/browser';
+import { GameBinding } from './generated/game.js';
+
+const browser = createBrowserAdapter({ journal: 'indexeddb', allowMemoryFallback: false });
+const game = createGameClient({
+  playerOptions: { baseUrl, environmentId, auth: { mode: 'cookie' }, browser },
+});
+
+await game.session.restore();
+
+// Yalnız artifact'ında access: 'public' ilan edilen GET query'ler görünür;
+// session, CSRF, journal ve command/module yüzeyi kullanılmaz.
+const publicGame = game.publicPlugin(GameBinding, {
+  pluginId: 'game',
+  schemaSha256: GAME_SCHEMA_SHA256,
+  protocolVersion: 1,
+  codecProfile: 'plugin-v1-decimal-int64',
+  version: '1.0.0',
+});
+const catalogue = await publicGame.queries.publicCatalogue({});
+
+const privateGame = game.plugin(GameBinding, {
+  pluginId: 'game',
+  schemaSha256: GAME_SCHEMA_SHA256,
+  protocolVersion: 1,
+  codecProfile: 'plugin-v1-decimal-int64',
+  version: '1.0.0',
+});
+const command = await privateGame.commands.updateProfile.prepare({ displayName });
+await command.send();
+
+await game.dispose();
+await browser.dispose();
+```
+
+`publicGame.queries` compile-time olarak yalnız public query anahtarlarını taşır; private query runtime'da da capability hatası verir. `publicPlugin` anonymous çalışabilir, ancak public read player session veya guest yaratmaz. `dispose()` child binding'leri ve GameClient'ın sahip olduğu PlayerClient'ı kapatır; server logout için ayrıca `game.session.logout()` çağrılır. Dışarıdan verilen `PlayerClient` GameClient tarafından sahiplenilmez.
+
+### Google OAuth başlangıcı
+
+SDK provider motoru, Google credential'ı veya callback/session exchange'i sahiplenmez. Hazır Open Play auth backend'inden güvenli authorize URL'i almak için provider adı sabitlenmiş convenience method kullanılabilir:
+
+```ts
+const callbackUrl = `${location.origin}/auth/callback`;
+const { url, state } = await client.session.startGoogleOAuth(callbackUrl);
+// state kısa ömürlü callback akışında uygulamanın auth katmanına aittir;
+// provider token'ı parse etmeyin veya SDK/player state'ine yazmayın.
+rememberPendingOAuthState(state);
+window.location.assign(url);
+```
+
+Callback route'u aynı browser cookie jar'ı ve canlı PlayerClient ile kodu tamamlar:
+
+```ts
+const code = new URL(location.href).searchParams.get('code');
+const state = new URL(location.href).searchParams.get('state');
+if (!code || !state || state !== readPendingOAuthState()) throw new Error('OAuth callback state missing');
+
+const session = await client.session.completeGoogleOAuth(code, state);
+renderAuthenticatedPlayer(session.playerId);
+```
+
+`completeOAuth({ provider, code, state })` aynı generic yüzeydir. SDK callback yanıt gövdesini auth state'e yükseltmez; yalnız cookie ile doğrulanmış `/v1/auth/session` sonucunu yayınlar. Callback yanıtı kaybolursa code/state yeniden gönderilmez, en fazla bir session probe yapılır ve kesinleşmeyen sonuç `UnknownOutcome` olur. Replay/state/nonce/PKCE doğrulaması, cookie session restore ve guest→registered mapping B1 backend sözleşmesidir; backend kanıtı gelmeden RouteRush readiness `not_ready` kalır.
+
+### Node ve SSR
+
+SDK import'ları SSR'de DOM veya global cookie jar açmaz. Request-local client kullanın; browser adapter gerekiyorsa memory journal'ı açıkça seçin ve aynı instance'ı istekler arasında paylaşmayın:
+
+```ts
+import { createGameClient } from '@ferdiunal/open-play-ts';
+import { createBrowserAdapter } from '@ferdiunal/open-play-ts/browser';
+
+const browser = createBrowserAdapter({ journal: 'memory' });
+const requestClient = createGameClient({
+  playerOptions: { baseUrl: internalApiUrl, environmentId, browser },
+});
+try {
+  await requestClient.session.restore({ signal: request.signal });
+  return requestClient.session.state;
+} finally {
+  await requestClient.dispose();
+  await browser.dispose();
+}
+```
+
+Server/admin key, cookie header ve provider secret'ı browser bundle'ına veya serialized props'a koymayın. `GameClient`'ın request-local kullanımı oyuna değil, her SSR consumer'ına ait lifecycle kuralıdır.
+
+Reload sonrası aynı oyuncu ve schema scope'unda pending command recovery'si journal üzerinden yapılır:
+
+```ts
+const recovered = await arena.resumeCommand(action.key, action.operation);
+```
+
+Journal yalnız payload policy izin veriyorsa canonical request taşır; sensitive/reference-only komutlarda credential, ticket ve resume capability saklanmaz. Expired, foreign veya fingerprint'i değişmiş kayıtlar güvenli storage hatasıyla durur.
+
+## Sayılar ve JSON
+
+- i64/u64 alanları **bigint**; 32-bit alanlar sınır kontrollü **number**. `seed` u64, version/state/stat/command değerleri i64; dry-run node_cost u64'dür.
+- `9007199254740993n` wire'da `9007199254740993` JSON number olur, string'e dönüşmez. Güvensiz JS number ve yanlış sayı türü istek öncesinde reddedilir.
+- Dinamik `JsonValue` integer token'ları bigint; ondalık/exponent token'ları `LosslessNumber` olarak kayıpsız tutulur. Ondalık girdisi `new LosslessNumber('0.1234567890123456789')` olabilir.
+- `JSON.parse`/`JSON.stringify` ile SDK payload'ını yeniden dolaştırmayın. `parseJson`, `stringifyJson`, `encodeModel`, `decodeModel` kullanın. JSON.stringify(bigint) zaten hata verir; Number(...) dönüşümü veri kaybedebilir.
+- `null`, eksik alan, enum discriminant ve required sözleşmesi korunur. DTO unknown alanları serde davranışına uygun data olarak kalır; request path/query/header zarfındaki bilinmeyen alan reddedilir.
+- JSON nesneleri null-prototype kayıtlarına açılır; `__proto__`, `constructor` ve kaçışlı anahtarlar own-data olarak korunur. Tüm yinelenen decoded anahtarlar (aynı değer dahil) reddedilir; native JSON.parse yalnız string token çözümünde kullanılır, sayılarda kullanılmaz.
+- Sınırlar: varsayılan JSON 2 MiB, derinlik 96, node sayısı 200.000. Getter/toJSON, prototype nesneleri, cycle, sparse array ve sembol girdileri çalıştırılmaz. Anahtarlar kod veya dosya yolu değildir.
+
+## Timeout, retry, hata ve pagination
+
+`ClientOptions`: baseUrl/apiKey, opsiyonel fetch/timeoutMs/maxRetries/maxResponseBytes. RequestOptions: signal/timeoutMs/maxRetries. Varsayılan toplam istek süresi **15 s**, retry **2**; retry üst sınırı 5, timeout üst sınırı 120 s. JSON response varsayılan 2 MiB, yapılandırılabilir üst sınır 16 MiB.
+
+- HTTPS zorunlu; yerel geliştirmede localhost/127.0.0.1/[::1] HTTP. URL credentials/query/fragment, dot-segment path ve header injection reddedilir.
+- Redirect `error`, credentials `omit`, cache `no-store`, referrer `no-referrer`. API key sadece Authorization'dadır; error/private debug gösteriminde yoktur.
+- Retry yalnız okuma GET ve **gerçekten verilmiş aynı Idempotency-Key** ile command içindir. Payload/URL/header ilk fetch'ten önce kopyalanır; denemeler arasında değişmez.
+- Geçici 408/429/500/502/503/504 ve güvenli işlemde ağ hatası sınırlı exponential backoff'a girer. Retry-After toplam deadline içindedir. **409/422 tekrar edilmez.** Create/delete/rule/webhook yazımı otomatik tekrarlanmaz; kayıp cevapta kör create tekrarı yapmayın. Realtime ticket isteği ve response-body/CSRF bekleyişi de 5 saniyeyi aşmayan injected auth deadline ile sınırlıdır.
+- Rollback hedefi **1..<current** olmalıdır; create yanıtı version=0 olduğundan geçerli hedef değildir. SDK bu domain kuralını sunucudan değiştirmez; geçersiz hedef HTTP 400, geçerli rollback yeni event ve ileri versiyon üretir.
+- If-Match backend gibi nonnegative i64 decimal/quoted decimal'dir. Rollback backend'de bu başlığı parse eder ama kendi version pin'ini kullanır; SDK davranışı değiştirmez.
+- CrxError: `kind`, `status`, `attempts`; HTTP hata metni, fetch cause, response body ve credentials dışarı verilmez. 204 sonucu `undefined`'dır. Caller abort reason'ı taşınmaz.
+
+```ts
+const abort = new AbortController();
+for await (const character of sdk.iterateListCharacters(
+  { query: { definition: definitionKey, limit: 50 } },
+  { signal: abort.signal, maxPages: 100 },
+)) {
+  consume(character);
+  if (enough()) break; // yeni sayfa istenmez
+}
+```
+
+Diğer iterator'lar: iterateListCharacterEvents, iterateGetCharacterTimeline, iterateListRules, iterateListWebhooks. Cursor opaque'dir; çevirmeyin. Döngü, boş next cursor veya maxPages tükenmesi sessiz truncation değil `pagination` hatasıdır. Limit wire'da u32; backend 1..200 aralığına clamp eder.
+
+## `crx types generate`
+
+Node-only `@ferdiunal/open-play-ts/codegen` browser girişinden ayrıdır. Girdi, GET definition'dan **lossless** kaydedilmiş DefinitionResponse JSON'dur; latest/network modu yoktur.
+
+```ts
+import { stringifyJson } from '@ferdiunal/open-play-ts';
+import { schemaSha256, generateTypes } from '@ferdiunal/open-play-ts/codegen';
+const definition = await serverSdk.getDefinition({ path: { key: definitionKey } });
+const schemaHash = schemaSha256(definition);
+const output = generateTypes({
+  definitionJson: stringifyJson(definition),
+  expectedVersion: definition.current_version,
+  expectedSchemaSha256: schemaHash,
+});
+```
+
+CLI (paket build'inden sonra):
+
+```bash
+node dist/cli.js types generate --input definition.json --version 1 --schema-sha256 "$SCHEMA_SHA256" --output hero.ts
+node dist/cli.js types generate --input definition.json --version 1 --schema-sha256 "$SCHEMA_SHA256" --output hero.ts --check
+```
+
+`--version` ve lowercase SHA-256 açık pin'dir; değişeni onaysız kabul etmek için hash otomatik yenilenmez. Resolved schema hash'i anahtarları leksikografik sıralı, sayı token'ları kayıpsız UTF-8 JSON üzerinden hesaplanır; timestamp yoktur. `.ts` çıktı create-only, `--check` byte karşılaştırmasıdır ve yazmaz. Symlink/özel dosya/ezme reddedilir. Boş veri, bilinmeyen FieldType veya version/hash farkı güvenli hatadır.
+
+Üretilen Attributes/Resources/Derived ve DefinitionState'e ek olarak yalnız int alanlarının adlarını kabul eden DefinitionCommand üretilir. FieldType int/timestamp → bigint, bool → boolean, string/enum → string. Eleman/ref ayrıntısı olmayan list/map/ref **JsonValue** olarak açık bırakılır; uydurma tip yoktur. Property adları quoted/escaped'dir; OpenAPI runtime tablo üretiminde özel `__proto__` literal anahtarı fail-closed, dinamik JSON/CLI property verisi ise güvenli data olarak ele alınır.
+
+## Yeniden üretim ve kalite kapıları
+
+Repo kökünde:
+
+```bash
+npm run build
+npm run typecheck
+npm test
+npm run check:bundle
+```
+
+Generated model/operation/schema/API/pin dosyaları `src/generated` içindedir, elle değiştirilmez. Pin; exact OpenAPI ve çıktı SHA-256'larını bağlar. `contract/golden.json` Node ve Chromium tarafından ortak tüketilir; `artifacts/plugins` içindeki plugin fixture'ları generated binding drift testlerinde kullanılır.
+
+`check_sdk.py`: pin/lock/dependency, taze DB'siz export, Python contract+generator+scope inventory, generated/golden drift, TS build+gerçek tsc dosya envanteriyle negatif type testleri, Node runtime, gerçek Chromium, spec/diff. Kurulum veya skip yoktur. `check_isolated.py` migration'dan SDK API E2E'ye kadar toplam **17 zorunlu aşama** çalıştırır; SDK yerel kapısı scope inventory'yi de içerir. SDK E2E parent kalite koşusunun etiketli PG/Redis sahipliğini ve loopback portlarını doğrular; yeni DB, gerçek API, 45 aktif operasyon ve restart/idempotency kullanır. Worker/dış webhook/ödeme/mail teslimi başlatmaz. Kaynaklar test boyunca değişirse kapı başarısızdır; cleanup kanıtı zorunludur.
+
+**Yalnız Node unit PASS, SDK E2E/tam kapı/spec kapanışı değildir.** Son doğrulanmış ve eksik işler Open Play kaynak deposunun SPEC-0015/MEMORY/CHANGELOG kayıtlarında ayrıca tutulur.
+
+## GitHub Packages release
+
+Paket sürümü `package.json` içindeki semantik sürümdür. Release tag'i aynı sürümün başına `v` eklenmiş biçimde oluşturulur; Actions tag'i doğrular, build/typecheck/test/bundle kapılarını çalıştırır ve `GITHUB_TOKEN` ile GitHub Packages'a yayımlar.
+
+```bash
+gh release create v0.1.1 --repo ferdiunal/open-play-ts --target main --generate-notes
+```

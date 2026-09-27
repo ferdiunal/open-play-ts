@@ -1,0 +1,179 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, writeFile, mkdir, stat, symlink, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { decodeModel, CrxError, ErrorKind } from '../dist/index.js';
+import { generatePluginBinding, generateTypes, schemaSha256 } from '../dist/codegen.js';
+import { canonicalJson } from '../dist/json.js';
+
+const definition={key:'hero',current_version:1,resolved:{attributes:{strength:{type:'int',default:10,min:null,max:null},name:{type:'string',default:null,min:null,max:null},'__proto__x':{type:'list',default:null,min:null,max:null}},resources:{hp:{type:'int',default:100,max_expr:null,regen_per_minute:null,on_zero:null}},derived:{power:{expr:'attributes.strength'}}}};
+const opts=(data=definition)=>{
+  const definitionJson=JSON.stringify(data);
+  return {definitionJson,expectedVersion:1n,expectedSchemaSha256:schemaSha256(decodeModel('DefinitionResponse',definitionJson))};
+};
+const fail=(fn)=>assert.throws(fn,(error)=>error instanceof CrxError && error.kind===ErrorKind.Codegen);
+test('pinli deterministik tip üretimi ve int command anahtarları',()=>{
+  const a=generateTypes(opts()); const b=generateTypes(opts()); assert.deepEqual(a,b);
+  assert.ok(a.source.includes('readonly "strength": bigint;')); assert.ok(a.source.includes('readonly "hp": bigint;'));
+  assert.ok(a.source.includes('readonly "__proto__x": JsonValue;')); assert.ok(a.source.includes('export type AttributeKey = "strength";'));
+  fail(()=>generateTypes({...opts(),expectedVersion:2n}));
+  fail(()=>generateTypes({...opts(),expectedSchemaSha256:'0'.repeat(64)}));
+  fail(()=>generateTypes({...opts(),expectedVersion:1}));
+});
+test('key order pin stability including numeric-looking keys',()=>{
+  assert.equal(canonicalJson({'2':2n,'10':10n,'1':1n}),'{'+'"1":1,"10":10,"2":2}');
+  const b=structuredClone(definition);
+  b.resolved.attributes=Object.fromEntries(Object.entries(b.resolved.attributes).reverse());
+  assert.equal(generateTypes(opts()).source,generateTypes(opts(b)).source);
+});
+test('hostile keys escaped, unknown field type red',()=>{
+  const data=structuredClone(definition);const hostile='x"; globalThis.pwned=true; //\n\u2028';
+  data.resolved.attributes[hostile]={type:'bool',default:false,min:null,max:null};
+  data.resolved.attributes['__proto__']=undefined;
+  // __proto__ is an own JSON property, not a JS object-literal setter.
+  const raw=JSON.stringify(data).replace('"attributes":{','"attributes":{"__proto__":{"type":"map","default":null,"min":null,"max":null},');
+  const config={definitionJson:raw,expectedVersion:1n,expectedSchemaSha256:schemaSha256(decodeModel('DefinitionResponse',raw))};
+  const out=generateTypes(config).source;
+  assert.ok(!out.includes(hostile)); assert.ok(out.includes('readonly "__proto__": JsonValue;'));
+  data.resolved.attributes.strength.type='float';fail(()=>generateTypes({...opts(),definitionJson:JSON.stringify(data)}));
+});
+test('CLI create-only/check/no overwrite/symlink/fifo/bad-args safety',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'crx-types-'));
+  try {
+    const input=join(dir,'definition.json'); const output=join(dir,'hero.ts');
+    const config=opts();await writeFile(input,config.definitionJson);
+    const base=[new URL('../dist/cli.js',import.meta.url).pathname,'types','generate','--input',input,'--version','1','--schema-sha256',config.expectedSchemaSha256,'--output',output];
+    const run=(args=base)=>spawnSync(process.execPath,args,{encoding:'utf8',timeout:10000});
+    assert.equal(run().status,0);assert.equal(await readFile(output,'utf8'),generateTypes(config).source);
+    const before=await stat(output);assert.equal(run([...base,'--check']).status,0);
+    assert.equal((await stat(output)).mtimeMs,before.mtimeMs);
+    assert.notEqual(run().status,0);assert.equal(await readFile(output,'utf8'),generateTypes(config).source);
+    await writeFile(output,'// altered');assert.notEqual(run([...base,'--check']).status,0);assert.equal(await readFile(output,'utf8'),'// altered');
+    const target=join(dir,'target.ts');await writeFile(target,'do not touch');
+    const link=join(dir,'link.ts');await symlink(target,link);const linked=[...base];linked[linked.length-1]=link;
+    assert.notEqual(run(linked).status,0);assert.notEqual(run([...linked,'--check']).status,0);assert.equal(await readFile(target,'utf8'),'do not touch');
+    for(const extra of [['--latest'],['--version','1'],['--url','https://example.com']]) assert.notEqual(run([...base,...extra]).status,0);
+    const missing=[...base];missing[missing.indexOf('--input')+1]=join(dir,'SECRET_MARKER');
+    const error=run(missing);assert.notEqual(error.status,0);assert.ok(!error.stderr.includes('SECRET_MARKER'));
+    const fifo=join(dir,'input-fifo');assert.equal(spawnSync('mkfifo',[fifo]).status,0);
+    const fifoArgs=[...base];fifoArgs[fifoArgs.indexOf('--input')+1]=fifo;
+    const fifoResult=run(fifoArgs);assert.equal(fifoResult.status,1);assert.equal(fifoResult.signal,null);
+    const badUtf8=join(dir,'invalid-utf8.json');await writeFile(badUtf8,Buffer.from([0xff,0xfe]));
+    const badArgs=[...base];badArgs[badArgs.indexOf('--input')+1]=badUtf8;assert.equal(run(badArgs).status,1);
+    const parent=join(dir,'real');await mkdir(parent);await symlink(parent,join(dir,'parent-link'));
+    const parentArgs=[...base];parentArgs[parentArgs.length-1]=join(dir,'parent-link','x.ts');assert.notEqual(run(parentArgs).status,0);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+test('üretilen hostile-key TS gerçekten derlenir; yanlış alan/sayı tipleri kırmızıdır',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'crx-generated-compile-'));
+  try {
+    const data=structuredClone(definition);
+    for(const key of ['default','class','a-b','a_b','x"; globalThis.pwned=true; //\n\u2028']) data.resolved.attributes[key]={type:'bool',default:false,min:null,max:null};
+    const raw=JSON.stringify(data).replace('"attributes":{','"attributes":{"__proto__":{"type":"map","default":null,"min":null,"max":null},');
+    const config={definitionJson:raw,expectedVersion:1n,expectedSchemaSha256:schemaSha256(decodeModel('DefinitionResponse',raw))};
+    await writeFile(join(dir,'hero.ts'),generateTypes(config).source);
+    await writeFile(join(dir,'package.json'),JSON.stringify({type:'module'}));
+    await writeFile(join(dir,'use.ts'),[
+      'import type { AttributeKey, ResourceKey, DefinitionCommand } from "./hero.js";',
+      'const key: AttributeKey = "strength"; void key;',
+      'const resource: ResourceKey = "hp"; void resource;',
+      'const command: DefinitionCommand = {type:"set_attribute",key:"strength",value:1n}; void command;',
+      '// @ts-expect-error string alan set_attribute int anahtarı değildir',
+      'const wrongKey: AttributeKey = "name"; void wrongKey;',
+      '// @ts-expect-error bigint yerine number reddedilir',
+      'const wrongNumber: DefinitionCommand = {type:"set_attribute",key:"strength",value:1}; void wrongNumber;',
+    ].join('\n'));
+    await writeFile(join(dir,'tsconfig.json'),JSON.stringify({compilerOptions:{strict:true,noEmit:true,noUnusedLocals:true,target:'ES2022',module:'NodeNext',moduleResolution:'NodeNext',types:[],paths:{'@ferdiunal/open-play-ts':[new URL('../dist/index.d.ts',import.meta.url).pathname]}},files:['hero.ts','use.ts']}));
+    const build=spawnSync(process.execPath,[new URL('../node_modules/typescript/bin/tsc',import.meta.url).pathname,'-p',join(dir,'tsconfig.json')],{encoding:'utf8',timeout:30000});
+    assert.equal(build.status,0,build.stdout+build.stderr);
+    assert.equal(globalThis.pwned,undefined);
+  } finally {await rm(dir,{recursive:true,force:true});}
+});
+
+const pluginHash='c'.repeat(64);
+const pluginArtifact=()=>({
+  pluginId:'arena',version:1,schemaSha256:pluginHash,protocolVersion:1,codecProfile:'plugin-v1-decimal-int64',
+  schemas:{
+    Input:{type:'object',properties:{x:{type:'integer',format:'uint32',minimum:0,maximum:4294967295}},required:['x'],additionalProperties:false},
+    State:{type:'object',properties:{value:{type:'integer',format:'int64',minimum:'0',maximum:'9223372036854775807'}},required:['value'],additionalProperties:false},
+    Event:{type:'object',properties:{name:{type:'string',minLength:1}},required:['name'],additionalProperties:false},
+  },
+  queries:{
+    getState:{name:'getState',kind:'query',path:'/v1/arena/state',method:'GET',requestSchema:'Input',responseSchema:'State',schemaVersion:1,retry:'read',journal:'none',access:'public',requestMessageType:'arena.query.get-state.request',responseMessageType:'arena.query.get-state.response',idempotencyRequired:false},
+    getPrivateState:{name:'getPrivateState',kind:'query',path:'/v1/arena/private-state',method:'GET',requestSchema:'Input',responseSchema:'State',schemaVersion:1,retry:'read',journal:'none',access:'player',requestMessageType:'arena.query.get-private-state.request',responseMessageType:'arena.query.get-private-state.response',idempotencyRequired:false},
+  },
+  commands:{
+    setState:{name:'setState',kind:'command',path:'/v1/arena/state',method:'POST',requestSchema:'Input',responseSchema:'State',schemaVersion:1,retry:'same-key-command',journal:'full',requestMessageType:'arena.command.set-state.request',responseMessageType:'arena.command.set-state.response',idempotencyRequired:true,receiptRetentionSeconds:86400},
+    provisionState:{name:'provisionState',kind:'command',path:'/v1/arena/provision',method:'POST',requestSchema:'Input',responseSchema:'State',schemaVersion:1,retry:'same-key-command',journal:'full',access:'server',requestMessageType:'arena.command.provision-state.request',responseMessageType:'arena.command.provision-state.response',idempotencyRequired:true,receiptRetentionSeconds:86400},
+  },
+  modules:{drive:{moduleId:'arena.drive',input:{messageType:'arena.drive.input',schema:'Input',schemaVersion:1,delivery:'strict_input',maxBytes:4096},state:{messageType:'arena.drive.state',schema:'State',schemaVersion:1,delivery:'latest_state',maxBytes:65536},events:{changed:{messageType:'arena.drive.changed',schema:'Event',schemaVersion:1,delivery:'best_effort_signal'}},signals:{horn:{messageType:'arena.drive.horn',schema:'Event',schemaVersion:1,delivery:'best_effort_signal'}},authorityMode:'server_authoritative',deliveryClass:'ephemeral_snapshot',interestPolicy:'authorized_scene',stateTtlMs:30000,sequencePolicy:'strict'}},
+});
+
+test('plugin codegen pin/ref/keyword ve identifier reddini fail-closed yapar',()=>{
+  const raw=()=>JSON.stringify(pluginArtifact());
+  const failPlugin=(artifact=pluginArtifact(),hash=pluginHash)=>assert.throws(()=>generatePluginBinding({artifactJson:JSON.stringify(artifact),expectedSchemaSha256:hash}),error=>error instanceof CrxError&&error.kind===ErrorKind.Codegen);
+  failPlugin(pluginArtifact(),'d'.repeat(64));
+  const dangling=pluginArtifact();dangling.schemas.MissingRef={$ref:'#/components/schemas/NotPresent'};failPlugin(dangling);
+  const unsupported=pluginArtifact();unsupported.schemas.Input['unevaluatedProperties']=false;failPlugin(unsupported);
+  const hostile=pluginArtifact();hostile.schemas['a-b']={type:'boolean'};hostile.schemas.a_b={type:'boolean'};failPlugin(hostile);
+  const queryResult=pluginArtifact();queryResult.queries.getState.resultPath='/v1/arena/state/result';failPlugin(queryResult);
+  const output=generatePluginBinding({artifactJson:raw(),expectedSchemaSha256:pluginHash});
+  assert.equal(output.pluginId,'arena');assert.equal(output.schemaSha256,pluginHash);
+  assert.match(output.source,/readonly "getState": PluginQueryDefinition<[^;]+> & \{ readonly access: "public" \}/);
+  assert.match(output.source,/readonly "getPrivateState": PluginQueryDefinition<[^;]+> & \{ readonly access: "player" \}/);
+  assert.match(output.source,/readonly "provisionState": PluginCommandDefinition<[^;]+> & \{ readonly access: "server" \}/);
+  assert.match(output.source,/PluginMessageDescriptor<SchemaInput, "arena", "arena\.drive", "arena\.drive\.input">/);
+  assert.match(output.source,/readonly "changed": PluginMessageDescriptor<SchemaEvent, "arena", "arena\.drive", "arena\.drive\.changed">/);
+  assert.match(output.source,/readonly "horn": PluginMessageDescriptor<SchemaEvent, "arena", "arena\.drive", "arena\.drive\.horn">/);
+  assert.doesNotMatch(output.source,/TypedPluginModule<SchemaInput, SchemaState, JsonValue, JsonValue>/);
+});
+
+test('generated plugin binding gerçek tsc ile typed input/event ve command/query map derler',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'crx-plugin-generated-'));
+  try {
+    const generated=generatePluginBinding({artifactJson:JSON.stringify(pluginArtifact()),expectedSchemaSha256:pluginHash});
+    await writeFile(join(dir,'arena.ts'),generated.source);
+    await writeFile(join(dir,'use.ts'),[
+      'import { binding, type Modules } from "./arena.js";',
+      'import type { PublicBoundQueryMap } from "@ferdiunal/open-play-ts/player";',
+      'declare const publicQueries: PublicBoundQueryMap<import("./arena.js").Queries>;',
+      'void publicQueries.getState({x: 1});',
+      '// @ts-expect-error private query is not part of the public query map',
+      'void publicQueries.getPrivateState({x: 1});',
+      'import type { RealtimeSubscription } from "@ferdiunal/open-play-ts/realtime";',
+      'declare const scene: RealtimeSubscription<Modules["drive"]>;',
+      'scene.input.send({x: 1});',
+      'scene.input.send(binding.modules.drive.input, {x: 1});',
+      'scene.on(binding.modules.drive.events.changed, (payload) => { const name: string = payload.name; void name; });',
+      'scene.signal.send(binding.modules.drive.signals.horn, {name: "horn"});',
+      '// @ts-expect-error uint32 input is not a string',
+      'scene.input.send({x: "wrong"});',
+      '// @ts-expect-error event payload is not bigint',
+      'scene.on(binding.modules.drive.events.changed, (payload) => { const value: bigint = payload.name; void value; });',
+      '// @ts-expect-error signal payload is schema-checked',
+      'scene.signal.send(binding.modules.drive.signals.horn, {name: 1});',
+    ].join('\n'));
+    const sdkRoot=new URL('../dist/',import.meta.url).pathname;
+    await writeFile(join(dir,'tsconfig.json'),JSON.stringify({compilerOptions:{strict:true,noEmit:true,noUnusedLocals:true,target:'ES2022',module:'NodeNext',moduleResolution:'NodeNext',types:[],baseUrl:dir,paths:{'@ferdiunal/open-play-ts':[sdkRoot+'index.d.ts'],'@ferdiunal/open-play-ts/player':[sdkRoot+'player.d.ts'],'@ferdiunal/open-play-ts/realtime':[sdkRoot+'realtime.d.ts']}},files:['arena.ts','use.ts']}));
+    const build=spawnSync(process.execPath,[new URL('../node_modules/typescript/bin/tsc',import.meta.url).pathname,'-p',join(dir,'tsconfig.json')],{encoding:'utf8',timeout:30000});
+    assert.equal(build.status,0,build.stdout+build.stderr);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+test('plugin CLI create-only/check mevcut dosyayı ezmeden pin uygular',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'crx-plugin-cli-'));
+  try {
+    const input=join(dir,'artifact.json');const output=join(dir,'arena.ts');
+    const artifact=pluginArtifact();await writeFile(input,JSON.stringify(artifact));
+    const base=[new URL('../dist/cli.js',import.meta.url).pathname,'plugins','generate','--input',input,'--schema-sha256',pluginHash,'--output',output];
+    const run=(args=base)=>spawnSync(process.execPath,args,{encoding:'utf8',timeout:10000});
+    assert.equal(run().status,0);assert.equal(await readFile(output,'utf8'),generatePluginBinding({artifactJson:JSON.stringify(artifact),expectedSchemaSha256:pluginHash}).source);
+    assert.equal(run([...base,'--check']).status,0);
+    assert.notEqual(run().status,0);
+    await writeFile(output,'altered');assert.notEqual(run([...base,'--check']).status,0);assert.equal(await readFile(output,'utf8'),'altered');
+    assert.notEqual(run([...base,'--schema-sha256','e'.repeat(64)]).status,0);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});

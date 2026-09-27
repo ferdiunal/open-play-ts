@@ -1,0 +1,1292 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createPlayerClient } from '../dist/player.js';
+import { createPluginBinding } from '../dist/plugin.js';
+import { MAX_REALTIME_BUFFER_BYTES, RealtimeClient, RealtimeAckStatus } from '../dist/realtime.js';
+import { CrxError, ErrorKind } from '../dist/error.js';
+
+const env = '00000000-0000-0000-0000-000000000001';
+const player = '00000000-0000-0000-0000-000000000002';
+const session = '00000000-0000-0000-0000-000000000003';
+const connection = '00000000-0000-0000-0000-000000000004';
+const scene = '00000000-0000-0000-0000-000000000005';
+const subscription = '00000000-0000-0000-0000-000000000006';
+const subscription2 = '00000000-0000-0000-0000-000000000007';
+const subscription3 = '00000000-0000-0000-0000-000000000008';
+const connection2 = '00000000-0000-0000-0000-000000000009';
+const cursor = '00000000-0000-0000-0000-00000000000a';
+const event1 = '00000000-0000-0000-0000-00000000000b';
+const event2 = '00000000-0000-0000-0000-00000000000c';
+const event3 = '00000000-0000-0000-0000-00000000000d';
+const hash = 'a'.repeat(64);
+
+function artifact({ includeState = true, inputMaxBytes = 4096, event = false } = {}) {
+  const drive = {
+    moduleId: 'arena.drive',
+    input: { messageType: 'arena.drive.input', schema: 'Input', schemaVersion: 1, delivery: 'strict_input', maxBytes: inputMaxBytes },
+    ...(includeState ? { state: { messageType: 'arena.drive.state', schema: 'State', schemaVersion: 1, delivery: 'latest_state', maxBytes: 65536 } } : {}),
+    events: event ? { changed: { messageType: 'arena.drive.changed', schema: 'State', schemaVersion: 1, delivery: 'latest_state', maxBytes: 4096 } } : (!includeState ? { changed: { messageType: 'arena.drive.changed', schema: 'State', schemaVersion: 1, delivery: 'best_effort_signal', maxBytes: 4096 } } : {}),
+    signals: { horn: { messageType: 'arena.drive.horn', schema: 'Text', schemaVersion: 1, delivery: 'best_effort_signal', maxBytes: 4096 } },
+    authorityMode: includeState ? 'server_authoritative' : 'client_cosmetic',
+    deliveryClass: includeState ? 'ephemeral_snapshot' : 'ephemeral_signal',
+    interestPolicy: 'authorized_scene',
+    stateTtlMs: 30000,
+    sequencePolicy: 'strict',
+  };
+  return {
+    pluginId: 'arena', version: 1, schemaSha256: hash, protocolVersion: 1,
+    codecProfile: 'plugin-v1-decimal-int64',
+    schemas: {
+      Input: { type: 'object', properties: { x: { type: 'integer', format: 'uint32', minimum: 0, maximum: 4294967295 } }, required: ['x'], additionalProperties: false },
+      State: { type: 'object', properties: { value: { type: 'integer', format: 'int64', minimum: '0', maximum: '9223372036854775807' } }, required: ['value'], additionalProperties: false },
+      Text: { type: 'string', minLength: 1, maxLength: 4096 },
+    },
+    modules: { drive },
+  };
+}
+
+class FakeWebSocket {
+  static instances = [];
+  constructor(url, protocols) {
+    this.url = url;
+    this.protocols = protocols;
+    this.readyState = 0;
+    this.bufferedAmount = 0;
+    this.sent = [];
+    FakeWebSocket.instances.push(this);
+  }
+  send(data) { this.sent.push(JSON.parse(data)); }
+  open() { this.readyState = 1; this.onopen?.({}); }
+  receive(frame) { this.onmessage?.({ data: JSON.stringify(frame) }); }
+  close(code = 1000, reason = '') {
+    this.readyState = 3;
+    this.onclose?.({ code, reason });
+  }
+}
+
+class FakeClock {
+  constructor() { this.time = 0; this.timers = []; this.order = 0; }
+  now = () => this.time;
+  setTimeout = (callback, milliseconds) => {
+    const timer = { at: this.time + milliseconds, callback, cancelled: false, order: this.order++ };
+    this.timers.push(timer);
+    return timer;
+  };
+  clearTimeout = (timer) => { if (timer) timer.cancelled = true; };
+  advance(milliseconds) {
+    this.time += milliseconds;
+    while (true) {
+      const due = this.timers.filter((timer) => !timer.cancelled && timer.at <= this.time)
+        .sort((left, right) => left.at - right.at || left.order - right.order)[0];
+      if (!due) return;
+      due.cancelled = true;
+      this.timers = this.timers.filter((timer) => timer !== due);
+      due.callback();
+    }
+  }
+}
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+function realtimeOptions(current, fetch, extra = {}) {
+  return {
+    baseUrl: 'https://api.example.test', environmentId: env, fetch,
+    getSession: () => current.value,
+    webSocket: (url, protocols) => new FakeWebSocket(url, protocols),
+    heartbeatMs: 60_000,
+    ...extra,
+  };
+}
+
+async function openRealtime(realtime, ready = {}) {
+  const connecting = realtime.connect();
+  await tick();
+  const socket = FakeWebSocket.instances.at(-1);
+  assert.ok(socket);
+  socket.open();
+  assert.deepEqual(socket.sent[0], { type: 'Authenticate', protocolVersion: 1, ticket: 'one-use-ticket' });
+  socket.receive({ type: 'Ready', protocolVersion: 1, connectionId: ready.connectionId ?? connection, playerId: player, sessionEpoch: ready.sessionEpoch ?? '7', authorityGeneration: ready.authorityGeneration ?? '3' });
+  await connecting;
+  return socket;
+}
+
+async function joinRealtime(realtime, binding, socket, target = { sceneId: scene }, subscriptionId = subscription) {
+  const joining = realtime.join(binding.modules.drive, target);
+  const frame = socket.sent.at(-1);
+  assert.equal(frame.type, 'Join');
+  socket.receive({ type: 'Joined', requestId: frame.requestId, subscriptionId, target: { kind: 'Scene', sceneId: target.sceneId ?? scene } });
+  return joining;
+}
+
+async function beginAutomaticRecovery(realtime, socket, clock) {
+  socket.close(1006, 'network lost');
+  assert.equal(realtime.state.status, 'backoff');
+  clock.advance(1000);
+  await tick();
+  await tick();
+  const reconnected = FakeWebSocket.instances.at(-1);
+  assert.ok(reconnected);
+  reconnected.open();
+  reconnected.receive({ type: 'Ready', protocolVersion: 1, connectionId: connection2, playerId: player, sessionEpoch: '8', authorityGeneration: '3' });
+  await tick();
+  await tick();
+  const joinFrame = reconnected.sent.at(-1);
+  assert.equal(joinFrame.type, 'Join');
+  return { reconnected, joinFrame };
+}
+
+function commandBinding() {
+  return createPluginBinding({
+    ...artifact(),
+    commands: {
+      complete: {
+        name: 'complete', kind: 'command', path: '/v1/arena/complete', resultPath: '/v1/arena/complete/result', method: 'POST',
+        requestSchema: 'Input', responseSchema: 'State', schemaVersion: 1,
+        retry: 'same-key-command', journal: 'reference', access: 'player',
+        requestMessageType: 'arena.command.complete.request',
+        responseMessageType: 'arena.command.complete.response',
+        idempotencyRequired: true, receiptRetentionSeconds: 86400,
+      },
+    },
+  });
+}
+
+function jsonResponse(value, status = 200, headers = {}) {
+  return new Response(value === null ? null : JSON.stringify(value), {
+    status,
+    headers: value === null ? headers : { 'content-type': 'application/json', ...headers },
+  });
+}
+
+test('player cookie lifecycle sends environment/CSRF and keeps auth response tokens private', async () => {
+  const requests = [];
+  const fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    requests.push({ path, options });
+    if (path === '/v1/auth/csrf') return jsonResponse({ token: 'csrf-1' }, 200, { 'x-csrf-token': 'csrf-1' });
+    if (path === '/v1/auth/sign-in/email') return jsonResponse({ player: { id: player }, tokens: { session_token: 'session-secret', refresh_token: 'refresh-secret', access_token: 'jwt-secret' } }, 200, { 'x-csrf-token': 'csrf-2' });
+    if (path === '/v1/auth/session') return jsonResponse({ environment_id: env, player_id: player, session_id: session });
+    if (path === '/v1/auth/logout') return jsonResponse(null, 204);
+    throw new Error('unexpected path');
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+  const authenticated = await client.session.signInEmail({ email: 'player@example.test', password: 'not-for-logs' });
+  assert.equal(authenticated.playerId, player);
+  assert.equal(authenticated.generation, 1n);
+  assert.ok(!JSON.stringify(client.session.state, (_key, value) => typeof value === 'bigint' ? value.toString() : value).includes('secret'));
+  const mutation = requests.find(({ path }) => path === '/v1/auth/sign-in/email');
+  assert.equal(mutation.options.credentials, 'include');
+  assert.equal(mutation.options.headers.get('x-crx-env'), env);
+  assert.equal(mutation.options.headers.get('x-csrf-token'), 'csrf-1');
+  assert.equal(mutation.options.headers.get('authorization'), null);
+  await assert.rejects(client.session.signInGuest(), (error) => error instanceof CrxError && error.kind === ErrorKind.CapabilityUnavailable);
+  await client.session.logout();
+  assert.equal(client.session.state.status, 'signedOut');
+  await client.dispose();
+});
+
+test('Google OAuth convenience uses the typed provider path and validates the callback result', async () => {
+  const requests = [];
+  const fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    requests.push({ path, options });
+    if (path === '/v1/auth/csrf') return jsonResponse({ token: 'csrf-google' }, 200, { 'x-csrf-token': 'csrf-google' });
+    if (path === '/v1/auth/sign-in/oauth/google') {
+      return jsonResponse({
+        url: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=public-client&state=backend-state',
+        state: 'backend-state',
+      });
+    }
+    throw new Error('unexpected path');
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+
+  const result = await client.session.startGoogleOAuth('https://game.example.test/auth/callback');
+
+  assert.deepEqual(result, {
+    url: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=public-client&state=backend-state',
+    state: 'backend-state',
+  });
+  const oauth = requests.find(({ path }) => path === '/v1/auth/sign-in/oauth/google');
+  assert.ok(oauth);
+  assert.equal(oauth.options.method, 'POST');
+  assert.equal(oauth.options.credentials, 'include');
+  assert.equal(oauth.options.headers.get('x-csrf-token'), 'csrf-google');
+  assert.deepEqual(JSON.parse(oauth.options.body), { callback_url: 'https://game.example.test/auth/callback' });
+  await client.dispose();
+});
+
+test('OAuth callback ignores token-shaped response bodies and promotes only the validated session probe', async () => {
+  const requests = [];
+  const fetch = async (url, options) => {
+    const parsed = new URL(url);
+    requests.push({ parsed, options });
+    if (parsed.pathname === '/v1/auth/callback/google') {
+      assert.equal(parsed.searchParams.get('code'), 'code/with+reserved');
+      assert.equal(parsed.searchParams.get('state'), 'state.with/nonce');
+      assert.equal(options.method, 'GET');
+      assert.equal(options.credentials, 'include');
+      assert.equal(options.headers.get('x-crx-env'), env);
+      assert.equal(options.headers.get('x-csrf-token'), null);
+      return jsonResponse({ access_token: 'secret-access', refresh_token: 'secret-refresh', session: 'secret-session' });
+    }
+    if (parsed.pathname === '/v1/auth/session') {
+      return jsonResponse({ environment_id: env, player_id: player, session_id: session, is_guest: false });
+    }
+    throw new Error('unexpected path');
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+
+  const authenticated = await client.session.completeGoogleOAuth('code/with+reserved', 'state.with/nonce');
+
+  assert.equal(authenticated.playerId, player);
+  assert.equal(authenticated.isGuest, false);
+  assert.equal(requests.filter(({ parsed }) => parsed.pathname === '/v1/auth/callback/google').length, 1);
+  assert.equal(requests.filter(({ parsed }) => parsed.pathname === '/v1/auth/session').length, 1);
+  assert.ok(!JSON.stringify(client.session.state, (_key, value) => typeof value === 'bigint' ? value.toString() : value).includes('secret'));
+  await client.dispose();
+});
+
+test('OAuth callback response loss performs one session probe and never resends code/state', async () => {
+  let callbackCalls = 0;
+  let sessionCalls = 0;
+  const fetch = async (url) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/auth/callback/google') { callbackCalls++; throw new Error('callback response lost'); }
+    if (path === '/v1/auth/session') { sessionCalls++; return jsonResponse({ environment_id: env, player_id: player, session_id: session }); }
+    throw new Error('unexpected path');
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+
+  const authenticated = await client.session.completeOAuth({ provider: 'google', code: 'one-use-code', state: 'one-use-state' });
+
+  assert.equal(authenticated.playerId, player);
+  assert.equal(callbackCalls, 1);
+  assert.equal(sessionCalls, 1);
+  await client.dispose();
+});
+
+test('player HTTP result lookup sends the output descriptor and maps statuses without exposing error bodies', async () => {
+  const cases = [
+    { status: 200, expected: 'committed' },
+    { status: 202, expected: 'pending' },
+    { status: 409, expected: 'pending' },
+    { status: 404, expected: 'notFound' },
+    { status: 410, expected: 'expired' },
+    { status: 422, expected: 'rejected' },
+  ];
+  for (const current of cases) {
+    const requests = [];
+    let commandCalls = 0;
+    const fetch = async (url, options) => {
+      const parsed = new URL(url);
+      requests.push({ parsed, options });
+      if (parsed.pathname === '/v1/auth/session') return jsonResponse({ environment_id: env, player_id: player, session_id: session });
+      if (parsed.pathname === '/v1/auth/csrf') return jsonResponse({ token: `csrf-${current.status}` }, 200, { 'x-csrf-token': `csrf-${current.status}` });
+      if (parsed.pathname === '/v1/arena/complete') {
+        commandCalls++;
+        assert.equal(options.headers.get('x-crx-schema-version'), '1');
+        assert.equal(options.headers.get('x-crx-message-type'), 'arena.command.complete.request');
+        throw new Error('response lost');
+      }
+      if (parsed.pathname === '/v1/arena/complete/result') {
+        assert.equal(parsed.searchParams.get('idempotency_key'), 'http-lookup-key');
+        assert.equal(parsed.searchParams.get('output_message_type'), 'arena.command.complete.response');
+        assert.equal(parsed.searchParams.get('output_schema_version'), '1');
+        assert.equal(options.credentials, 'include');
+        assert.equal(options.headers.get('x-crx-env'), env);
+        if (current.status === 200) return jsonResponse({ value: '19' });
+        return jsonResponse({ error: 'do-not-leak-this-body' }, current.status);
+      }
+      throw new Error('unexpected path');
+    };
+    const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+    await client.session.restore();
+    const handle = await client.plugin(commandBinding()).commands.complete.prepare({ x: 1 }, { idempotencyKey: 'http-lookup-key' });
+    await assert.rejects(handle.send(), error => error instanceof CrxError && error.kind === ErrorKind.Network && error.deliveryState === 'uncertain');
+    const outcome = await handle.lookup();
+    assert.equal(outcome.status, current.expected);
+    if (current.expected === 'committed') assert.equal(outcome.result.value, 19n);
+    assert.equal(commandCalls, 1);
+    assert.ok(!JSON.stringify(outcome, (_key, value) => typeof value === 'bigint' ? value.toString() : value).includes('do-not-leak-this-body'));
+    await client.dispose();
+  }
+});
+
+test('public plugin queries send generated contract headers, omit credentials, and reject private access', async () => {
+  const requests = [];
+  const fetch = async (url, options) => {
+    const parsed = new URL(url);
+    requests.push({ parsed, options });
+    assert.equal(parsed.pathname, '/v1/arena/public-state');
+    assert.equal(parsed.searchParams.get('x'), '7');
+    assert.equal(options.credentials, 'omit');
+    assert.equal(options.headers.get('x-crx-schema-version'), '1');
+    assert.equal(options.headers.get('x-crx-message-type'), 'arena.query.public-state.request');
+    assert.equal(options.headers.get('authorization'), null);
+    assert.equal(options.headers.get('x-csrf-token'), null);
+    return jsonResponse({ value: '9223372036854775807' });
+  };
+  const binding = createPluginBinding({
+    ...artifact(),
+    queries: {
+      publicState: { name: 'publicState', kind: 'query', path: '/v1/arena/public-state', method: 'GET', requestSchema: 'Input', responseSchema: 'State', schemaVersion: 1, retry: 'read', journal: 'none', access: 'public', requestMessageType: 'arena.query.public-state.request', responseMessageType: 'arena.query.public-state.response', idempotencyRequired: false },
+      privateState: { name: 'privateState', kind: 'query', path: '/v1/arena/private-state', method: 'GET', requestSchema: 'Input', responseSchema: 'State', schemaVersion: 1, retry: 'read', journal: 'none', access: 'player', requestMessageType: 'arena.query.private-state.request', responseMessageType: 'arena.query.private-state.response', idempotencyRequired: false },
+    },
+  });
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+  const publicPlugin = client.publicPlugin(binding);
+
+  const result = await publicPlugin.queries.publicState({ x: 7 });
+  assert.equal(result.value, 9223372036854775807n);
+  await assert.rejects(
+    publicPlugin.queries.privateState({ x: 7 }),
+    (error) => error instanceof CrxError && error.kind === ErrorKind.CapabilityUnavailable && error.operation === 'privateState',
+  );
+  assert.equal(requests.length, 1);
+  publicPlugin.dispose();
+  await assert.rejects(publicPlugin.queries.publicState({ x: 7 }), (error) => error instanceof CrxError && error.kind === ErrorKind.Disposed);
+  await client.dispose();
+});
+
+test('plugin query codec decodes nullable scalar oneOf fields with decimal int64 values', async () => {
+  const responses = [
+    { workItemId: 'work-1', title: 'First delivery', status: 'available', ownerId: null, availableAtMs: '1000', deadlineAtMs: '2000', version: '1' },
+    { workItemId: 'work-2', title: 'Second delivery', status: 'claimed', ownerId: player, availableAtMs: '3000', deadlineAtMs: null, version: '2' },
+    { workItemId: 'work-3', title: 'Invalid delivery', status: 'available', ownerId: null, availableAtMs: '4000', deadlineAtMs: 5000, version: '3' },
+  ];
+  const fetch = async () => jsonResponse(responses.shift());
+  const int64 = { type: 'integer', format: 'int64', minimum: '-9223372036854775808', maximum: '9223372036854775807' };
+  const binding = createPluginBinding({
+    ...artifact(),
+    schemas: {
+      ...artifact().schemas,
+      GetWorkItemInput: { type: 'object', properties: { workItemId: { type: 'string', minLength: 1 } }, required: ['workItemId'], additionalProperties: false },
+      WorkItemStatus: { type: 'string', enum: ['available', 'claimed'] },
+      WorkItem: {
+        type: 'object',
+        properties: {
+          workItemId: { type: 'string', minLength: 1 },
+          title: { type: 'string', minLength: 1 },
+          status: { $ref: '#/components/schemas/WorkItemStatus' },
+          ownerId: { oneOf: [{ type: 'string' }, { type: 'null' }] },
+          availableAtMs: int64,
+          deadlineAtMs: { oneOf: [int64, { type: 'null' }] },
+          version: int64,
+        },
+        required: ['workItemId', 'title', 'status', 'ownerId', 'availableAtMs', 'deadlineAtMs', 'version'],
+        additionalProperties: false,
+      },
+      Ambiguous: { oneOf: [{ type: 'string' }, { type: 'string' }] },
+    },
+    queries: {
+      getWorkItem: { name: 'getWorkItem', kind: 'query', path: '/v1/arena/work-items/get', method: 'GET', requestSchema: 'GetWorkItemInput', responseSchema: 'WorkItem', schemaVersion: 1, retry: 'read', journal: 'none', access: 'public', requestMessageType: 'arena.query.work-items.get.request', responseMessageType: 'arena.query.work-items.get.response', idempotencyRequired: false },
+    },
+  });
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+  const query = client.publicPlugin(binding).queries.getWorkItem;
+
+  const unowned = await query({ workItemId: 'work-1' });
+  assert.equal(unowned.ownerId, null);
+  assert.equal(unowned.deadlineAtMs, 2000n);
+  assert.equal(unowned.availableAtMs, 1000n);
+  const openEnded = await query({ workItemId: 'work-2' });
+  assert.equal(openEnded.ownerId, player);
+  assert.equal(openEnded.deadlineAtMs, null);
+  assert.equal(openEnded.version, 2n);
+  await assert.rejects(
+    query({ workItemId: 'work-3' }),
+    (error) => error instanceof CrxError && error.kind === ErrorKind.Contract,
+  );
+  assert.throws(
+    () => binding.codec.decodeValue('Ambiguous', 'matches-both'),
+    (error) => error instanceof CrxError && error.kind === ErrorKind.Contract,
+  );
+  await client.dispose();
+});
+
+test('public plugin queries preserve an API base path', async () => {
+  let requestedPath;
+  const fetch = async (url, options) => {
+    const parsed = new URL(url);
+    requestedPath = `${parsed.pathname}${parsed.search}`;
+    assert.equal(options.credentials, 'omit');
+    return jsonResponse({ value: '7' });
+  };
+  const binding = createPluginBinding({
+    ...artifact(),
+    queries: {
+      publicState: { name: 'publicState', kind: 'query', path: '/v1/arena/public-state', method: 'GET', requestSchema: 'Input', responseSchema: 'State', schemaVersion: 1, retry: 'read', journal: 'none', access: 'public', requestMessageType: 'arena.query.public-state.request', responseMessageType: 'arena.query.public-state.response', idempotencyRequired: false },
+    },
+  });
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test/api/openplay', environmentId: env, fetch });
+
+  const result = await client.publicPlugin(binding).queries.publicState({ x: 7 });
+
+  assert.equal(result.value, 7n);
+  assert.equal(requestedPath, '/api/openplay/v1/arena/public-state?x=7');
+  await client.dispose();
+});
+
+test('public plugin query flights are shared, subscriber abort is isolated, and last abort cancels the fetch', async () => {
+  let calls = 0;
+  let networkSignal;
+  let resolveFetch;
+  const fetch = async (_url, options) => {
+    calls++;
+    networkSignal = options.signal;
+    return new Promise((resolve) => { resolveFetch = resolve; });
+  };
+  const binding = createPluginBinding({
+    ...artifact(),
+    queries: {
+      publicState: { name: 'publicState', kind: 'query', path: '/v1/arena/public-state', method: 'GET', requestSchema: 'Input', responseSchema: 'State', schemaVersion: 1, retry: 'read', journal: 'none', access: 'public', requestMessageType: 'arena.query.public-state.request', responseMessageType: 'arena.query.public-state.response', idempotencyRequired: false },
+    },
+  });
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+  const publicPlugin = client.publicPlugin(binding);
+  const firstController = new AbortController();
+  const first = publicPlugin.queries.publicState({ x: 7 }, { signal: firstController.signal });
+  const second = publicPlugin.queries.publicState({ x: 7 });
+  await tick();
+  assert.equal(calls, 1);
+  firstController.abort();
+  await assert.rejects(first, (error) => error instanceof CrxError && error.kind === ErrorKind.Cancelled);
+  assert.equal(networkSignal.aborted, false);
+
+  resolveFetch(jsonResponse({ value: '9' }));
+  assert.equal((await second).value, 9n);
+  assert.equal(networkSignal.aborted, true);
+
+  const alreadyAborted = new AbortController();
+  alreadyAborted.abort();
+  await assert.rejects(
+    publicPlugin.queries.publicState({ x: 7 }, { signal: alreadyAborted.signal }),
+    (error) => error instanceof CrxError && error.kind === ErrorKind.Cancelled,
+  );
+  assert.equal(calls, 1);
+  await client.dispose();
+});
+
+test('public plugin dispose immediately fences subscribers, aborts the underlying fetch, and prevents new work', async () => {
+  let calls = 0;
+  let networkSignal;
+  let resolveFetch;
+  const fetch = async (_url, options) => {
+    calls++;
+    networkSignal = options.signal;
+    return new Promise((resolve) => { resolveFetch = resolve; });
+  };
+  const binding = createPluginBinding({
+    ...artifact(),
+    queries: {
+      publicState: { name: 'publicState', kind: 'query', path: '/v1/arena/public-state', method: 'GET', requestSchema: 'Input', responseSchema: 'State', schemaVersion: 1, retry: 'read', journal: 'none', access: 'public', requestMessageType: 'arena.query.public-state.request', responseMessageType: 'arena.query.public-state.response', idempotencyRequired: false },
+    },
+  });
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+  const publicPlugin = client.publicPlugin(binding);
+  const pending = publicPlugin.queries.publicState({ x: 7 });
+  await tick();
+  publicPlugin.dispose();
+  await assert.rejects(pending, (error) => error instanceof CrxError && error.kind === ErrorKind.Disposed);
+  assert.equal(networkSignal.aborted, true);
+  await assert.rejects(publicPlugin.queries.publicState({ x: 7 }), (error) => error instanceof CrxError && error.kind === ErrorKind.Disposed);
+  assert.equal(calls, 1);
+  resolveFetch(jsonResponse({ value: '10' }));
+  await tick();
+  await client.dispose();
+});
+
+test('player refresh is single-flight and does not blind-retry a lost refresh response', async () => {
+  let refreshCalls = 0;
+  const fetch = async (url) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/auth/csrf') return jsonResponse({ token: 'csrf' }, 200, { 'x-csrf-token': 'csrf' });
+    if (path === '/v1/auth/refresh') { refreshCalls++; throw new Error('connection lost'); }
+    if (path === '/v1/auth/session') return jsonResponse({ environment_id: env, player_id: player, session_id: session });
+    throw new Error('unexpected path');
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+  const first = client.session.refresh();
+  const second = client.session.refresh();
+  assert.strictEqual(first, second);
+  const state = await first;
+  assert.equal(state.status, 'authenticated');
+  assert.equal(refreshCalls, 1);
+  await client.dispose();
+});
+
+test('realtime authenticates with a first ticket frame and preserves decimal-string counters', async () => {
+  FakeWebSocket.instances.length = 0;
+  let current = { environmentId: env, playerId: player, generation: 1n };
+  const fetch = async (url, options) => {
+    assert.equal(options.credentials, 'include');
+    assert.equal(options.headers.get('x-crx-env'), env);
+    assert.equal(new URL(url).pathname, '/v1/realtime/tickets');
+    return jsonResponse({ ticket: 'one-use-ticket' });
+  };
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({
+    baseUrl: 'https://api.example.test', environmentId: env, fetch,
+    getSession: () => current, webSocket: (url, protocols) => new FakeWebSocket(url, protocols),
+    autoReconnect: false, heartbeatMs: 60_000,
+  });
+  const first = realtime.connect();
+  const second = realtime.connect();
+  assert.strictEqual(first, second);
+  await new Promise((resolve) => setImmediate(resolve));
+  const socket = FakeWebSocket.instances[0];
+  assert.ok(socket);
+  assert.equal(new URL(socket.url).search, '');
+  assert.deepEqual(socket.protocols, ['openplay.realtime.v1']);
+  socket.open();
+  assert.deepEqual(socket.sent[0], { type: 'Authenticate', protocolVersion: 1, ticket: 'one-use-ticket' });
+  socket.receive({ type: 'Ready', protocolVersion: 1, connectionId: connection, playerId: player, sessionEpoch: '7', authorityGeneration: '3' });
+  await first;
+  const joinPromise = realtime.join(binding.modules.drive, { sceneId: scene });
+  const joinFrame = socket.sent.at(-1);
+  assert.equal(joinFrame.type, 'Join');
+  socket.receive({ type: 'Joined', requestId: joinFrame.requestId, subscriptionId: subscription, target: { kind: 'Scene', sceneId: scene } });
+  const joined = await joinPromise;
+  const snapshots = [];
+  joined.on(binding.modules.drive.state, (value, meta) => snapshots.push({ value, meta }));
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '1', payload: { value: '10' } });
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '2', payload: { value: '11' } });
+  await Promise.resolve();
+  assert.equal(snapshots.length, 1);
+  assert.equal(snapshots[0].value.value, 11n);
+  assert.equal(joined.snapshot.revision, 2n);
+  const input = joined.input.send({ x: 4 });
+  const inputFrame = socket.sent.at(-1);
+  assert.equal(inputFrame.type, 'Input');
+  assert.equal(inputFrame.sessionEpoch, '7');
+  assert.equal(inputFrame.inputSeq, '1');
+  socket.receive({ type: 'Ack', requestId: inputFrame.requestId, inputSeq: '1', status: RealtimeAckStatus.Applied, revision: '3' });
+  assert.deepEqual(await input, { status: RealtimeAckStatus.Applied, inputSeq: 1n, revision: 3n });
+  realtime.dispose();
+  current = { ...current, generation: 2n };
+});
+
+test('shared audience snapshot ordering is tracked independently per resource', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  const otherResource = '00000000-0000-0000-0000-00000000000e';
+  const values = [];
+  joined.on(binding.modules.drive.state, (value) => values.push(value.value));
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '5', payload: { value: '5' } });
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: otherResource, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '1', payload: { value: '1' } });
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '4', payload: { value: '4' } });
+  await Promise.resolve();
+  assert.deepEqual(values, [5n, 1n]);
+  assert.equal(joined.snapshot.resourceId, otherResource);
+  assert.equal(joined.snapshot.revision, 1n);
+  await realtime.close();
+});
+
+test('realtime ticket deadline bounds a fetch that ignores AbortSignal', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = () => new Promise(() => {});
+  const realtime = new RealtimeClient({
+    ...realtimeOptions(current, fetch, { clock, authTimeoutMs: 25, autoReconnect: false }),
+  });
+  const connecting = realtime.connect();
+  await tick();
+  clock.advance(25);
+  await assert.rejects(connecting, (error) => error instanceof CrxError && error.kind === ErrorKind.Timeout);
+  realtime.dispose();
+});
+
+test('realtime ticket deadline bounds a CSRF provider that never settles', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => { throw new Error('fetch must wait for CSRF'); };
+  const realtime = new RealtimeClient({
+    ...realtimeOptions(current, fetch, {
+      clock,
+      authTimeoutMs: 25,
+      autoReconnect: false,
+      getCsrfToken: () => new Promise(() => {}),
+    }),
+  });
+  const connecting = realtime.connect();
+  await tick();
+  clock.advance(25);
+  await assert.rejects(connecting, (error) => error instanceof CrxError && error.kind === ErrorKind.Timeout);
+  realtime.dispose();
+});
+
+test('realtime ticket deadline bounds a response body reader that ignores AbortSignal', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const body = new ReadableStream({ pull: () => new Promise(() => {}) });
+  const fetch = async () => new Response(body, { status: 200, headers: { 'content-type': 'application/json' } });
+  const realtime = new RealtimeClient({
+    ...realtimeOptions(current, fetch, { clock, authTimeoutMs: 25, autoReconnect: false }),
+  });
+  const connecting = realtime.connect();
+  await tick();
+  clock.advance(25);
+  await assert.rejects(connecting, (error) => error instanceof CrxError && error.kind === ErrorKind.Timeout);
+  realtime.dispose();
+});
+
+test('stale socket callbacks cannot deliver frames after the realtime scope is invalidated', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  const snapshots = [];
+  joined.on(binding.modules.drive.state, (value) => snapshots.push(value));
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '1', payload: { value: '1' } });
+  await Promise.resolve();
+  const staleCallback = socket.onmessage;
+  realtime.invalidate();
+  current.value = { environmentId: env, playerId: player, generation: 2n };
+  staleCallback?.({ data: JSON.stringify({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '2', payload: { value: '2' } }) });
+  await Promise.resolve();
+  assert.equal(snapshots.length, 1);
+  assert.equal(joined.state, 'stale');
+  realtime.dispose();
+});
+
+test('reconnect obtains a fresh ticket and sends the actor-bound cursor in Join', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  let tickets = 0;
+  const fetch = async () => { tickets++; return jsonResponse({ ticket: 'one-use-ticket' }); };
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, random: () => 0, maxReconnectAttempts: 1 });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive({ type: 'DurableRecovery', subscriptionId: subscription, cursor, barrierSequence: '1', coveredEventIds: [] });
+  assert.equal(joined.cursor, cursor);
+  socket.close(1006, 'network lost');
+  assert.equal(realtime.state.status, 'backoff');
+  clock.advance(1000);
+  await tick();
+  await tick();
+  const reconnected = FakeWebSocket.instances.at(-1);
+  assert.ok(reconnected);
+  assert.equal(tickets, 2);
+  reconnected.open();
+  reconnected.receive({ type: 'Ready', protocolVersion: 1, connectionId: connection2, playerId: player, sessionEpoch: '8', authorityGeneration: '3' });
+  await tick();
+  await tick();
+  const resumeFrame = reconnected.sent.at(-1);
+  assert.equal(resumeFrame.type, 'Join');
+  assert.equal(resumeFrame.cursor, cursor);
+  reconnected.receive({ type: 'Joined', requestId: resumeFrame.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: scene } });
+  await tick();
+  assert.equal(joined.id, subscription2);
+  assert.equal(joined.state, 'recovering');
+  reconnected.receive({ type: 'DurableRecovery', subscriptionId: subscription2, cursor, barrierSequence: '1', coveredEventIds: [] });
+  await tick();
+  assert.equal(joined.state, 'live');
+  await realtime.close();
+});
+
+test('automatic recovery and explicit resume share one flight through terminal DurableRecovery', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, random: () => 0, maxReconnectAttempts: 1 });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '1', payload: { value: '1' } });
+  socket.receive({ type: 'DurableRecovery', subscriptionId: subscription, cursor, barrierSequence: '0', coveredEventIds: [] });
+  await Promise.resolve();
+
+  const { reconnected, joinFrame } = await beginAutomaticRecovery(realtime, socket, clock);
+  const beforeJoined = joined.resume();
+  reconnected.receive({ type: 'Joined', requestId: joinFrame.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: scene } });
+  await tick();
+  let settled = false;
+  void beforeJoined.then(() => { settled = true; }, () => { settled = true; });
+  await Promise.resolve();
+  assert.equal(settled, false);
+  const afterJoined = joined.resume();
+  assert.strictEqual(afterJoined, beforeJoined);
+  assert.equal(reconnected.sent.filter((frame) => frame.type === 'Join').length, 1);
+
+  reconnected.receive({ type: 'Snapshot', subscriptionId: subscription2, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '2', revision: '1', payload: { value: '2' } });
+  await tick();
+  assert.equal(settled, false);
+  assert.equal(joined.state, 'recovering');
+  reconnected.receive({ type: 'DurableRecovery', subscriptionId: subscription2, cursor, barrierSequence: '0', coveredEventIds: [] });
+  await Promise.all([beforeJoined, afterJoined]);
+  assert.equal(joined.state, 'live');
+  assert.equal(joined.snapshot.revision, 1n);
+  await realtime.close();
+});
+
+test('leave waits for DurableRecovery before removing a recovering subscription', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, random: () => 0, maxReconnectAttempts: 1 });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive({ type: 'DurableRecovery', subscriptionId: subscription, cursor, barrierSequence: '0', coveredEventIds: [] });
+
+  const { reconnected, joinFrame } = await beginAutomaticRecovery(realtime, socket, clock);
+  reconnected.receive({ type: 'Joined', requestId: joinFrame.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: scene } });
+  await tick();
+  const leaving = joined.leave();
+  let leaveSettled = false;
+  void leaving.then(() => { leaveSettled = true; }, () => { leaveSettled = true; });
+  await Promise.resolve();
+  assert.equal(leaveSettled, false);
+  assert.equal(reconnected.sent.some((frame) => frame.type === 'Leave'), false);
+
+  reconnected.receive({ type: 'DurableRecovery', subscriptionId: subscription2, cursor, barrierSequence: '0', coveredEventIds: [] });
+  await tick();
+  const leaveFrame = reconnected.sent.at(-1);
+  assert.equal(leaveFrame.type, 'Leave');
+  assert.equal(leaveFrame.subscriptionId, subscription2);
+  reconnected.receive({ type: 'Left', requestId: leaveFrame.requestId, subscriptionId: subscription2 });
+  await leaving;
+  assert.equal(joined.state, 'stale');
+  assert.equal(realtime.state.status, 'ready');
+  await realtime.close();
+});
+
+test('dispose rejects a Snapshot-complete recovery flight and fences its late DurableRecovery', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, random: () => 0, maxReconnectAttempts: 1 });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '1', payload: { value: '1' } });
+  socket.receive({ type: 'DurableRecovery', subscriptionId: subscription, cursor, barrierSequence: '0', coveredEventIds: [] });
+  await Promise.resolve();
+
+  const { reconnected, joinFrame } = await beginAutomaticRecovery(realtime, socket, clock);
+  const recovery = joined.resume();
+  reconnected.receive({ type: 'Joined', requestId: joinFrame.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: scene } });
+  await tick();
+  reconnected.receive({ type: 'Snapshot', subscriptionId: subscription2, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '2', revision: '1', payload: { value: '2' } });
+  await tick();
+  assert.equal(joined.state, 'recovering');
+  const lateMessage = reconnected.onmessage;
+  realtime.dispose();
+  await assert.rejects(recovery, (error) => error instanceof CrxError && error.kind === ErrorKind.Disposed);
+  lateMessage?.({ data: JSON.stringify({ type: 'DurableRecovery', subscriptionId: subscription2, cursor, barrierSequence: '0', coveredEventIds: [] }) });
+  await tick();
+  assert.equal(joined.state, 'stale');
+  assert.equal(realtime.state.status, 'closed');
+});
+
+test('a module without state stays live across reconnect and resumes without a cursor', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact({ includeState: false }));
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, random: () => 0, maxReconnectAttempts: 1 });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  assert.equal(joined.state, 'live');
+  socket.close(1006, 'network lost');
+  assert.equal(joined.state, 'live');
+  clock.advance(1000);
+  await tick();
+  await tick();
+  const reconnected = FakeWebSocket.instances.at(-1);
+  assert.ok(reconnected);
+  reconnected.open();
+  reconnected.receive({ type: 'Ready', protocolVersion: 1, connectionId: connection2, playerId: player, sessionEpoch: '8', authorityGeneration: '3' });
+  await tick();
+  await tick();
+  const resumeFrame = reconnected.sent.at(-1);
+  assert.equal(resumeFrame.type, 'Join');
+  assert.equal(Object.hasOwn(resumeFrame, 'cursor'), false);
+  reconnected.receive({ type: 'Joined', requestId: resumeFrame.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: scene } });
+  await tick();
+  assert.equal(joined.state, 'live');
+  await realtime.close();
+});
+
+test('realtime durable command correlates a committed result and ignores its duplicate', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = commandBinding();
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+
+  const handle = realtime.command(binding.commands.complete, { x: 7 }, { idempotencyKey: 'complete-key', expectedVersion: 3n });
+  const resultPromise = handle.send();
+  const frame = socket.sent.at(-1);
+  assert.deepEqual(frame, {
+    type: 'Command', protocolVersion: 1, requestId: frame.requestId,
+    pluginId: 'arena', messageType: 'arena.command.complete.request', schemaVersion: 1,
+    idempotencyKey: 'complete-key', expectedVersion: '3', payload: { x: 7 },
+  });
+  socket.receive({ type: 'CommandResult', requestId: frame.requestId, messageType: 'arena.command.complete.response', schemaVersion: 1, payload: { value: '42' } });
+  assert.equal((await resultPromise).value, 42n);
+  assert.equal(handle.state, 'confirmed');
+  assert.equal(handle.result.value, 42n);
+
+  socket.receive({ type: 'CommandResult', requestId: frame.requestId, messageType: 'arena.command.complete.response', schemaVersion: 1, payload: { value: '42' } });
+  assert.equal(realtime.state.status, 'ready');
+  await realtime.close();
+});
+
+test('correlated retryable realtime Error becomes uncertain and resumes with the same logical key', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = commandBinding();
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const handle = realtime.command(binding.commands.complete, { x: 8 }, { idempotencyKey: 'retryable-key' });
+
+  const first = handle.send();
+  const firstFrame = socket.sent.at(-1);
+  socket.receive({ type: 'Error', requestId: firstFrame.requestId, code: 'Unavailable', retryable: true });
+  await assert.rejects(first, (error) => error instanceof CrxError && error.kind === ErrorKind.Realtime && error.deliveryState === 'uncertain' && error.operation === 'complete');
+  assert.equal(handle.state, 'uncertain');
+
+  const second = handle.resume();
+  const secondFrame = socket.sent.at(-1);
+  assert.notEqual(secondFrame.requestId, firstFrame.requestId);
+  assert.equal(secondFrame.idempotencyKey, 'retryable-key');
+  socket.receive({ type: 'CommandResult', requestId: secondFrame.requestId, messageType: 'arena.command.complete.response', schemaVersion: 1, payload: { value: '9' } });
+  assert.equal((await second).value, 9n);
+  await realtime.close();
+});
+
+test('socket transport failure fences every pending command before reconnect', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = commandBinding();
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const handle = realtime.command(binding.commands.complete, { x: 12 }, { idempotencyKey: 'socket-loss-key' });
+  const pending = handle.send();
+  const frame = socket.sent.at(-1);
+  const staleMessageHandler = socket.onmessage;
+
+  socket.onerror?.({});
+  await assert.rejects(pending, (error) => error instanceof CrxError && error.kind === ErrorKind.UnknownOutcome && error.deliveryState === 'uncertain');
+  assert.equal(handle.state, 'uncertain');
+
+  // The old correlation is fenced even if a native callback was already
+  // queued when the socket failed; it cannot poison the next connection.
+  staleMessageHandler?.({ data: JSON.stringify({ type: 'CommandResult', requestId: frame.requestId, messageType: 'arena.command.complete.response', schemaVersion: 1, payload: { value: '12' } }) });
+  assert.equal(realtime.state.status, 'recovering');
+  await realtime.close();
+});
+
+test('connection-level authentication failure fences unrelated pending commands', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = commandBinding();
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const handle = realtime.command(binding.commands.complete, { x: 13 }, { idempotencyKey: 'auth-loss-key' });
+  const pending = handle.send();
+  socket.receive({ type: 'Error', code: 'AuthenticationFailed', retryable: false });
+  await assert.rejects(pending, (error) => error instanceof CrxError && error.kind === ErrorKind.UnknownOutcome && error.deliveryState === 'uncertain');
+  assert.equal(handle.state, 'uncertain');
+  assert.equal(realtime.state.status, 'reauthRequired');
+  await realtime.close();
+});
+
+test('a synchronous injected deadline does not write a command after local fencing', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const normalSetTimeout = clock.setTimeout;
+  clock.setTimeout = (callback, milliseconds) => {
+    if (milliseconds === 1) {
+      callback();
+      return { immediate: true };
+    }
+    return normalSetTimeout(callback, milliseconds);
+  };
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = commandBinding();
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const handle = realtime.command(binding.commands.complete, { x: 14 }, { idempotencyKey: 'immediate-deadline-key' });
+  const sentBefore = socket.sent.length;
+  const pending = handle.send({ timeoutMs: 1 });
+  await assert.rejects(pending, (error) => error instanceof CrxError && error.kind === ErrorKind.Timeout && error.deliveryState === 'prepared');
+  assert.equal(handle.state, 'prepared');
+  assert.equal(socket.sent.length, sentBefore);
+  await realtime.close();
+});
+
+test('non-retryable correlated realtime Error rejects the command and does not create a new attempt', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = commandBinding();
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const handle = realtime.command(binding.commands.complete, { x: 9 }, { idempotencyKey: 'rejected-key' });
+  const first = handle.send();
+  const sentCount = socket.sent.length;
+  const frame = socket.sent.at(-1);
+  socket.receive({ type: 'Error', requestId: frame.requestId, code: 'InvalidPayload', retryable: false });
+  await assert.rejects(first, (error) => error instanceof CrxError && error.kind === ErrorKind.Realtime && error.deliveryState === 'rejected' && error.operation === 'complete');
+  assert.equal(handle.state, 'rejected');
+  await assert.rejects(handle.send(), (error) => error instanceof CrxError && error.deliveryState === 'rejected');
+  assert.equal(socket.sent.length, sentCount);
+  await realtime.close();
+});
+
+test('realtime command timeout fences the request, ignores a late result, then expires the tombstone', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = commandBinding();
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const handle = realtime.command(binding.commands.complete, { x: 10 }, { idempotencyKey: 'timeout-key' });
+  const pending = handle.send({ timeoutMs: 1_000 });
+  const frame = socket.sent.at(-1);
+  clock.advance(1_000);
+  await assert.rejects(pending, (error) => error instanceof CrxError && error.kind === ErrorKind.UnknownOutcome && error.deliveryState === 'uncertain');
+  assert.equal(handle.state, 'uncertain');
+
+  socket.receive({ type: 'CommandResult', requestId: frame.requestId, messageType: 'arena.command.complete.response', schemaVersion: 1, payload: { value: '10' } });
+  assert.equal(realtime.state.status, 'ready');
+  clock.advance(60_001);
+  socket.receive({ type: 'CommandResult', requestId: frame.requestId, messageType: 'arena.command.complete.response', schemaVersion: 1, payload: { value: '10' } });
+  assert.equal(realtime.state.status, 'upgradeRequired');
+  await realtime.close();
+});
+
+test('mismatched or invalid realtime command results become unknown outcome protocol failures', async () => {
+  for (const response of [
+    { messageType: 'arena.command.other.response', schemaVersion: 1, payload: { value: '1' } },
+    { messageType: 'arena.command.complete.response', schemaVersion: 2, payload: { value: '1' } },
+    { messageType: 'arena.command.complete.response', schemaVersion: 1, payload: { value: 'not-an-int' } },
+  ]) {
+    FakeWebSocket.instances.length = 0;
+    const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+    const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+    const binding = commandBinding();
+    const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+    const socket = await openRealtime(realtime);
+    const handle = realtime.command(binding.commands.complete, { x: 11 }, { idempotencyKey: `bad-${response.schemaVersion}-${response.messageType}` });
+    const pending = handle.send();
+    const frame = socket.sent.at(-1);
+    socket.receive({ type: 'CommandResult', requestId: frame.requestId, ...response });
+    await assert.rejects(pending, (error) => error instanceof CrxError && error.kind === ErrorKind.UnknownOutcome && error.deliveryState === 'uncertain');
+    assert.equal(realtime.state.status, 'upgradeRequired');
+    await realtime.close();
+  }
+});
+
+test('unsolicited realtime command result is a protocol failure', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = commandBinding();
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  socket.receive({ type: 'CommandResult', requestId: connection, messageType: 'arena.command.complete.response', schemaVersion: 1, payload: { value: '1' } });
+  assert.equal(realtime.state.status, 'upgradeRequired');
+  await realtime.close();
+});
+
+test('leave is single-flight and idempotent, while a pending input becomes an explicit unknown outcome', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '1', payload: { value: '1' } });
+  await Promise.resolve();
+  const pendingInput = joined.input.send({ x: 1 });
+  const inputOutcome = assert.rejects(pendingInput, (error) => error instanceof CrxError && error.kind === ErrorKind.UnknownOutcome);
+  const firstLeave = joined.leave();
+  const secondLeave = joined.leave();
+  assert.strictEqual(firstLeave, secondLeave);
+  const leaveFrame = socket.sent.at(-1);
+  assert.equal(leaveFrame.type, 'Leave');
+  socket.receive({ type: 'Left', requestId: leaveFrame.requestId, subscriptionId: subscription });
+  await Promise.all([firstLeave, secondLeave, inputOutcome]);
+  assert.equal(joined.state, 'stale');
+  assert.equal(socket.sent.filter((frame) => frame.type === 'Leave').length, 1);
+  await joined.leave();
+  await assert.rejects(joined.input.send({ x: 1 }), (error) => error instanceof CrxError && error.kind === ErrorKind.Disposed);
+  await realtime.close();
+});
+
+test('failed leave clears its intent so automatic reconnect can recover the subscription', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, random: () => 0, maxReconnectAttempts: 1 });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '1', payload: { value: '1' } });
+  await Promise.resolve();
+  const pendingInput = joined.input.send({ x: 1 });
+  const inputOutcome = assert.rejects(pendingInput, (error) => error instanceof CrxError && error.kind === ErrorKind.UnknownOutcome);
+  const leave = joined.leave();
+  const leaveOutcome = assert.rejects(leave, (error) => error instanceof CrxError && error.kind === ErrorKind.Realtime);
+  socket.close(1006, 'network lost');
+  await inputOutcome;
+  await leaveOutcome;
+  clock.advance(1000);
+  await tick();
+  await tick();
+  const reconnected = FakeWebSocket.instances.at(-1);
+  assert.ok(reconnected);
+  reconnected.open();
+  reconnected.receive({ type: 'Ready', protocolVersion: 1, connectionId: connection2, playerId: player, sessionEpoch: '8', authorityGeneration: '3' });
+  await tick();
+  await tick();
+  const recoveryJoin = reconnected.sent.at(-1);
+  assert.equal(recoveryJoin.type, 'Join');
+  reconnected.receive({ type: 'Joined', requestId: recoveryJoin.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: scene } });
+  await tick();
+  assert.equal(joined.state, 'recovering');
+  reconnected.receive({ type: 'Snapshot', subscriptionId: subscription2, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '2', revision: '1', payload: { value: '2' } });
+  await Promise.resolve();
+  assert.equal(joined.state, 'live');
+  await realtime.close();
+});
+
+test('ResyncRequired triggers one automatic full resync and a second resync failure fences stale', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '1', payload: { value: '1' } });
+  await Promise.resolve();
+  const firstInput = joined.input.send({ x: 1 });
+  const firstInputFrame = socket.sent.at(-1);
+  socket.receive({ type: 'Ack', requestId: firstInputFrame.requestId, inputSeq: '1', status: RealtimeAckStatus.ResyncRequired });
+  assert.equal((await firstInput).status, RealtimeAckStatus.ResyncRequired);
+  assert.equal(joined.state, 'recovering');
+  const firstResync = socket.sent.at(-1);
+  assert.equal(firstResync.type, 'Join');
+  assert.equal(Object.hasOwn(firstResync, 'cursor'), false);
+  socket.receive({ type: 'Joined', requestId: firstResync.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: scene } });
+  await tick();
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription2, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '2', revision: '1', payload: { value: '2' } });
+  await Promise.resolve();
+  assert.equal(joined.state, 'live');
+
+  const secondInput = joined.input.send({ x: 2 });
+  const secondInputFrame = socket.sent.at(-1);
+  socket.receive({ type: 'Ack', requestId: secondInputFrame.requestId, inputSeq: '1', status: RealtimeAckStatus.ResyncRequired });
+  await secondInput;
+  const secondResync = socket.sent.at(-1);
+  assert.equal(secondResync.type, 'Join');
+  socket.receive({ type: 'Error', requestId: secondResync.requestId, code: 'ResyncRequired', retryable: false });
+  await tick();
+  assert.equal(joined.state, 'stale');
+  assert.equal(socket.sent.filter((frame) => frame.type === 'Join').length, 3);
+  await realtime.close();
+});
+
+test('a live subscription stays writable while another multiplexed subscription recovers', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+
+  const firstJoin = realtime.join(binding.modules.drive, { sceneId: scene });
+  const firstJoinFrame = socket.sent.at(-1);
+  socket.receive({ type: 'Joined', requestId: firstJoinFrame.requestId, subscriptionId: subscription, target: { kind: 'Scene', sceneId: scene } });
+  const first = await firstJoin;
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '1', payload: { value: '1' } });
+  await Promise.resolve();
+  assert.equal(first.state, 'live');
+
+  const secondScene = '77777777-7777-4777-8777-777777777777';
+  const secondJoin = realtime.join(binding.modules.drive, { sceneId: secondScene });
+  const secondJoinFrame = socket.sent.at(-1);
+  socket.receive({ type: 'Joined', requestId: secondJoinFrame.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: secondScene } });
+  const second = await secondJoin;
+  assert.equal(second.state, 'recovering');
+  assert.equal(realtime.state.status, 'recovering');
+
+  const input = first.input.send({ x: 1 });
+  const inputFrame = socket.sent.at(-1);
+  assert.equal(inputFrame.type, 'Input');
+  assert.equal(inputFrame.subscriptionId, subscription);
+  socket.receive({ type: 'Ack', requestId: inputFrame.requestId, inputSeq: inputFrame.inputSeq, status: RealtimeAckStatus.Applied, revision: '2' });
+  assert.deepEqual(await input, { status: RealtimeAckStatus.Applied, inputSeq: 1n, revision: 2n });
+
+  assert.deepEqual(await first.signal.send(binding.modules.drive.signals.horn, 'ok'), { status: 'sent', reason: null });
+  const signalFrame = socket.sent.at(-1);
+  assert.equal(signalFrame.type, 'Input');
+  assert.equal(signalFrame.subscriptionId, subscription);
+  await realtime.close();
+});
+
+test('Stale and Mismatch ACK results stay typed without invalidating the current snapshot', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '4', payload: { value: '4' } });
+  await Promise.resolve();
+  const initialSnapshot = joined.snapshot;
+  const initialJoinCount = socket.sent.filter((frame) => frame.type === 'Join').length;
+
+  const stale = joined.input.send({ x: 1 });
+  const staleFrame = socket.sent.at(-1);
+  socket.receive({ type: 'Ack', requestId: staleFrame.requestId, inputSeq: staleFrame.inputSeq, status: RealtimeAckStatus.Stale, revision: '4' });
+  assert.deepEqual(await stale, { status: RealtimeAckStatus.Stale, inputSeq: 1n, revision: 4n });
+  assert.equal(joined.state, 'live');
+  assert.deepEqual(joined.snapshot, initialSnapshot);
+  assert.equal(socket.sent.filter((frame) => frame.type === 'Join').length, initialJoinCount);
+
+  const mismatch = joined.input.send({ x: 2 });
+  const mismatchFrame = socket.sent.at(-1);
+  socket.receive({ type: 'Ack', requestId: mismatchFrame.requestId, inputSeq: mismatchFrame.inputSeq, status: RealtimeAckStatus.Mismatch, revision: '4' });
+  assert.deepEqual(await mismatch, { status: RealtimeAckStatus.Mismatch, inputSeq: 2n, revision: 4n });
+  assert.equal(joined.state, 'live');
+  assert.deepEqual(joined.snapshot, initialSnapshot);
+  assert.equal(socket.sent.filter((frame) => frame.type === 'Join').length, initialJoinCount);
+  await realtime.close();
+});
+
+test('signal size and socket buffer limits are visible drops; strict input size is rejected', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive({ type: 'Snapshot', subscriptionId: subscription, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '1', payload: { value: '1' } });
+  await Promise.resolve();
+  assert.deepEqual(await joined.signal.send(binding.modules.drive.signals.horn, 'x'.repeat(4096)), { status: 'dropped', reason: 'backpressure' });
+  socket.bufferedAmount = MAX_REALTIME_BUFFER_BYTES;
+  assert.deepEqual(await joined.signal.send(binding.modules.drive.signals.horn, 'ok'), { status: 'dropped', reason: 'backpressure' });
+  socket.bufferedAmount = 0;
+  await realtime.close();
+
+  const tinyBinding = createPluginBinding(artifact({ inputMaxBytes: 1 }));
+  const tinyRealtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const tinySocket = await openRealtime(tinyRealtime);
+  const tinyJoined = await joinRealtime(tinyRealtime, tinyBinding, tinySocket, { sceneId: scene }, subscription3);
+  tinySocket.receive({ type: 'Snapshot', subscriptionId: subscription3, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '1', payload: { value: '1' } });
+  await Promise.resolve();
+  await assert.rejects(tinyJoined.input.send({ x: 1 }), (error) => error instanceof CrxError && error.kind === ErrorKind.Contract);
+  await tinyRealtime.close();
+});
+
+test('durable recovery delivers ordered events directly, deduplicates IDs and resyncs on a gap', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact({ event: true }));
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  const events = [];
+  joined.on(binding.modules.drive.events.changed, (value, meta) => events.push({ value, meta }));
+  socket.receive({ type: 'DurableRecovery', subscriptionId: subscription, cursor, barrierSequence: '1', coveredEventIds: [event1] });
+  socket.receive({ type: 'DurableEvent', subscriptionId: subscription, streamId: 'arena-stream', sequence: '1', eventId: event1, messageType: 'arena.drive.changed', schemaVersion: 1, cursor, payload: { value: '1' } });
+  socket.receive({ type: 'DurableEvent', subscriptionId: subscription, streamId: 'arena-stream', sequence: '2', eventId: event2, messageType: 'arena.drive.changed', schemaVersion: 1, cursor: cursor, payload: { value: '2' } });
+  socket.receive({ type: 'DurableEvent', subscriptionId: subscription, streamId: 'arena-stream', sequence: '2', eventId: event2, messageType: 'arena.drive.changed', schemaVersion: 1, cursor, payload: { value: '2' } });
+  socket.receive({ type: 'DurableEvent', subscriptionId: subscription, streamId: 'arena-stream', sequence: '3', eventId: event3, messageType: 'arena.drive.changed', schemaVersion: 1, cursor, payload: { value: '3' } });
+  assert.deepEqual(events.map(({ value }) => value.value), [2n, 3n]);
+  assert.equal(events[0].meta.event.sequence, 2n);
+  assert.equal(joined.cursor, cursor);
+  socket.receive({ type: 'DurableEvent', subscriptionId: subscription, streamId: 'arena-stream', sequence: '5', eventId: '00000000-0000-0000-0000-00000000000e', messageType: 'arena.drive.changed', schemaVersion: 1, cursor, payload: { value: '5' } });
+  const resync = socket.sent.at(-1);
+  assert.equal(resync.type, 'Join');
+  assert.equal(Object.hasOwn(resync, 'cursor'), false);
+  assert.equal(joined.state, 'recovering');
+  await realtime.close();
+});
+
+test('actor-safe plugin recovery snapshot is validated separately from module state', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  const stateMessages = [];
+  joined.on(binding.modules.drive.state, (value) => stateMessages.push(value));
+  socket.receive({
+    type: 'DurableRecovery',
+    subscriptionId: subscription,
+    cursor,
+    barrierSequence: '0',
+    coveredEventIds: [],
+    snapshot: {
+      stream_id: 'arena',
+      records: [{ record_type: 'driver', record_id: 'player-self', version: '1', schema_version: 1, state: { value: '99' } }],
+    },
+  });
+  assert.equal(realtime.state.status, 'live');
+  assert.equal(joined.state, 'live');
+  assert.equal(joined.cursor, cursor);
+  assert.equal(joined.recovery.cursor, cursor);
+  assert.equal(joined.recovery.barrierSequence, 0n);
+  assert.equal(joined.recovery.snapshot.streamId, 'arena');
+  assert.equal(joined.recovery.snapshot.records[0].recordType, 'driver');
+  assert.equal(joined.recovery.snapshot.records[0].version, 1n);
+  assert.equal(joined.recovery.snapshot.records[0].state.value, '99');
+  assert.deepEqual(stateMessages, []);
+  await realtime.close();
+});
+
+test('native MessageEvent inherited data property is accepted', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const connecting = realtime.connect();
+  await tick();
+  const socket = FakeWebSocket.instances.at(-1);
+  assert.ok(socket);
+  socket.open();
+  const nativeLikeEvent = Object.create({
+    data: JSON.stringify({ type: 'Ready', protocolVersion: 1, connectionId: connection, playerId: player, sessionEpoch: '7', authorityGeneration: '3' }),
+  });
+  socket.onmessage?.(nativeLikeEvent);
+  await connecting;
+  assert.equal(realtime.state.status, 'ready');
+  await realtime.close();
+});

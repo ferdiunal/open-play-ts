@@ -1,0 +1,1179 @@
+/**
+ * Cookie tabanlı oyuncu istemcisi ve generic plugin HTTP bağlayıcısı.
+ *
+ * **Neden var:** Oyuncu session'ı, developer API anahtarı ve realtime ticket'ı
+ * birbirinin yerine kullanılamaz. Bu modül mevcut OpenPlay auth uçlarını
+ * `credentials: include` ile tüketir; token gövdesini public state'e taşımaz.
+ * **Kapsam:** Email auth, session restore, CSRF rotation, refresh/logout
+ * lifecycle'ı, scope generation fence'i ve `PluginBinding` için güvenli HTTP
+ * executor. Guest bootstrap ve provider credential akışı backend kapısı gelene
+ * kadar capability olarak açıkça reddedilir.
+ */
+
+import { canonicalJson, dataRecord, parseJson, type JsonValue } from "./json.js";
+import {
+  asEnvironmentId,
+  asPlayerId,
+  asSessionId,
+  type EnvironmentId,
+  type PlayerId,
+  type SessionId,
+} from "./ids.js";
+import { CrxError, ErrorKind } from "./error.js";
+import {
+  createBoundPlugin,
+  createPublicBoundPlugin,
+  type BoundPlugin,
+  type BoundPluginOptions,
+  type PluginBinding,
+  type PluginCommandAttempt,
+  type PluginCommandLookup,
+  type PluginCommandMap,
+  type PluginExecuteOptions,
+  type PluginLogicalCommandExecutor,
+  type PluginModuleMap,
+  type PluginOperationDefinition,
+  type PluginQueryMap,
+  type PluginRequestExecutor,
+  type PublicBoundPlugin,
+} from "./plugin.js";
+import {
+  MemoryJournalStore,
+  type BrowserAdapter,
+  type LockCoordinator,
+} from "./browser.js";
+import type { RequestOptions } from "./transport.js";
+import { RealtimeClient, type RealtimeClientOptions, type RealtimeSession } from "./realtime.js";
+
+export { createPluginBinding, PluginCodec } from "./plugin.js";
+export type {
+  BoundCommandMap,
+  BoundPlugin,
+  BoundPluginOptions,
+  BoundQueryMap,
+  CommandLookupResult,
+  CommandHandle,
+  CommandInput,
+  CommandOutput,
+  PluginArtifact,
+  PluginAuthorityMode,
+  PluginBinding,
+  PluginCodecProfile,
+  PluginCommandDefinition,
+  PluginCommandAttempt,
+  PluginCommandLookup,
+  PluginCommandMap,
+  PluginExecuteOptions,
+  PluginLogicalCommandExecutor,
+  PluginDeliveryClass,
+  PluginInterestPolicy,
+  PluginModuleDefinition,
+  PluginModuleMap,
+  PluginOperationDefinition,
+  PluginQueryDefinition,
+  PluginQueryMap,
+  PluginRequestExecutor,
+  PluginMessageDefinition,
+  PluginMessageDescriptor,
+  PluginSchema,
+  PluginSequencePolicy,
+  PublicBoundPlugin,
+  PublicBoundQueryMap,
+  PublicQueryKeys,
+  PublicQueryMap,
+  QueryInput,
+  QueryOutput,
+  TypedPluginModule,
+} from "./plugin.js";
+
+/** Cookie auth'ın P0'da desteklenen tek modu. */
+export interface PlayerCookieAuth {
+  /** Browser cookie jar'ını kullanır; session/refresh JS store'a alınmaz. */
+  readonly mode: "cookie";
+}
+
+/** Oyuncu client kurulumu; immutable environment ve API kökü taşır. */
+export interface PlayerClientOptions {
+  /** HTTPS API kökü; geliştirmede yalnız localhost/loopback HTTP kabul edilir. */
+  readonly baseUrl: string;
+  /** Tenant/environment kimliği; UUID olarak doğrulanır. */
+  readonly environmentId: string;
+  /** P0 cookie auth; bearer/server key bu façade'a alınmaz. */
+  readonly auth?: PlayerCookieAuth;
+  /** Fetch injection; browser global'i factory çağrısından önce okunmaz. */
+  readonly fetch?: typeof globalThis.fetch;
+  /** Browser journal ve origin lock'ı; verilmezse process-local memory adapter kullanılır. */
+  readonly browser?: BrowserAdapter;
+  /** Varsayılan toplam request süresi. */
+  readonly timeoutMs?: number;
+  /** Başarılı plugin yanıtları için üst byte sınırı. */
+  readonly maxResponseBytes?: number;
+  /** Realtime transport ayarları; WebSocket factory/clock yalnız test edilebilirlik içindir. */
+  readonly realtime?: Omit<RealtimeClientOptions, "baseUrl" | "environmentId" | "fetch" | "getSession" | "getCsrfToken" | "onCsrfToken" | "onAuthFailure">;
+}
+
+/** Doğrulanmış, public auth state; secret/token içermez. */
+export interface AuthenticatedSession {
+  /** Ayrıştırıcı durum. */
+  readonly status: "authenticated";
+  /** Client'ın sabit environment'ı. */
+  readonly environmentId: EnvironmentId;
+  /** Server'ın doğruladığı oyuncu kimliği. */
+  readonly playerId: PlayerId;
+  /** Server'ın doğruladığı opaque session kimliği. */
+  readonly sessionId: SessionId;
+  /** Scope değişimlerini fence eden process-local generation. */
+  readonly generation: bigint;
+  /** Yalnız backend açıkça bildirirse guest işareti. */
+  readonly isGuest?: boolean;
+}
+
+/** Oyuncu auth yaşam döngüsünün typed ayrıştırılmış durumu. */
+export type SessionState =
+  | { readonly status: "signedOut" }
+  | { readonly status: "authenticating" }
+  | AuthenticatedSession
+  | { readonly status: "refreshing" }
+  | { readonly status: "reauthRequired" }
+  | { readonly status: "signingOut" }
+  | { readonly status: "logoutUncertain" }
+  | { readonly status: "disposed" };
+
+/** Session state dinleyicisi. */
+export type SessionListener = (state: SessionState) => void;
+
+/** Email ile kayıt isteği. */
+export interface SignUpEmailInput {
+  /** Kullanıcının email adresi; server normalize eder. */
+  readonly email: string;
+  /** Ham parola; log/journal/error içine yazılmaz. */
+  readonly password: string;
+  /** Oyun içi görünen ad. */
+  readonly displayName: string;
+}
+
+/** Email ile giriş isteği. */
+export interface SignInEmailInput {
+  /** Kullanıcının email adresi. */
+  readonly email: string;
+  /** Ham parola; log/journal/error içine yazılmaz. */
+  readonly password: string;
+}
+
+/** Public auth operation seçenekleri. */
+export interface SessionOperationOptions extends RequestOptions {}
+
+/** OAuth başlangıç yanıtı; state credential değildir ama callback için caller'da tutulur. */
+export interface OAuthStartResult {
+  /** Provider authorize URL'i; backend üretir ve URL'e client secret konmaz. */
+  readonly url: string;
+  /** Callback'e geri gönderilecek opaque state. */
+  readonly state: string;
+}
+
+/** Oyuncu session façade'ı. */
+export interface PlayerSession {
+  /** Güncel auth state; token veya cookie değeri taşımaz. */
+  readonly state: SessionState;
+  /** Güncel state'i dinler; unsubscribe idempotent'tir. */
+  subscribe(listener: SessionListener): () => void;
+  /** Cookie session'ı probe eder; guest yaratmaz. */
+  restore(options?: SessionOperationOptions): Promise<SessionState>;
+  /** Email + parola ile kayıt olur. */
+  signUpEmail(input: SignUpEmailInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
+  /** Email + parola ile giriş yapar. */
+  signInEmail(input: SignInEmailInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
+  /** B1 guest bootstrap gelene kadar explicit capability reddi. */
+  signInGuest(options?: SessionOperationOptions): Promise<never>;
+  /** B1 identity mapping gelene kadar explicit capability reddi. */
+  upgradeGuest(options?: SessionOperationOptions): Promise<never>;
+  /** OAuth authorize başlangıcı; provider credential'ı SDK'ya aktarılmaz. */
+  startOAuth(provider: string, callbackUrl: string, options?: SessionOperationOptions): Promise<OAuthStartResult>;
+  /** Google authorize başlangıcı; generic provider string'ini caller'dan kaldırır. */
+  startGoogleOAuth(callbackUrl: string, options?: SessionOperationOptions): Promise<OAuthStartResult>;
+  /** OAuth callback kodunu cookie session'a çevirir ve yalnız doğrulanmış session döndürür. */
+  completeOAuth(input: { provider: string; code: string; state: string }, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
+  /** Google callback için generic completion yardımcısı. */
+  completeGoogleOAuth(code: string, state: string, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
+  /** Refresh rotation; kayıp yanıtta eski refresh ile kör retry yapılmaz. */
+  refresh(options?: SessionOperationOptions): Promise<SessionState>;
+  /** Server logout; response kaybı logoutUncertain olarak görünür. */
+  logout(options?: SessionOperationOptions): Promise<SessionState>;
+}
+
+/** Oyuncu client'ının yalnız public, generic yüzeyi. */
+export interface PlayerClient {
+  /** Cookie/session yaşam döngüsü. */
+  readonly session: PlayerSession;
+  /** Generic plugin binding'i current authenticated scope'a bağlar. */
+  plugin<
+    TQueries extends PluginQueryMap,
+    TCommands extends PluginCommandMap,
+    TModules extends PluginModuleMap,
+  >(binding: PluginBinding<TQueries, TCommands, TModules>): BoundPlugin<TQueries, TCommands, TModules>;
+  /** Anonymous/public query binding'i credentials olmadan bağlar. */
+  publicPlugin<
+    TQueries extends PluginQueryMap,
+    TCommands extends PluginCommandMap,
+    TModules extends PluginModuleMap,
+  >(binding: PluginBinding<TQueries, TCommands, TModules>): PublicBoundPlugin<TQueries, TCommands, TModules>;
+  /** Authenticated native realtime transport; connect öncesi session gerekir. */
+  readonly realtime: RealtimeClient;
+  /** Local client kaynaklarını kapatır; server logout değildir. */
+  dispose(): Promise<void>;
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_TOKEN = /^[\x21-\x7e]{1,4096}$/;
+const SAFE_IDENTIFIER = /^[A-Za-z0-9._:-]{1,256}$/;
+const SAFE_PROVIDER = /^[a-z][a-z0-9-]{0,63}$/;
+const SAFE_HEADER = /^[\x21-\x7e]{1,256}$/;
+const MAX_DEFAULT_RESPONSE = 2_097_152;
+const MAX_REQUEST = 2_097_152;
+const MAX_I64 = (1n << 63n) - 1n;
+const LOOKUP_ACCEPTED_STATUSES = [202, 404, 409, 410, 422] as const;
+
+function configuration(): CrxError { return new CrxError(ErrorKind.Configuration); }
+function contract(): CrxError { return new CrxError(ErrorKind.Contract); }
+function disposed(): CrxError { return new CrxError(ErrorKind.Disposed); }
+function scopeChanged(): CrxError { return new CrxError(ErrorKind.ScopeChanged); }
+
+function rootUrl(raw: string): string {
+  try {
+    if (typeof raw !== "string" || raw.trim() !== raw || /[\u0000-\u001f\u007f\\]/.test(raw)) throw new Error();
+    const url = new URL(raw);
+    if (url.username || url.password || url.search || url.hash) throw new Error();
+    const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new Error();
+    return url.href.replace(/\/+$/, "");
+  } catch { throw configuration(); }
+}
+
+function bounded(value: number | undefined, fallback: number, minimum: number, maximum: number): number {
+  const selected = value ?? fallback;
+  if (!Number.isSafeInteger(selected) || selected < minimum || selected > maximum) throw configuration();
+  return selected;
+}
+
+function safeToken(value: unknown, maximum = 4096): string {
+  if (typeof value !== "string" || value.length < 1 || value.length > maximum || !SAFE_TOKEN.test(value)) throw contract();
+  return value;
+}
+
+function validateBindingReference(binding: { readonly pluginId: string; readonly schemaSha256: string } | null | undefined): void {
+  if (!binding || !SAFE_IDENTIFIER.test(binding.pluginId) || typeof binding.schemaSha256 !== "string" || !/^[a-f0-9]{64}$/.test(binding.schemaSha256)) throw contract();
+}
+
+function safeProvider(value: string): string {
+  if (!SAFE_PROVIDER.test(value)) throw contract();
+  return value;
+}
+
+function safeOAuthPart(value: unknown): string {
+  if (typeof value !== "string" || value.length < 1 || value.length > 4096 || value.trim() !== value || !SAFE_TOKEN.test(value)) throw contract();
+  return value;
+}
+
+function safeCallbackUrl(value: string): string {
+  try {
+    if (typeof value !== "string" || value.trim() !== value || value.length > 2048) throw new Error();
+    const url = new URL(value);
+    if (url.username || url.password || url.hash || url.search) throw new Error();
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) throw new Error();
+    return url.href;
+  } catch { throw contract(); }
+}
+
+function safeOAuthUrl(value: unknown): string {
+  try {
+    if (typeof value !== "string" || value.trim() !== value || value.length > 4096) throw new Error();
+    const url = new URL(value);
+    if (url.username || url.password || url.hash || url.protocol !== "https:") throw new Error();
+    return url.href;
+  } catch { throw contract(); }
+}
+
+function originLockName(origin: string): string {
+  if (!origin || origin.length > 512) throw configuration();
+  let hash = 14_695_981_039_346_656_037n;
+  for (const character of origin) {
+    hash ^= BigInt(character.codePointAt(0) ?? 0);
+    hash = (hash * 1_099_511_628_211n) & ((1n << 64n) - 1n);
+  }
+  const name = `auth-origin-${hash.toString(16).padStart(16, "0")}`;
+  if (!SAFE_IDENTIFIER.test(name)) throw configuration();
+  return name;
+}
+
+function validateHeaderToken(value: string | null): string | undefined {
+  if (value === null) return undefined;
+  return SAFE_HEADER.test(value) ? value : undefined;
+}
+
+function isAuthStatus(status: number): boolean { return status === 401 || status === 403; }
+
+async function readResponseBody(response: Response, maximum: number, signal: AbortSignal): Promise<string> {
+  if (!response.body) throw contract();
+  const declared = response.headers.get("content-length");
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > maximum)) {
+    void response.body.cancel().catch(() => undefined);
+    throw contract();
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0;
+  let complete = false;
+  let result = "";
+  try {
+    while (true) {
+      if (signal.aborted) throw new CrxError(ErrorKind.Cancelled);
+      const chunk = await reader.read();
+      if (chunk.done) { complete = true; return result + decoder.decode(); }
+      bytes += chunk.value.byteLength;
+      if (bytes > maximum) throw contract();
+      result += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    if (!complete) void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+function abortError(signal: AbortSignal, timeout: boolean): CrxError {
+  return new CrxError(signal.aborted ? (timeout ? ErrorKind.Timeout : ErrorKind.Cancelled) : ErrorKind.Network);
+}
+
+interface HttpResult {
+  readonly status: number;
+  readonly headers: Headers;
+  readonly body: JsonValue | null;
+}
+
+interface SessionWire {
+  readonly environmentId: EnvironmentId;
+  readonly playerId: PlayerId;
+  readonly sessionId: SessionId;
+  readonly isGuest?: boolean;
+}
+
+interface SessionControllerPort {
+  getState(): SessionState;
+  subscribe(listener: SessionListener): () => void;
+  restore(options: SessionOperationOptions): Promise<SessionState>;
+  signUpEmail(input: SignUpEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
+  signInEmail(input: SignInEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
+  signInGuest(options: SessionOperationOptions): Promise<never>;
+  upgradeGuest(options: SessionOperationOptions): Promise<never>;
+  startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions): Promise<OAuthStartResult>;
+  startGoogleOAuth(callbackUrl: string, options: SessionOperationOptions): Promise<OAuthStartResult>;
+  completeOAuth(input: { provider: string; code: string; state: string }, options: SessionOperationOptions): Promise<AuthenticatedSession>;
+  completeGoogleOAuth(code: string, state: string, options: SessionOperationOptions): Promise<AuthenticatedSession>;
+  refresh(options: SessionOperationOptions): Promise<SessionState>;
+  logout(options: SessionOperationOptions): Promise<SessionState>;
+}
+
+class SessionFacade implements PlayerSession {
+  readonly #port: SessionControllerPort;
+  constructor(port: SessionControllerPort) { this.#port = port; }
+  get state(): SessionState { return this.#port.getState(); }
+  subscribe(listener: SessionListener): () => void { return this.#port.subscribe(listener); }
+  restore(options: SessionOperationOptions = {}): Promise<SessionState> { return this.#port.restore(options); }
+  signUpEmail(input: SignUpEmailInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.signUpEmail(input, options); }
+  signInEmail(input: SignInEmailInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.signInEmail(input, options); }
+  signInGuest(options: SessionOperationOptions = {}): Promise<never> { return this.#port.signInGuest(options); }
+  upgradeGuest(options: SessionOperationOptions = {}): Promise<never> { return this.#port.upgradeGuest(options); }
+  startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> { return this.#port.startOAuth(provider, callbackUrl, options); }
+  startGoogleOAuth(callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> { return this.#port.startGoogleOAuth(callbackUrl, options); }
+  completeOAuth(input: { provider: string; code: string; state: string }, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.completeOAuth(input, options); }
+  completeGoogleOAuth(code: string, state: string, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.completeGoogleOAuth(code, state, options); }
+  refresh(options: SessionOperationOptions = {}): Promise<SessionState> { return this.#port.refresh(options); }
+  logout(options: SessionOperationOptions = {}): Promise<SessionState> { return this.#port.logout(options); }
+}
+
+/** Cookie tabanlı, scope-fenced oyuncu client'ı. */
+export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
+  readonly #root: string;
+  readonly #origin: string;
+  readonly #environmentId: EnvironmentId;
+  readonly #fetch: typeof globalThis.fetch;
+  readonly #timeoutMs: number;
+  readonly #maxResponseBytes: number;
+  readonly #browser: BrowserAdapter;
+  readonly #ownsBrowser: boolean;
+  readonly #locks: LockCoordinator;
+  readonly #listeners = new Set<SessionListener>();
+  readonly #controllers = new Set<AbortController>();
+  readonly #plugins = new Set<BoundPlugin<PluginQueryMap, PluginCommandMap, PluginModuleMap>>();
+  readonly #publicPlugins = new Set<{ dispose(): void }>();
+  readonly #realtimeClient: RealtimeClient;
+  readonly session: PlayerSession;
+  #browserUnsubscribe: (() => void) | undefined;
+  #state: SessionState = { status: "signedOut" };
+  #generation = 0n;
+  #csrfToken: string | undefined;
+  #csrfFlight: Promise<string> | undefined;
+  #refreshFlight: Promise<SessionState> | undefined;
+  #authAttempt = 0n;
+  #disposed = false;
+
+  /** Client config'ini validate eder; ağ isteğini constructor'da başlatmaz. */
+  constructor(options: PlayerClientOptions) {
+    this.#root = rootUrl(options.baseUrl);
+    this.#origin = new URL(this.#root).origin;
+    this.#environmentId = asEnvironmentId(options.environmentId);
+    if (options.auth !== undefined && options.auth.mode !== "cookie") throw configuration();
+    const fetcher = options.fetch ?? globalThis.fetch;
+    if (typeof fetcher !== "function") throw configuration();
+    this.#fetch = fetcher.bind(globalThis);
+    this.#timeoutMs = bounded(options.timeoutMs, 15_000, 1, 120_000);
+    this.#maxResponseBytes = bounded(options.maxResponseBytes, MAX_DEFAULT_RESPONSE, 1, 16_777_216);
+    if (options.browser) {
+      this.#browser = options.browser;
+      this.#ownsBrowser = false;
+    } else {
+      this.#browser = createLocalBrowserAdapter();
+      this.#ownsBrowser = true;
+    }
+    this.#locks = this.#browser.locks;
+    this.#browserUnsubscribe = this.#browser.subscribe((event) => this.#onCoordination(event));
+    const realtimeOptions: RealtimeClientOptions = {
+      ...(options.realtime ?? {}),
+      baseUrl: this.#root,
+      environmentId: this.#environmentId,
+      fetch: this.#fetch,
+      getSession: (): RealtimeSession | null => {
+        const state = this.#state;
+        if (state.status !== "authenticated") return null;
+        return { environmentId: state.environmentId, playerId: state.playerId, generation: state.generation };
+      },
+      getCsrfToken: async (): Promise<string | undefined> => this.#ensureCsrf(),
+      onCsrfToken: (token: string): void => { this.#setCsrfToken(token); },
+      onAuthFailure: (): void => { if (!this.#disposed) this.#setState({ status: "reauthRequired" }); },
+    };
+    this.#realtimeClient = new RealtimeClient(realtimeOptions);
+    this.session = new SessionFacade(this);
+  }
+
+  /** Realtime façade; aynı PlayerClient için tek soket sahibi. */
+  get realtime(): RealtimeClient { return this.#realtimeClient; }
+
+  /** Current generation'ı internal transport fence'i için verir. */
+  get generation(): bigint { return this.#generation; }
+
+  /** Binding'i doğrulanmış player/session scope'una bağlar. */
+  plugin<TQueries extends PluginQueryMap, TCommands extends PluginCommandMap, TModules extends PluginModuleMap>(
+    binding: PluginBinding<TQueries, TCommands, TModules>,
+  ): BoundPlugin<TQueries, TCommands, TModules> {
+    this.#assertAlive();
+    const state = this.#state;
+    if (state.status !== "authenticated") throw new CrxError(ErrorKind.Auth);
+    validateBindingReference(binding);
+    const ownerGeneration = this.#generation;
+    const executor = this.#pluginExecutor(binding, ownerGeneration);
+    const scope = {
+      origin: this.#origin,
+      environmentId: state.environmentId as string,
+      playerId: state.playerId as string,
+      pluginId: binding.pluginId,
+      schemaHash: binding.schemaSha256,
+    };
+    const pluginOptions: BoundPluginOptions = {
+      scope,
+      journal: this.#browser.journal,
+      locks: this.#locks,
+    };
+    const bound = createBoundPlugin(binding, executor, pluginOptions);
+    this.#plugins.add(bound as unknown as BoundPlugin<PluginQueryMap, PluginCommandMap, PluginModuleMap>);
+    return bound;
+  }
+
+  /**
+   * Generated binding'in yalnız anonim/public query yüzeyini bağlar.
+   *
+   * **Neden yazıldı:** Public şehir/katalog/paylaşım okumaları authenticated
+   * player scope'una veya legacy bearer'a ihtiyaç duymamalıdır. Bu metot
+   * session signed-out iken de çalışır; command/module/private query erişimi
+   * binding ve runtime capability katmanında reddedilir.
+   *
+   * # Parametreler
+   * - `binding: PluginBinding<TQueries, PluginCommandMap, PluginModuleMap>` —
+   *   backend artifact'ından üretilmiş plugin binding'i.
+   *
+   * # Dönüş
+   * - `PublicBoundPlugin<TQueries>` — credential'sız public query façade'ı.
+   *
+   * # Hatalar
+   * - `CrxError(CapabilityUnavailable)` — private query çalıştırılmaya
+   *   çalışılırsa.
+   * - `CrxError(Contract)` — binding metadata'sı geçersizse.
+   */
+  publicPlugin<
+    TQueries extends PluginQueryMap,
+    TCommands extends PluginCommandMap,
+    TModules extends PluginModuleMap,
+  >(binding: PluginBinding<TQueries, TCommands, TModules>): PublicBoundPlugin<TQueries, TCommands, TModules> {
+    this.#assertAlive();
+    validateBindingReference(binding);
+    const bound = createPublicBoundPlugin(binding, this.#publicPluginExecutor());
+    this.#publicPlugins.add(bound);
+    return bound;
+  }
+
+  /** Client'i kapatır; local socket/journal adapter'ı dışında server logout çağırmaz. */
+  async dispose(): Promise<void> {
+    if (this.#disposed) return;
+    this.#disposed = true;
+    ++this.#authAttempt;
+    ++this.#generation;
+    for (const controller of this.#controllers) controller.abort();
+    this.#controllers.clear();
+    this.#realtimeClient.dispose();
+    for (const plugin of this.#plugins) plugin.dispose();
+    this.#plugins.clear();
+    for (const plugin of this.#publicPlugins) plugin.dispose();
+    this.#publicPlugins.clear();
+    this.#browserUnsubscribe?.();
+    this.#browserUnsubscribe = undefined;
+    this.#setState({ status: "disposed" });
+    if (this.#ownsBrowser) await this.#browser.dispose();
+  }
+
+  /** SessionControllerPort: state'i ve listener'ları yönetir. */
+  getState(): SessionState { return this.#state; }
+  subscribe(listener: SessionListener): () => void {
+    this.#assertAlive();
+    if (typeof listener !== "function") throw configuration();
+    this.#listeners.add(listener);
+    return () => { this.#listeners.delete(listener); };
+  }
+
+  async restore(options: SessionOperationOptions = {}): Promise<SessionState> {
+    this.#assertAlive();
+    const owner = this.#generation;
+    const authAttempt = ++this.#authAttempt;
+    this.#setState({ status: "authenticating" });
+    try {
+      const result = await this.#request("/v1/auth/session", "GET", undefined, options);
+      this.#assertGeneration(owner);
+      this.#assertAuthAttempt(authAttempt);
+      const session = decodeSession(result.body, this.#environmentId);
+      return this.#establish(session);
+    } catch (error: unknown) {
+      if (this.#generation !== owner || this.#authAttempt !== authAttempt) throw scopeChanged();
+      const safe = normalizePlayerError(error);
+      if (safe.status !== null && isAuthStatus(safe.status)) {
+        this.#setState({ status: "signedOut" });
+        return this.#state;
+      }
+      this.#setState({ status: "reauthRequired" });
+      throw safe;
+    }
+  }
+
+  async signUpEmail(input: SignUpEmailInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> {
+    return this.#emailAuth("/v1/auth/sign-up/email", input, options);
+  }
+
+  async signInEmail(input: SignInEmailInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> {
+    return this.#emailAuth("/v1/auth/sign-in/email", input, options);
+  }
+
+  async signInGuest(_options: SessionOperationOptions = {}): Promise<never> {
+    this.#assertAlive();
+    throw new CrxError(ErrorKind.CapabilityUnavailable, null, 0, { operation: "signInGuest" });
+  }
+
+  async upgradeGuest(_options: SessionOperationOptions = {}): Promise<never> {
+    this.#assertAlive();
+    throw new CrxError(ErrorKind.CapabilityUnavailable, null, 0, { operation: "upgradeGuest" });
+  }
+
+  async startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> {
+    this.#assertAlive();
+    const normalizedProvider = safeProvider(provider);
+    const callback = safeCallbackUrl(callbackUrl);
+    const body: JsonValue = { callback_url: callback };
+    const result = await this.#mutation(`/v1/auth/sign-in/oauth/${encodeURIComponent(normalizedProvider)}`, body, options);
+    const record = dataRecord(result.body);
+    return { url: safeOAuthUrl(record.url), state: safeToken(record.state, 512) };
+  }
+
+  /**
+   * Google OAuth başlangıcını generic provider yüzeyine güvenli biçimde bağlar.
+   *
+   * **Neden yazıldı:** RouteRush ve diğer oyunlar provider adını serbest metin
+   * olarak tekrar etmeden aynı OAuth sözleşmesini kullanabilmelidir.
+   * **Kullanım:** Backend'in döndürdüğü authorize URL'i browser'a yönlendirmeden
+   * önce çağrılır; callback/session exchange bu SDK'nın dışında, backend'e aittir.
+   *
+   * # Parametreler
+   * - `callbackUrl: string` — backend callback'inin HTTPS veya loopback adresi.
+   * - `options: SessionOperationOptions` — timeout ve iptal sinyali.
+   *
+   * # Dönüş
+   * - `OAuthStartResult` — güvenli authorize URL'i ve opaque state.
+   *
+   * # Hatalar
+   * - `CrxError` — client kapalı, callback sözleşmesi veya backend yanıtı geçersizse.
+   */
+  startGoogleOAuth(callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> {
+    return this.startOAuth("google", callbackUrl, options);
+  }
+
+  /**
+   * OAuth callback kodunu backend callback endpoint'ine teslim eder ve session'ı
+   * yalnız `/v1/auth/session` probe'u ile doğrular.
+   *
+   * **Neden yazıldı:** OAuth provider cevabındaki token/secret SDK public
+   * state'ine taşınmadan, browser cookie session'ı ile tamamlanabilmelidir.
+   * **Kullanım:** Uygulamanın callback route'u `code` ve `state` değerlerini
+   * aldıktan sonra çağırır; state/nonce/PKCE ve replay kontrolü backend'e aittir.
+   * Callback yanıtı kaybolursa SDK aynı code'u körlemesine tekrar göndermez,
+   * en fazla bir kontrollü session probe'u yapar.
+   *
+   * # Parametreler
+   * - `input: { provider: string; code: string; state: string }` — doğrulama
+   *   için backend'e iletilecek bounded OAuth callback değerleri.
+   * - `options: SessionOperationOptions` — toplam deadline ve caller iptali.
+   *
+   * # Dönüş
+   * - `AuthenticatedSession` — cookie ile doğrulanmış, token içermeyen session.
+   *
+   * # Hatalar
+   * - `CrxError(UnknownOutcome)` — callback uygulanmış olabilir ancak session
+   *   probe'u kesinleşmemişse.
+   * - `CrxError(Auth|Contract|Network|Timeout|Cancelled)` — callback veya
+   *   session sözleşmesi başarısızsa.
+   */
+  async completeOAuth(
+    input: { provider: string; code: string; state: string },
+    options: SessionOperationOptions = {},
+  ): Promise<AuthenticatedSession> {
+    this.#assertAlive();
+    const provider = safeProvider(input?.provider);
+    const code = safeOAuthPart(input?.code);
+    const state = safeOAuthPart(input?.state);
+    const owner = this.#generation;
+    const authAttempt = ++this.#authAttempt;
+    const callbackPath = `/v1/auth/callback/${encodeURIComponent(provider)}?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
+    let callbackReturned = false;
+    this.#setState({ status: "authenticating" });
+    try {
+      // The response body is intentionally ignored. It may contain a provider
+      // credential or implementation-specific secret; only the cookie session
+      // probe below is promoted to the SDK's public state.
+      await this.#request(callbackPath, "GET", undefined, options);
+      callbackReturned = true;
+      this.#assertGeneration(owner);
+      this.#assertAuthAttempt(authAttempt);
+      const session = await this.#readSession(options);
+      this.#assertGeneration(owner);
+      this.#assertAuthAttempt(authAttempt);
+      if (!session) throw new CrxError(ErrorKind.Auth);
+      return this.#establish(session);
+    } catch (error: unknown) {
+      if (this.#generation !== owner || this.#authAttempt !== authAttempt) throw scopeChanged();
+      const safe = normalizePlayerError(error);
+      if (!callbackReturned && (safe.kind === ErrorKind.Network || safe.kind === ErrorKind.Timeout)) {
+        // A lost callback response can still mean the provider exchange committed.
+        // Probe the current cookie jar once; never resend code/state.
+        try {
+          const session = await this.#readSession(options);
+          if (session) { this.#assertAuthAttempt(authAttempt); return this.#establish(session); }
+        } catch { /* The callback outcome remains unknown. */ }
+        this.#setState({ status: "reauthRequired" });
+        throw new CrxError(ErrorKind.UnknownOutcome, safe.status, safe.attempts, { operation: "oauth_callback", deliveryState: "uncertain" });
+      }
+      this.#setState(safe.kind === ErrorKind.Auth ? { status: "signedOut" } : { status: "reauthRequired" });
+      throw safe;
+    }
+  }
+
+  /** Google callback'ini generic provider completion sözleşmesine bağlar. */
+  completeGoogleOAuth(code: string, state: string, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> {
+    return this.completeOAuth({ provider: "google", code, state }, options);
+  }
+
+  refresh(options: SessionOperationOptions = {}): Promise<SessionState> {
+    this.#assertAlive();
+    if (this.#refreshFlight) return this.#refreshFlight;
+    const owner = this.#generation;
+    const authAttempt = ++this.#authAttempt;
+    const operation = this.#refreshOnce(owner, authAttempt, options);
+    this.#refreshFlight = operation;
+    void operation.finally(() => { if (this.#refreshFlight === operation) this.#refreshFlight = undefined; }).catch(() => undefined);
+    return operation;
+  }
+
+  async logout(options: SessionOperationOptions = {}): Promise<SessionState> {
+    this.#assertAlive();
+    if (this.#state.status === "signedOut") return this.#state;
+    if (this.#state.status === "disposed") throw disposed();
+    const authAttempt = ++this.#authAttempt;
+    const previousGeneration = this.#generation;
+    ++this.#generation;
+    const owner = this.#generation;
+    this.#browser.publish({ type: "scopeInvalidated", generation: previousGeneration });
+    this.#setState({ status: "signingOut" });
+    this.#realtimeClient.invalidate();
+    try {
+      await this.#mutation("/v1/auth/logout", {}, options);
+      this.#assertGeneration(owner);
+      this.#assertAuthAttempt(authAttempt);
+      this.#csrfToken = undefined;
+      this.#setState({ status: "signedOut" });
+      return this.#state;
+    } catch (error: unknown) {
+      if (this.#generation !== owner || this.#authAttempt !== authAttempt) throw scopeChanged();
+      const safe = normalizePlayerError(error);
+      if (safe.status !== null && isAuthStatus(safe.status)) {
+        this.#csrfToken = undefined;
+        this.#setState({ status: "signedOut" });
+        return this.#state;
+      }
+      this.#setState({ status: "logoutUncertain" });
+      throw new CrxError(ErrorKind.UnknownOutcome, safe.status, safe.attempts, { operation: "logout", deliveryState: "uncertain" });
+    }
+  }
+
+  /** Auth state değişiminde realtime ve eski plugin işleri için fence noktası. */
+  invalidate(): void { if (!this.#disposed) this.#realtimeClient.invalidate(); }
+
+  async #emailAuth(path: string, input: SignUpEmailInput | SignInEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession> {
+    this.#assertAlive();
+    validateEmailInput(input);
+    const owner = this.#generation;
+    const authAttempt = ++this.#authAttempt;
+    this.#setState({ status: "authenticating" });
+    const body: JsonValue = "displayName" in input
+      ? { email: input.email, password: input.password, display_name: input.displayName }
+      : { email: input.email, password: input.password };
+    try {
+      await this.#mutation(path, body, options);
+      this.#assertGeneration(owner);
+      this.#assertAuthAttempt(authAttempt);
+      const session = await this.#readSession(options);
+      this.#assertGeneration(owner);
+      this.#assertAuthAttempt(authAttempt);
+      if (!session) throw new CrxError(ErrorKind.Auth);
+      return this.#establish(session);
+    } catch (error: unknown) {
+      if (this.#generation !== owner || this.#authAttempt !== authAttempt) throw scopeChanged();
+      const safe = normalizePlayerError(error);
+      if (safe.kind === ErrorKind.Network || safe.kind === ErrorKind.Timeout || safe.kind === ErrorKind.Cancelled) {
+        try {
+          const session = await this.#readSession(options);
+          if (session) { this.#assertAuthAttempt(authAttempt); return this.#establish(session); }
+        } catch { /* response loss remains uncertain; no blind second auth mutation */ }
+        this.#setState({ status: "reauthRequired" });
+        throw new CrxError(ErrorKind.UnknownOutcome, safe.status, safe.attempts, { operation: path, deliveryState: "uncertain" });
+      }
+      this.#setState(safe.kind === ErrorKind.Auth ? { status: "signedOut" } : { status: "reauthRequired" });
+      throw safe;
+    }
+  }
+
+  async #refreshOnce(owner: bigint, authAttempt: bigint, options: SessionOperationOptions): Promise<SessionState> {
+    this.#setState({ status: "refreshing" });
+    try {
+      await this.#mutation("/v1/auth/refresh", {}, options);
+      this.#assertGeneration(owner);
+      this.#assertAuthAttempt(authAttempt);
+      const session = await this.#readSession(options);
+      this.#assertGeneration(owner);
+      this.#assertAuthAttempt(authAttempt);
+      if (!session) throw new CrxError(ErrorKind.Auth);
+      return this.#establish(session);
+    } catch (error: unknown) {
+      if (this.#generation !== owner || this.#authAttempt !== authAttempt) throw scopeChanged();
+      const safe = normalizePlayerError(error);
+      if (safe.kind === ErrorKind.Network || safe.kind === ErrorKind.Timeout || safe.kind === ErrorKind.Cancelled || safe.kind === ErrorKind.UnknownOutcome) {
+        // Refresh rotation may have committed. Probe once with the browser's current
+        // cookie jar; the old refresh token is never sent a second time by this path.
+        try {
+          const session = await this.#readSession(options);
+          if (session) { this.#assertAuthAttempt(authAttempt); return this.#establish(session); }
+        } catch { /* reauthRequired is the honest state */ }
+      }
+      this.#setState({ status: "reauthRequired" });
+      throw safe.kind === ErrorKind.Auth ? safe : new CrxError(ErrorKind.Auth, safe.status, safe.attempts);
+    }
+  }
+
+  async #readSession(options: RequestOptions): Promise<SessionWire | null> {
+    try {
+      const result = await this.#request("/v1/auth/session", "GET", undefined, options);
+      return decodeSession(result.body, this.#environmentId);
+    } catch (error: unknown) {
+      const safe = normalizePlayerError(error);
+      if (safe.status !== null && isAuthStatus(safe.status)) return null;
+      throw safe;
+    }
+  }
+
+  #establish(session: SessionWire): AuthenticatedSession {
+    const previousGeneration = this.#generation;
+    const generation = ++this.#generation;
+    this.#browser.publish({ type: "scopeInvalidated", generation: previousGeneration });
+    this.#realtimeClient.invalidate();
+    const state: AuthenticatedSession = { status: "authenticated", ...session, generation };
+    this.#setState(state);
+    return state;
+  }
+
+  #setState(state: SessionState): void {
+    this.#state = state;
+    for (const listener of this.#listeners) {
+      try { listener(state); } catch { /* one UI listener cannot kill the session owner */ }
+    }
+  }
+
+  #assertAlive(): void { if (this.#disposed || this.#state.status === "disposed") throw disposed(); }
+  #assertGeneration(owner: bigint, throwOnChange = true): void {
+    if (this.#disposed) throw disposed();
+    if (this.#generation !== owner && throwOnChange) throw scopeChanged();
+  }
+  #assertAuthAttempt(attempt: bigint): void { if (this.#authAttempt !== attempt) throw scopeChanged(); }
+
+  async #ensureCsrf(): Promise<string | undefined> {
+    this.#assertAlive();
+    if (this.#csrfToken !== undefined) return this.#csrfToken;
+    if (this.#csrfFlight) return this.#csrfFlight;
+    const operation = this.#locks.runExclusive(originLockName(this.#origin), async () => {
+      if (this.#csrfToken !== undefined) return this.#csrfToken;
+      return this.#issueCsrf();
+    });
+    this.#csrfFlight = operation;
+    void operation.finally(() => { if (this.#csrfFlight === operation) this.#csrfFlight = undefined; }).catch(() => undefined);
+    return operation;
+  }
+
+  #setCsrfToken(value: string): void {
+    this.#csrfToken = safeToken(value, 512);
+  }
+
+  async #mutation(path: string, body: JsonValue, options: RequestOptions, extraHeaders: Record<string, string> = {}, method = "POST"): Promise<HttpResult> {
+    return this.#locks.runExclusive(originLockName(this.#origin), async () => {
+      const token = this.#csrfToken ?? await this.#issueCsrf();
+      return this.#request(path, method, body, options, token, extraHeaders);
+    });
+  }
+
+  async #issueCsrf(): Promise<string> {
+    const result = await this.#request("/v1/auth/csrf", "GET", undefined, {});
+    const record = dataRecord(result.body);
+    const token = safeToken(record.token, 512);
+    this.#setCsrfToken(result.headers.get("x-csrf-token") ?? token);
+    if (this.#csrfToken === undefined) throw configuration();
+    return this.#csrfToken;
+  }
+
+  #publicPluginExecutor(): PluginRequestExecutor {
+    const request = async (
+      operation: PluginOperationDefinition,
+      payload: JsonValue,
+      options: PluginExecuteOptions,
+    ): Promise<JsonValue> => {
+      this.#assertAlive();
+      if (operation.kind !== "query" || operation.access !== "public" || operation.method !== "GET") {
+        throw new CrxError(ErrorKind.CapabilityUnavailable, null, 0, { operation: operation.name });
+      }
+      const result = await this.#pluginRequest(operation, payload, options, "omit");
+      this.#assertAlive();
+      return result.body;
+    };
+    return { request };
+  }
+
+  #pluginExecutor<TQueries extends PluginQueryMap, TCommands extends PluginCommandMap, TModules extends PluginModuleMap>(
+    binding: PluginBinding<TQueries, TCommands, TModules>, ownerGeneration: bigint,
+  ): PluginRequestExecutor {
+    const request = async (operation: PluginOperationDefinition, payload: JsonValue, options: PluginExecuteOptions): Promise<JsonValue> => {
+      this.#assertOwner(ownerGeneration);
+      const result = await this.#pluginRequest(operation, payload, options);
+      this.#assertOwner(ownerGeneration);
+      return result.body;
+    };
+    const execute: PluginLogicalCommandExecutor["execute"] = async (attempt: PluginCommandAttempt, options: RequestOptions): Promise<JsonValue> => {
+      this.#assertOwner(ownerGeneration);
+      if (attempt.definition.kind !== "command" || attempt.moduleId !== undefined) throw contract();
+      const result = await this.#pluginRequest(attempt.definition, attempt.payload, {
+        ...options,
+        idempotencyKey: attempt.idempotencyKey,
+        ...(attempt.expectedVersion === undefined ? {} : { expectedVersion: attempt.expectedVersion }),
+        requestId: attempt.requestId,
+      });
+      this.#assertOwner(ownerGeneration);
+      return result.body;
+    };
+    const lookup = async (operation: PluginOperationDefinition, key: import("./ids.js").IdempotencyKey, options: RequestOptions): Promise<PluginCommandLookup> => {
+      this.#assertOwner(ownerGeneration);
+      if (!operation.resultPath) throw new CrxError(ErrorKind.CapabilityUnavailable, null, 0, { operation: operation.name });
+      const params = new URLSearchParams({
+        idempotency_key: key,
+        output_message_type: operation.responseMessageType,
+        output_schema_version: String(operation.schemaVersion),
+      });
+      const path = `${operation.resultPath}?${params.toString()}`;
+      try {
+        const result = await this.#request(path, "GET", undefined, options, undefined, {}, "include", LOOKUP_ACCEPTED_STATUSES);
+        this.#assertOwner(ownerGeneration);
+        if (result.status === 200) return { status: "committed", body: result.body };
+        if (result.status === 202 || result.status === 409) return { status: "pending" };
+        if (result.status === 404) return { status: "notFound" };
+        if (result.status === 410) return { status: "expired" };
+        if (result.status === 422) return { status: "rejected" };
+        throw contract();
+      } catch (error: unknown) {
+        const safe = normalizePlayerError(error);
+        throw safe;
+      }
+    };
+    void binding;
+    return { request, execute, lookup };
+  }
+
+  async #pluginRequest(
+    operation: PluginOperationDefinition,
+    payload: JsonValue,
+    options: PluginExecuteOptions,
+    credentials: "omit" | "include" = "include",
+  ): Promise<HttpResult> {
+    if (!validPluginPath(operation.path)) throw contract();
+    if (operation.kind === "command" && options.idempotencyKey === undefined) throw contract();
+    const headers: Record<string, string> = {
+      "x-crx-schema-version": String(operation.schemaVersion),
+      "x-crx-message-type": operation.requestMessageType,
+    };
+    if (options.idempotencyKey !== undefined) headers["Idempotency-Key"] = safeToken(options.idempotencyKey, 200);
+    if (options.expectedVersion !== undefined) {
+      if (typeof options.expectedVersion !== "bigint" || options.expectedVersion < 0n || options.expectedVersion > MAX_I64) throw contract();
+      headers["If-Match"] = `"${options.expectedVersion.toString()}"`;
+    }
+    if (options.requestId !== undefined) headers["x-request-id"] = safeToken(options.requestId, 128);
+    if (operation.method === "GET") {
+      const url = new URL(this.#root + operation.path);
+      appendQuery(url, payload);
+      // `#request` resolves relative paths against the configured API root.
+      // Keep the descriptor path relative here; passing `url.pathname` would
+      // prepend a base path such as `/api/openplay` a second time.
+      const result = await this.#request(operation.path + url.search, "GET", undefined, options, undefined, headers, credentials);
+      return this.#checkPluginStatus(operation, result);
+    }
+    if (credentials === "omit") throw new CrxError(ErrorKind.CapabilityUnavailable, null, 0, { operation: operation.name });
+    const result = await this.#mutation(operation.path, payload, options, headers, operation.method);
+    return this.#checkPluginStatus(operation, result);
+  }
+
+  #checkPluginStatus(operation: PluginOperationDefinition, result: HttpResult): HttpResult {
+    const expected = operation.success ?? 200;
+    if (result.status !== expected) throw new CrxError(ErrorKind.Contract, result.status);
+    return result;
+  }
+
+  async #request(
+    path: string,
+    method: string,
+    body: JsonValue | undefined,
+    options: RequestOptions,
+    csrfToken?: string,
+    extraHeaders: Record<string, string> = {},
+    credentials: "omit" | "include" = "include",
+    acceptedStatuses: readonly number[] = [],
+  ): Promise<HttpResult> {
+    this.#assertAlive();
+    if (!path.startsWith("/") || path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path)) throw contract();
+    const url = new URL(this.#root + path);
+    if (url.origin !== this.#origin || url.username || url.password || url.hash) throw contract();
+    const timeout = bounded(options.timeoutMs, this.#timeoutMs, 1, 120_000);
+    const controller = new AbortController();
+    const external = options.signal;
+    // Keep the caller signal coupled to the signal handed to fetch even after
+    // this method has finished its own bookkeeping. Public query flights use
+    // that property to make their last-consumer abort observable to the
+    // underlying transport without retaining a listener in this client.
+    const requestSignal = external === undefined
+      ? controller.signal
+      : AbortSignal.any([controller.signal, external]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const abort = (): void => { if (!controller.signal.aborted) controller.abort(); };
+    if (external?.aborted) abort();
+    external?.addEventListener("abort", abort, { once: true });
+    timer = setTimeout(() => { timedOut = true; abort(); }, timeout);
+    this.#controllers.add(controller);
+    try {
+      if (controller.signal.aborted) throw new CrxError(timedOut ? ErrorKind.Timeout : ErrorKind.Cancelled);
+      const headers = new Headers({ Accept: "application/json", "x-crx-env": this.#environmentId as string });
+      if (csrfToken !== undefined) headers.set("x-csrf-token", safeToken(csrfToken, 512));
+      for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, safeHeader(name, value));
+      let payload: string | undefined;
+      if (body !== undefined) {
+        payload = canonicalJson(body);
+        if (new TextEncoder().encode(payload).byteLength > MAX_REQUEST) throw contract();
+        headers.set("Content-Type", "application/json");
+      }
+      let response: Response;
+      try {
+        response = await this.#fetch(url.href, {
+          method,
+          headers,
+          ...(payload === undefined ? {} : { body: payload }),
+          redirect: "error",
+          credentials,
+          cache: "no-store",
+          referrerPolicy: "no-referrer",
+          signal: requestSignal,
+        });
+      } catch {
+        throw abortError(requestSignal, timedOut);
+      }
+      const rotated = validateHeaderToken(response.headers.get("x-csrf-token"));
+      if (rotated !== undefined) this.#setCsrfToken(rotated);
+      if (response.redirected || response.status === 0) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new CrxError(ErrorKind.Contract, response.status || null);
+      }
+      const accepted = acceptedStatuses.includes(response.status);
+      if (accepted && response.status !== 200) {
+        void response.body?.cancel().catch(() => undefined);
+        return { status: response.status, headers: response.headers, body: null };
+      }
+      if (response.status < 200 || response.status > 299) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new CrxError(isAuthStatus(response.status) ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status);
+      }
+      if (response.status === 204) {
+        void response.body?.cancel().catch(() => undefined);
+        return { status: response.status, headers: response.headers, body: null };
+      }
+      if (response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+        void response.body?.cancel().catch(() => undefined);
+        throw contract();
+      }
+      const text = await readResponseBody(response, this.#maxResponseBytes, requestSignal);
+      return { status: response.status, headers: response.headers, body: parseJson(text, this.#maxResponseBytes) };
+    } catch (error: unknown) {
+      if (error instanceof CrxError) throw error;
+      throw new CrxError(ErrorKind.Contract);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      external?.removeEventListener("abort", abort);
+      this.#controllers.delete(controller);
+    }
+  }
+
+  #assertOwner(owner: bigint): void {
+    this.#assertAlive();
+    if (this.#generation !== owner || this.#state.status !== "authenticated") throw scopeChanged();
+  }
+
+  /** Başka bir tab aynı origin lane'inde scope'u devre dışı bıraktığında fence uygular. */
+  #onCoordination(event: import("./browser.js").BrowserCoordinationEvent): void {
+    if (this.#disposed || event.type !== "scopeInvalidated" || event.generation !== this.#generation || this.#state.status === "signedOut" || this.#state.status === "disposed") return;
+    ++this.#authAttempt;
+    ++this.#generation;
+    this.#csrfToken = undefined;
+    this.#realtimeClient.invalidate();
+    this.#setState({ status: "reauthRequired" });
+  }
+}
+
+/** Cookie mode için public factory; config doğrulaması constructor'dadır. */
+export function createPlayerClient(options: PlayerClientOptions): PlayerClient {
+  return new PlayerClientImpl(options);
+}
+
+function validateEmailInput(input: SignUpEmailInput | SignInEmailInput): void {
+  if (!input || typeof input.email !== "string" || input.email.length < 3 || input.email.length > 320 || /[\u0000-\u001f\u007f]/.test(input.email) ||
+      typeof input.password !== "string" || input.password.length < 1 || input.password.length > 1024 ||
+      /[\u0000-\u001f\u007f]/.test(input.password)) throw contract();
+  if ("displayName" in input && (typeof input.displayName !== "string" || input.displayName.length < 1 || input.displayName.length > 256 || /[\u0000-\u001f\u007f]/.test(input.displayName))) throw contract();
+}
+
+function decodeSession(value: JsonValue | null, environmentId: EnvironmentId): SessionWire {
+  const record = dataRecord(value);
+  const environment = asEnvironmentId(safeUuid(record.environment_id ?? record.environmentId));
+  const player = asPlayerId(safeUuid(record.player_id ?? record.playerId));
+  const session = asSessionId(safeUuid(record.session_id ?? record.sessionId));
+  if (environment !== environmentId) throw new CrxError(ErrorKind.Auth);
+  const isGuest = record.is_guest ?? record.isGuest;
+  if (isGuest !== undefined && typeof isGuest !== "boolean") throw contract();
+  return {
+    environmentId: environment,
+    playerId: player,
+    sessionId: session,
+    ...(isGuest === undefined ? {} : { isGuest }),
+  };
+}
+
+function safeUuid(value: unknown): string {
+  if (typeof value !== "string" || !UUID.test(value)) throw contract();
+  return value;
+}
+
+function safeHeader(name: string, value: string): string {
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(name) || typeof value !== "string" || !SAFE_HEADER.test(value)) throw contract();
+  return value;
+}
+
+function appendQuery(url: URL, payload: JsonValue): void {
+  if (payload === null) return;
+  const record = dataRecord(payload);
+  for (const [key, value] of Object.entries(record)) {
+    if (!/^[A-Za-z][A-Za-z0-9_.-]{0,127}$/.test(key)) throw contract();
+    if (value === null) { url.searchParams.set(key, "null"); continue; }
+    if (typeof value === "string" || typeof value === "boolean" || typeof value === "number" || typeof value === "bigint") url.searchParams.set(key, value.toString());
+    else url.searchParams.set(key, canonicalJson(value as JsonValue));
+  }
+}
+
+function validPluginPath(path: unknown): path is string {
+  if (typeof path !== "string" || !/^\/v1\/[A-Za-z0-9_./{}-]+$/.test(path) || path.includes("//")) return false;
+  return path.split("/").every((segment) => segment !== "." && segment !== "..");
+}
+
+function normalizePlayerError(error: unknown): CrxError {
+  if (error instanceof CrxError) return error;
+  return contract();
+}
+
+/** Player default'u için browser global'i okumayan process-local lock. */
+class PlayerLocalLock implements LockCoordinator {
+  readonly crossTab = false;
+  readonly #tails = new Map<string, Promise<void>>();
+  async runExclusive<T>(name: string, callback: () => Promise<T> | T): Promise<T> {
+    const previous = this.#tails.get(name) ?? Promise.resolve();
+    let release = (): void => undefined;
+    const current = new Promise<void>((resolve) => { release = resolve; });
+    this.#tails.set(name, current);
+    await previous;
+    try { return await callback(); }
+    finally { release(); if (this.#tails.get(name) === current) this.#tails.delete(name); }
+  }
+  async close(): Promise<void> { this.#tails.clear(); }
+}
+
+/** Browser adapter verilmediğinde SSR-safe, credential'sız memory adapter. */
+function createLocalBrowserAdapter(): BrowserAdapter {
+  const listeners = new Set<(event: import("./browser.js").BrowserCoordinationEvent) => void>();
+  const journal = new MemoryJournalStore();
+  const locks = new PlayerLocalLock();
+  return {
+    journal,
+    locks,
+    capabilities: { indexedDb: false, crossTabLocks: false, broadcast: false },
+    publish(event) {
+      if (event.type !== "scopeInvalidated" || typeof event.generation !== "bigint" || event.generation < 0n) throw configuration();
+      for (const listener of [...listeners]) {
+        try { listener(event); } catch { /* one tab listener cannot stop local auth fencing */ }
+      }
+    },
+    subscribe(listener) {
+      if (typeof listener !== "function") throw configuration();
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    async dispose() { listeners.clear(); await journal.close(); await locks.close(); },
+  };
+}

@@ -1,0 +1,203 @@
+/** REST: private API key, redirect yasağı, toplam deadline ve güvenli retry. */
+import { operations, type OperationId, type OperationInputs, type OperationOutputs } from "./generated/operations.js";
+import { schemas } from "./generated/schemas.js";
+import { CrxError, ErrorKind, contractError } from "./error.js";
+import { dataRecord, parseJson, stringifyJson } from "./json.js";
+import { transform } from "./runtime.js";
+/** Oyuncu session/access JWT ile developer API key karışmasın. */
+export interface ClientOptions {
+  /** HTTPS kök veya geliştirmede literal loopback HTTP. */ readonly baseUrl: string;
+  /** Browser/oyunda yalnız client key; güvenli sunucuda server key. */ readonly apiKey: string;
+  /** Güvenilir Fetch; credential'ı görebilir, loglamamalıdır. */ readonly fetch?: typeof globalThis.fetch;
+  /** Bütün denemeler/bekleme/gövde dahil 1..120000 ms. */ readonly timeoutMs?: number;
+  /** İlk istekten sonra 0..5 deneme; varsayılan 2. */ readonly maxRetries?: number;
+  /** Yanıt sınırı; 2 MiB varsayılan, en çok 16 MiB. */ readonly maxResponseBytes?: number;
+}
+/** Tek mantıksal istek seçenekleri; iptal nedeni hata metnine kopyalanmaz. */
+export interface RequestOptions {
+  /** Fetch/body/backoff için ortak iptal. */ readonly signal?: AbortSignal;
+  /** Toplam deadline; 1..120000 ms. */ readonly timeoutMs?: number;
+  /** Güvenli operasyonlarda 0..5 retry. */ readonly maxRetries?: number;
+}
+function bounded(value: number | undefined, fallback: number, minimum: number, maximum: number): number {
+  const chosen = value ?? fallback;
+  if (!Number.isSafeInteger(chosen) || chosen < minimum || chosen > maximum) throw new CrxError(ErrorKind.Configuration);
+  return chosen;
+}
+function rootUrl(raw: string): string {
+  try {
+    if (typeof raw !== "string" || raw.trim() !== raw || /[\u0000-\u001f\u007f\\]/.test(raw)) throw new Error();
+    const url = new URL(raw);
+    if (url.username || url.password || url.search || url.hash) throw new Error();
+    const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+    if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) throw new Error();
+    return url.href.replace(/\/+$/, "");
+  } catch { throw new CrxError(ErrorKind.Configuration); }
+}
+function safeSegment(value: unknown): string {
+  if (typeof value !== "string" || value === "." || value === ".." || !value.length || /[\u0000-\u001f\u007f\\]/.test(value)) throw contractError();
+  try { return encodeURIComponent(value); } catch { throw contractError(); }
+}
+function headerValue(name: string, value: unknown): string {
+  if (typeof value !== "string" || !/^[\x21-\x7e]+$/.test(value)) throw contractError();
+  if (name === "Idempotency-Key" && value.length > 200) throw contractError();
+  if (name === "If-Match") {
+    const decimal = value.startsWith('"') && value.endsWith('"') ? value.slice(1, -1) : value;
+    if (!/^\+?[0-9]+$/.test(decimal) || decimal.length > 21 || BigInt(decimal) > (1n << 63n) - 1n) throw contractError();
+  }
+  return value;
+}
+function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(new CrxError(ErrorKind.Cancelled));
+    if (signal.aborted) { void promise.catch(() => undefined); abort(); return; }
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort)).catch(() => undefined);
+  });
+}
+async function delay(ms: number, signal: AbortSignal): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { await abortable(new Promise<void>((resolve) => { timer = setTimeout(resolve, ms); }), signal); }
+  finally { if (timer !== undefined) clearTimeout(timer); }
+}
+function retryDelay(value: string | null, attempt: number): number {
+  const fallback = Math.min(200 * 2 ** (attempt - 1), 5000);
+  if (value === null) return fallback;
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  // Toplam deadline önce iptal eder; aşırı Retry-After erken retry'ye dönüşmez.
+  return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, 120001) : fallback;
+}
+async function readBody(response: Response, maximum: number, signal: AbortSignal): Promise<string> {
+  if (!response.body) throw contractError();
+  const declared = response.headers.get("content-length");
+  if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > maximum)) {
+    void response.body.cancel().catch(() => undefined); throw contractError();
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let bytes = 0; let result = ""; let complete = false;
+  try {
+    while (true) {
+      const chunk = await abortable(reader.read(), signal);
+      if (chunk.done) { complete = true; return result + decoder.decode(); }
+      bytes += chunk.value.byteLength;
+      if (bytes > maximum) throw contractError();
+      result += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    if (!complete) void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+/** Generated API ile HTTP davranışını ayırır; #private alanlar inspect/JSON'a girmez. */
+export class Transport {
+  #root: string; #key: string; #fetch: typeof globalThis.fetch;
+  #timeout: number; #retries: number; #maximum: number;
+  /** Ayar doğrular; ağ/DB bağlantısı veya key logging yapmaz. */
+  constructor(options: ClientOptions) {
+    try {
+      this.#root = rootUrl(options.baseUrl);
+      if (typeof options.apiKey !== "string" || !/^[\x21-\x7e]{1,4096}$/.test(options.apiKey)) throw new Error();
+      this.#key = options.apiKey;
+      const fetcher = options.fetch ?? globalThis.fetch;
+      if (typeof fetcher !== "function") throw new Error();
+      this.#fetch = fetcher.bind(globalThis);
+      this.#timeout = bounded(options.timeoutMs, 15000, 1, 120000);
+      this.#retries = bounded(options.maxRetries, 2, 0, 5);
+      this.#maximum = bounded(options.maxResponseBytes, 2_097_152, 1, 16_777_216);
+    } catch { throw new CrxError(ErrorKind.Configuration); }
+  }
+  /**
+   * Tipli REST isteği; yalnız GET veya aynı-key command tekrar edilir.
+   * @param id Pinli operasyon adı.
+   * @param input Path/query/headers/body; ilk gönderimden önce kopyalanır.
+   * @param options Tüm denemeler için deadline/iptal.
+   * @returns Doğrulanmış yanıt/204 undefined; diğer durumlar CrxError.
+   */
+  async request<K extends OperationId>(id: K, input: OperationInputs[K], options: RequestOptions = {}): Promise<OperationOutputs[K]> {
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let external: AbortSignal | undefined;
+    const controller = new AbortController();
+    let interruption = ErrorKind.Cancelled;
+    const cancel = () => { if (!controller.signal.aborted) { interruption = ErrorKind.Cancelled; controller.abort(); } };
+    try {
+      const timeout = bounded(options.timeoutMs, this.#timeout, 1, 120000);
+      const retries = bounded(options.maxRetries, this.#retries, 0, 5);
+      external = options.signal;
+      if (external?.aborted) cancel();
+      external?.addEventListener("abort", cancel, { once: true });
+      timer = setTimeout(() => { if (!controller.signal.aborted) { interruption = ErrorKind.Timeout; controller.abort(); } }, timeout);
+      if (controller.signal.aborted) throw new CrxError(interruption);
+      if (!Object.hasOwn(operations, id)) throw contractError();
+      const operation = operations[id];
+      const prepared = dataRecord(transform(operation.input, input, schemas, "write"));
+      const path = prepared.path === undefined ? {} : dataRecord(prepared.path);
+      const query = prepared.query === undefined ? {} : dataRecord(prepared.query);
+      const customHeaders = prepared.headers === undefined ? {} : dataRecord(prepared.headers);
+      const url = new URL(this.#root + operation.path.replace(/\{([^}]+)\}/g, (_match, key: string) => safeSegment(path[key])));
+      for (const [key, value] of Object.entries(query)) {
+        if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint" && typeof value !== "boolean") throw contractError();
+        url.searchParams.set(key, String(value));
+      }
+      const headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${this.#key}` });
+      for (const [name, value] of Object.entries(customHeaders)) {
+        if (name !== "Idempotency-Key" && name !== "If-Match") throw contractError();
+        headers.set(name, headerValue(name, value));
+      }
+      const payload = prepared.body === undefined ? undefined : stringifyJson(prepared.body as Parameters<typeof stringifyJson>[0]);
+      if (payload !== undefined) {
+        if (new TextEncoder().encode(payload).byteLength > 2_097_152) throw contractError();
+        headers.set("Content-Type", "application/json");
+      }
+      const retryable = operation.retry === "read" || (operation.retry === "same-idempotency-key-only" && headers.has("Idempotency-Key"));
+      while (true) {
+        if (controller.signal.aborted) throw new CrxError(interruption);
+        attempts++;
+        let response: Response;
+        try {
+          response = await abortable(this.#fetch(url.href, {
+            method: operation.method, headers: new Headers(headers), ...(payload === undefined ? {} : { body: payload }),
+            redirect: "error", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer", signal: controller.signal,
+          }), controller.signal);
+        } catch {
+          if (controller.signal.aborted) throw new CrxError(interruption, null, attempts);
+          if (retryable && attempts <= retries) { await delay(retryDelay(null, attempts), controller.signal); continue; }
+          throw new CrxError(ErrorKind.Network, null, attempts);
+        }
+        if (response.redirected || response.status === 0) {
+          void response.body?.cancel().catch(() => undefined);
+          throw new CrxError(ErrorKind.Contract, response.status || null, attempts);
+        }
+        if (response.status !== operation.success) {
+          void response.body?.cancel().catch(() => undefined);
+          if (retryable && attempts <= retries && [408, 429, 500, 502, 503, 504].includes(response.status)) {
+            await delay(retryDelay(response.headers.get("retry-after"), attempts), controller.signal); continue;
+          }
+          throw new CrxError(ErrorKind.Http, response.status, attempts);
+        }
+        if (operation.response === null) {
+          void response.body?.cancel().catch(() => undefined); return undefined as OperationOutputs[K];
+        }
+        try {
+          if (response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") throw contractError();
+          const text = await readBody(response, this.#maximum, controller.signal);
+          const schema = schemas[operation.response];
+          if (!schema) throw contractError();
+          return transform(schema, parseJson(text, this.#maximum), schemas, "read") as OperationOutputs[K];
+        } catch {
+          if (controller.signal.aborted) throw new CrxError(interruption, null, attempts);
+          void response.body?.cancel().catch(() => undefined);
+          throw new CrxError(ErrorKind.Contract, response.status, attempts);
+        }
+      }
+    } catch (error: unknown) {
+      if (controller.signal.aborted) throw new CrxError(interruption, null, attempts);
+      if (error instanceof CrxError) throw new CrxError(error.kind, error.status, attempts);
+      throw new CrxError(ErrorKind.Contract, null, attempts);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      external?.removeEventListener("abort", cancel);
+    }
+  }
+}

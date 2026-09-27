@@ -1,0 +1,71 @@
+{
+  "pluginId": "arena",
+  "version": "1.0.0",
+  "schemaSha256": "d1ff9ebf01f05b5c28977c43731f142f567f7aa26d153ae20a2e58bf39b0bce7",
+  "protocolVersion": 1,
+  "codecProfile": "plugin-v1-decimal-int64",
+  "schemas": {
+    "Input": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "delta": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": -32,
+          "maximum": 32
+        }
+      },
+      "required": [
+        "delta"
+      ]
+    },
+    "State": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "position": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": -1000000,
+          "maximum": 1000000
+        }
+      },
+      "required": [
+        "position"
+      ]
+    }
+  },
+  "queries": {},
+  "commands": {},
+  "modules": {
+    "movement": {
+      "moduleId": "arena.movement",
+      "input": {
+        "messageType": "arena.movement.input",
+        "schema": "Input",
+        "schemaVersion": 1,
+        "delivery": "strict_input",
+        "maxBytes": 512,
+        "ratePerSecond": 20,
+        "burst": 40
+      },
+      "state": {
+        "messageType": "arena.movement.state",
+        "schema": "State",
+        "schemaVersion": 1,
+        "delivery": "latest_state",
+        "maxBytes": 512,
+        "ratePerSecond": 20,
+        "burst": 40
+      },
+      "events": {},
+      "signals": {},
+      "authorityMode": "server_authoritative",
+      "deliveryClass": "ephemeral_snapshot",
+      "interestPolicy": "player_self",
+      "stateTtlMs": 30000,
+      "sequencePolicy": "strict"
+    }
+  }
+}

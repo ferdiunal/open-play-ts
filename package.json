@@ -1,0 +1,78 @@
+{
+  "name": "@ferdiunal/open-play-ts",
+  "version": "0.1.1",
+  "private": false,
+  "description": "Open Play Character Runtime TypeScript REST/player/plugin/realtime SDK",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ferdiunal/open-play-ts.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ferdiunal/open-play-ts/issues"
+  },
+  "homepage": "https://github.com/ferdiunal/open-play-ts#readme",
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./player": {
+      "types": "./dist/player.d.ts",
+      "import": "./dist/player.js"
+    },
+    "./realtime": {
+      "types": "./dist/realtime.d.ts",
+      "import": "./dist/realtime.js"
+    },
+    "./game": {
+      "types": "./dist/game.d.ts",
+      "import": "./dist/game.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "import": "./dist/browser.js"
+    },
+    "./codegen": {
+      "types": "./dist/codegen.d.ts",
+      "import": "./dist/codegen.js"
+    }
+  },
+  "bin": {
+    "crx": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json",
+    "test": "node --test test/*.test.mjs",
+    "test:browser": "node test/browser.mjs",
+    "check:bundle": "node scripts/check_sdk_bundle.mjs"
+  },
+  "dependencies": {
+    "lossless-json": "4.3.1"
+  },
+  "bundledDependencies": [
+    "lossless-json"
+  ],
+  "devDependencies": {
+    "@types/node": "22.20.1",
+    "esbuild": "0.28.2",
+    "typescript": "5.9.3"
+  },
+  "bundleDependencies": [
+    "lossless-json"
+  ]
+}

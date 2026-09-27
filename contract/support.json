@@ -1,0 +1,799 @@
+{
+  "slice": "core-v0",
+  "spec": "SPEC-0015",
+  "description": "SPEC-0015 TypeScript v0 + SPEC-0029 Clan D4: 25 core ve 20 Clan operasyonu. Bu liste dışı auth/commerce/admin ve C#/Unity teslim değildir. Runtime desteği ayrıca SDK/izole API E2E/tam kapı kanıtı ister.",
+  "operation_groups": {
+    "core": {
+      "spec": "SPEC-0015",
+      "description": "Tarihsel TypeScript SDK v0 core operasyonları.",
+      "expected_count": 25,
+      "operation_ids": [
+        "getDefinition",
+        "createCharacter",
+        "listCharacters",
+        "getCharacter",
+        "deleteCharacter",
+        "executeCommand",
+        "getCharacterStats",
+        "createTrait",
+        "createDefinition",
+        "upsertLevelCurve",
+        "getLevelCurve",
+        "listCharacterEvents",
+        "getCharacterTimeline",
+        "getCharacterStateAt",
+        "createRule",
+        "listRules",
+        "getRule",
+        "deleteRule",
+        "enableRule",
+        "disableRule",
+        "dryRunRule",
+        "createWebhook",
+        "listWebhooks",
+        "getWebhook",
+        "deleteWebhook"
+      ]
+    },
+    "clan": {
+      "spec": "SPEC-0029",
+      "description": "Clan D4 server-key operasyonları; SPEC-0015 core değildir.",
+      "expected_count": 20,
+      "operation_ids": [
+        "listClans",
+        "createClan",
+        "getClan",
+        "updateClan",
+        "getClanSettings",
+        "updateClanSettings",
+        "getClanInvite",
+        "respondClanInvite",
+        "getClanApplication",
+        "resolveClanApplication",
+        "createClanInvite",
+        "createClanApplication",
+        "leaveClan",
+        "kickClanMember",
+        "setClanMemberRole",
+        "transferClanLeadership",
+        "disbandClan",
+        "depositClanTreasury",
+        "withdrawClanTreasury",
+        "addClanXp"
+      ]
+    }
+  },
+  "operations": [
+    {
+      "method": "get",
+      "path": "/v1/definitions/{key}",
+      "operationId": "getDefinition",
+      "success": "200",
+      "response": "DefinitionResponse",
+      "errors": [
+        "400",
+        "401",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:key": {
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      },
+      "request": null
+    },
+    {
+      "method": "post",
+      "path": "/v1/characters",
+      "operationId": "createCharacter",
+      "success": "201",
+      "response": "CharacterResponse",
+      "errors": [
+        "400",
+        "401",
+        "404",
+        "409",
+        "413",
+        "415",
+        "422",
+        "429",
+        "500"
+      ],
+      "parameters": {},
+      "request": "CreateCharacterRequest",
+      "retry": "never"
+    },
+    {
+      "method": "get",
+      "path": "/v1/characters",
+      "operationId": "listCharacters",
+      "success": "200",
+      "response": "CharacterListResponse",
+      "errors": [
+        "400",
+        "401",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "query:definition": {
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        "query:cursor": {
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        "query:limit": {
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "default": 50
+          }
+        }
+      },
+      "request": null,
+      "pagination": {
+        "cursorParameter": "cursor",
+        "nextCursor": "next_cursor",
+        "items": "items"
+      }
+    },
+    {
+      "method": "get",
+      "path": "/v1/characters/{id}",
+      "operationId": "getCharacter",
+      "success": "200",
+      "response": "CharacterResponse",
+      "errors": [
+        "400",
+        "401",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:id": {
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "request": null
+    },
+    {
+      "method": "delete",
+      "path": "/v1/characters/{id}",
+      "operationId": "deleteCharacter",
+      "success": "204",
+      "response": null,
+      "errors": [
+        "400",
+        "401",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:id": {
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "request": null,
+      "retry": "never"
+    },
+    {
+      "method": "post",
+      "path": "/v1/characters/{id}/commands",
+      "operationId": "executeCommand",
+      "success": "200",
+      "response": "CommandResponse",
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "415",
+        "422",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:id": {
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "header:Idempotency-Key": {
+          "required": false,
+          "schema": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        },
+        "header:If-Match": {
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        }
+      },
+      "request": "Command",
+      "retry": "same-idempotency-key-only"
+    },
+    {
+      "method": "get",
+      "path": "/v1/characters/{id}/stats",
+      "operationId": "getCharacterStats",
+      "success": "200",
+      "response": "CharacterStatsResponse",
+      "errors": [
+        "400",
+        "401",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:id": {
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "request": null
+    },
+    {
+      "method": "post",
+      "path": "/v1/traits",
+      "operationId": "createTrait",
+      "success": "200",
+      "response": "TraitResponse",
+      "request": "Trait",
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "415",
+        "422",
+        "429",
+        "500"
+      ],
+      "parameters": {},
+      "retry": "never"
+    },
+    {
+      "method": "post",
+      "path": "/v1/definitions",
+      "operationId": "createDefinition",
+      "success": "200",
+      "response": "CreateDefinitionResponse",
+      "request": "DefinitionDto",
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "415",
+        "422",
+        "429",
+        "500"
+      ],
+      "parameters": {},
+      "retry": "never"
+    },
+    {
+      "method": "post",
+      "path": "/v1/level-curves",
+      "operationId": "upsertLevelCurve",
+      "success": "200",
+      "response": "CurveResponse",
+      "request": "UpsertCurveRequest",
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "415",
+        "422",
+        "429",
+        "500"
+      ],
+      "parameters": {},
+      "retry": "never"
+    },
+    {
+      "method": "get",
+      "path": "/v1/level-curves/{key}",
+      "operationId": "getLevelCurve",
+      "success": "200",
+      "response": "CurveResponse",
+      "request": null,
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:key": {
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "method": "get",
+      "path": "/v1/characters/{id}/events",
+      "operationId": "listCharacterEvents",
+      "success": "200",
+      "response": "EventPageResponse",
+      "request": null,
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:id": {
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "query:cursor": {
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        "query:limit": {
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "default": 50
+          }
+        }
+      },
+      "pagination": {
+        "cursorParameter": "cursor",
+        "nextCursor": "next_cursor",
+        "items": "items"
+      }
+    },
+    {
+      "method": "get",
+      "path": "/v1/characters/{id}/timeline",
+      "operationId": "getCharacterTimeline",
+      "success": "200",
+      "response": "TimelineResponse",
+      "request": null,
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:id": {
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "query:cursor": {
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        "query:limit": {
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "default": 50
+          }
+        }
+      },
+      "pagination": {
+        "cursorParameter": "cursor",
+        "nextCursor": "next_cursor",
+        "items": "items"
+      }
+    },
+    {
+      "method": "get",
+      "path": "/v1/characters/{id}/state",
+      "operationId": "getCharacterStateAt",
+      "success": "200",
+      "response": "StateAtResponse",
+      "request": null,
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:id": {
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "query:at": {
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "method": "post",
+      "path": "/v1/rules",
+      "operationId": "createRule",
+      "success": "201",
+      "response": "RuleResponse",
+      "request": "CreateRuleRequest",
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "415",
+        "422",
+        "429",
+        "500"
+      ],
+      "parameters": {},
+      "retry": "never"
+    },
+    {
+      "method": "get",
+      "path": "/v1/rules",
+      "operationId": "listRules",
+      "success": "200",
+      "response": "RuleListResponse",
+      "request": null,
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "query:cursor": {
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        "query:limit": {
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "default": 50
+          }
+        }
+      },
+      "pagination": {
+        "cursorParameter": "cursor",
+        "nextCursor": "next_cursor",
+        "items": "items"
+      }
+    },
+    {
+      "method": "get",
+      "path": "/v1/rules/{key}",
+      "operationId": "getRule",
+      "success": "200",
+      "response": "RuleVersionResponse",
+      "request": null,
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:key": {
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "method": "delete",
+      "path": "/v1/rules/{key}",
+      "operationId": "deleteRule",
+      "success": "204",
+      "response": null,
+      "request": null,
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:key": {
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      },
+      "retry": "never"
+    },
+    {
+      "method": "post",
+      "path": "/v1/rules/{key}/enable",
+      "operationId": "enableRule",
+      "success": "204",
+      "response": null,
+      "request": null,
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:key": {
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      },
+      "retry": "never"
+    },
+    {
+      "method": "post",
+      "path": "/v1/rules/{key}/disable",
+      "operationId": "disableRule",
+      "success": "204",
+      "response": null,
+      "request": null,
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:key": {
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      },
+      "retry": "never"
+    },
+    {
+      "method": "post",
+      "path": "/v1/rules/dry-run",
+      "operationId": "dryRunRule",
+      "success": "200",
+      "response": "DryRunRuleResponse",
+      "request": "DryRunRuleRequest",
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "415",
+        "422",
+        "429",
+        "500"
+      ],
+      "parameters": {},
+      "retry": "never"
+    },
+    {
+      "method": "post",
+      "path": "/v1/webhooks",
+      "operationId": "createWebhook",
+      "success": "201",
+      "response": "CreateWebhookResponse",
+      "request": "CreateWebhookRequest",
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "409",
+        "413",
+        "415",
+        "422",
+        "429",
+        "500"
+      ],
+      "parameters": {},
+      "retry": "never"
+    },
+    {
+      "method": "get",
+      "path": "/v1/webhooks",
+      "operationId": "listWebhooks",
+      "success": "200",
+      "response": "WebhookListResponse",
+      "request": null,
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "query:cursor": {
+          "required": false,
+          "schema": {
+            "type": "string"
+          }
+        },
+        "query:limit": {
+          "required": false,
+          "schema": {
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "default": 50
+          }
+        }
+      },
+      "pagination": {
+        "cursorParameter": "cursor",
+        "nextCursor": "next_cursor",
+        "items": "items"
+      }
+    },
+    {
+      "method": "get",
+      "path": "/v1/webhooks/{id}",
+      "operationId": "getWebhook",
+      "success": "200",
+      "response": "WebhookResponse",
+      "request": null,
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:id": {
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      }
+    },
+    {
+      "method": "delete",
+      "path": "/v1/webhooks/{id}",
+      "operationId": "deleteWebhook",
+      "success": "204",
+      "response": null,
+      "request": null,
+      "errors": [
+        "400",
+        "401",
+        "403",
+        "404",
+        "429",
+        "500"
+      ],
+      "parameters": {
+        "path:id": {
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "retry": "never"
+    },
+    {"method":"get","path":"/v1/clans","operationId":"listClans","success":"200","response":"ClanListResponse","request":null,"errors":["400","401","403","404","409","422","500"],"parameters":{},"retry":"read","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clans","operationId":"createClan","success":"201","response":"ClanMutationResponse","request":"CreateClanRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"get","path":"/v1/clans/{clan_id}","operationId":"getClan","success":"200","response":"ClanResponse","request":null,"errors":["400","401","403","404","409","422","500"],"parameters":{"path:clan_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"read","security":"ClanServerKey"},
+    {"method":"patch","path":"/v1/clans/{clan_id}","operationId":"updateClan","success":"200","response":"ClanMutationResponse","request":"UpdateClanRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:clan_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"get","path":"/v1/clan-settings","operationId":"getClanSettings","success":"200","response":"ClanSettingsResponse","request":null,"errors":["400","401","403","404","409","422","500"],"parameters":{},"retry":"read","security":"ClanServerKey"},
+    {"method":"patch","path":"/v1/clan-settings","operationId":"updateClanSettings","success":"200","response":"ClanMutationResponse","request":"UpdateClanSettingsRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"get","path":"/v1/clan-invites/{invite_id}","operationId":"getClanInvite","success":"200","response":"ClanInviteResponse","request":null,"errors":["400","401","403","404","409","422","500"],"parameters":{"path:invite_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"read","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clan-invites/{invite_id}/respond","operationId":"respondClanInvite","success":"200","response":"ClanMutationResponse","request":"RespondClanInviteRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:invite_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"get","path":"/v1/clan-applications/{application_id}","operationId":"getClanApplication","success":"200","response":"ClanApplicationResponse","request":null,"errors":["400","401","403","404","409","422","500"],"parameters":{"path:application_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"read","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clan-applications/{application_id}/resolve","operationId":"resolveClanApplication","success":"200","response":"ClanMutationResponse","request":"ResolveClanApplicationRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:application_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clans/{clan_id}/invites","operationId":"createClanInvite","success":"201","response":"ClanMutationResponse","request":"CreateClanInviteRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:clan_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clans/{clan_id}/applications","operationId":"createClanApplication","success":"201","response":"ClanMutationResponse","request":"CreateClanApplicationRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:clan_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clans/{clan_id}/leave","operationId":"leaveClan","success":"200","response":"ClanMutationResponse","request":"ClanActorRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:clan_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clans/{clan_id}/members/kick","operationId":"kickClanMember","success":"200","response":"ClanMutationResponse","request":"ClanTargetRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:clan_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clans/{clan_id}/members/role","operationId":"setClanMemberRole","success":"200","response":"ClanMutationResponse","request":"SetClanMemberRoleRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:clan_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clans/{clan_id}/leadership","operationId":"transferClanLeadership","success":"200","response":"ClanMutationResponse","request":"ClanTargetRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:clan_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clans/{clan_id}/disband","operationId":"disbandClan","success":"200","response":"ClanMutationResponse","request":"ClanActorRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:clan_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clans/{clan_id}/treasury/deposit","operationId":"depositClanTreasury","success":"200","response":"ClanMutationResponse","request":"ClanTreasuryRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:clan_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clans/{clan_id}/treasury/withdraw","operationId":"withdrawClanTreasury","success":"200","response":"ClanMutationResponse","request":"ClanTreasuryRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:clan_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"},
+    {"method":"post","path":"/v1/clans/{clan_id}/xp","operationId":"addClanXp","success":"200","response":"ClanMutationResponse","request":"AddClanXpRequest","errors":["400","401","403","404","409","422","500"],"parameters":{"header:Idempotency-Key":{"required":true,"schema":{"type":"string","format":"uuid"}},"path:clan_id":{"required":true,"schema":{"type":"string","format":"uuid"}}},"retry":"same-idempotency-key-only","security":"ClanServerKey"}
+  ]
+}

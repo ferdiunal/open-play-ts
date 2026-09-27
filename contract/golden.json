@@ -1,0 +1,130 @@
+{
+  "source": "crx-domain/crx-rules serde; SPEC-0015",
+  "cases": [
+    {
+      "model": "Command",
+      "label": "command-0",
+      "wire": "{\"type\":\"set_flag\",\"key\":\"seen\",\"value\":true}"
+    },
+    {
+      "model": "Command",
+      "label": "command-1",
+      "wire": "{\"type\":\"set_attribute\",\"key\":\"strength\",\"value\":9223372036854775807}"
+    },
+    {
+      "model": "Command",
+      "label": "command-2",
+      "wire": "{\"type\":\"add_resource\",\"key\":\"hp\",\"delta\":-9223372036854775808}"
+    },
+    {
+      "model": "Command",
+      "label": "command-3",
+      "wire": "{\"type\":\"add_modifier\",\"stat\":\"strength\",\"operation\":\"percent_mul\",\"value\":9223372036854775807,\"priority\":2147483647,\"source_kind\":\"buff\",\"source_id\":\"quote \\\" Türkçe 🦊\",\"expires_at\":9223372036854775807}"
+    },
+    {
+      "model": "Command",
+      "label": "command-4",
+      "wire": "{\"type\":\"remove_modifier\",\"source_kind\":\"quest\",\"source_id\":\"quest\"}"
+    },
+    {
+      "model": "Command",
+      "label": "command-5",
+      "wire": "{\"type\":\"add_xp\",\"amount\":9223372036854775807}"
+    },
+    {
+      "model": "Command",
+      "label": "command-6",
+      "wire": "{\"type\":\"rollback\",\"to_version\":9223372036854775807}"
+    },
+    {
+      "model": "CurveSpec",
+      "label": "curve-0",
+      "wire": "{\"type\":\"table\",\"thresholds\":[0,9007199254740993,9223372036854775807]}"
+    },
+    {
+      "model": "CurveSpec",
+      "label": "curve-1",
+      "wire": "{\"type\":\"piecewise\",\"segments\":[{\"until_level\":65535,\"per_level_xp\":9223372036854775807}]}"
+    },
+    {
+      "model": "CurveSpec",
+      "label": "curve-2",
+      "wire": "{\"type\":\"formula\",\"quad\":-9223372036854775808,\"linear\":9223372036854775807,\"constant\":0,\"max_level\":65535}"
+    },
+    {
+      "model": "Reward",
+      "label": "reward-0",
+      "wire": "{\"type\":\"add_stat\",\"stat\":\"strength\",\"value\":-9223372036854775808}"
+    },
+    {
+      "model": "Reward",
+      "label": "reward-1",
+      "wire": "{\"type\":\"add_resource\",\"resource\":\"hp\",\"amount\":9223372036854775807}"
+    },
+    {
+      "model": "Reward",
+      "label": "reward-2",
+      "wire": "{\"type\":\"unlock_ability\",\"ability\":\"fireball\"}"
+    },
+    {
+      "model": "Reward",
+      "label": "reward-3",
+      "wire": "{\"type\":\"emit_event\",\"event_key\":\"reward\"}"
+    },
+    {
+      "model": "CreationMode",
+      "label": "defaults",
+      "wire": "\"defaults\""
+    },
+    {
+      "model": "CreationMode",
+      "label": "point_buy",
+      "wire": "\"point_buy\""
+    },
+    {
+      "model": "CreationMode",
+      "label": "roll",
+      "wire": "\"roll\""
+    },
+    {
+      "model": "RuleAction",
+      "label": "action-0",
+      "wire": "{\"type\":\"add_stat\",\"key\":\"strength\",\"delta\":9223372036854775807}"
+    },
+    {
+      "model": "RuleAction",
+      "label": "action-1",
+      "wire": "{\"type\":\"add_resource\",\"key\":\"hp\",\"delta\":-9223372036854775808}"
+    },
+    {
+      "model": "RuleAction",
+      "label": "action-2",
+      "wire": "{\"type\":\"set_flag\",\"key\":\"flag\",\"value\":false}"
+    },
+    {
+      "model": "RuleAction",
+      "label": "action-3",
+      "wire": "{\"type\":\"add_modifier\",\"stat\":\"strength\",\"operation\":\"flat_add\",\"value\":9223372036854775807,\"priority\":null,\"source_kind\":\"buff\",\"source_id\":\"rule\",\"expires_at\":null}"
+    },
+    {
+      "model": "RuleAction",
+      "label": "action-4",
+      "wire": "{\"type\":\"remove_modifier\",\"source_kind\":\"buff\",\"source_id\":\"rule\"}"
+    },
+    {
+      "model": "CreateCharacterRequest",
+      "label": "u64-max",
+      "wire": "{\"definition\":\"hero\",\"seed\":18446744073709551615,\"custom\":{\"large\":9007199254740993,\"null\":null,\"quote\":\"\\\"\\\\\\n🦊\"}}"
+    },
+    {
+      "model": "CreateCharacterRequest",
+      "label": "absent-optionals",
+      "wire": "{\"definition\":\"hero\"}"
+    },
+    {
+      "model": "JsonValue",
+      "label": "dynamic-bounds",
+      "wire": "{\"min\":-9223372036854775808,\"max\":18446744073709551615,\"decimal\":1.25,\"__proto__\":{\"safe\":true}}"
+    }
+  ]
+}
