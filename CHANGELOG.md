@@ -3,7 +3,7 @@
 ## [0.1.1] — 2026-09-27
 
 **Change ID:** CHG-0355
-**Commit:** `pending`
+**Commit:** `0b935fe`
 
 Initial standalone release of the Open Play TypeScript SDK. The package is published
 as `@ferdiunal/open-play-ts` through the tag-validated GitHub Packages workflow; the
