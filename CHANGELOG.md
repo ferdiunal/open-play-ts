@@ -3,7 +3,7 @@
 ## [0.1.2] — 2026-09-29
 
 **Change ID:** CHG-0358
-**Commit:** `pending`
+**Commit:** `46abd8e`
 
 Guest cookie-session bootstrap ve guest-to-email upgrade desteği eklendi. SDK,
 guest bootstrap için browser CSPRNG ile 32-byte token üretir; token yalnız CSRF
