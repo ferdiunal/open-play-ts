@@ -179,9 +179,92 @@ test('player cookie lifecycle sends environment/CSRF and keeps auth response tok
   assert.equal(mutation.options.headers.get('x-crx-env'), env);
   assert.equal(mutation.options.headers.get('x-csrf-token'), 'csrf-1');
   assert.equal(mutation.options.headers.get('authorization'), null);
-  await assert.rejects(client.session.signInGuest(), (error) => error instanceof CrxError && error.kind === ErrorKind.CapabilityUnavailable);
   await client.session.logout();
   assert.equal(client.session.state.status, 'signedOut');
+  await client.dispose();
+});
+
+test('guest bootstrap generates an ephemeral CSPRNG token and promotes only the cookie session', async () => {
+  const requests = [];
+  const fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    requests.push({ path, options });
+    if (path === '/v1/auth/csrf') return jsonResponse({ token: 'csrf-guest' }, 200, { 'x-csrf-token': 'csrf-guest' });
+    if (path === '/v1/auth/sign-in/guest') {
+      const body = JSON.parse(options.body);
+      assert.match(body.bootstrap_token, /^[0-9a-f]{64}$/);
+      assert.equal(options.credentials, 'include');
+      assert.equal(options.headers.get('x-crx-env'), env);
+      assert.equal(options.headers.get('x-csrf-token'), 'csrf-guest');
+      return jsonResponse({ player: { id: player }, tokens: { session_token: 'secret-session', refresh_token: 'secret-refresh', access_token: 'secret-access' } });
+    }
+    if (path === '/v1/auth/session') return jsonResponse({ environment_id: env, player_id: player, session_id: session, is_guest: true });
+    throw new Error('unexpected path');
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+
+  const authenticated = await client.session.signInGuest();
+
+  assert.equal(authenticated.playerId, player);
+  assert.equal(authenticated.isGuest, true);
+  const serializedState = JSON.stringify(client.session.state, (_key, value) => typeof value === 'bigint' ? value.toString() : value);
+  assert.equal(serializedState.includes('bootstrap_token'), false);
+  assert.equal(serializedState.includes('secret-'), false);
+  assert.equal(requests.filter(({ path }) => path === '/v1/auth/sign-in/guest').length, 1);
+  await client.dispose();
+});
+
+test('guest upgrade preserves PlayerId and uses the typed email upgrade contract', async () => {
+  const requests = [];
+  const fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    requests.push({ path, options });
+    if (path === '/v1/auth/csrf') return jsonResponse({ token: 'csrf-upgrade' }, 200, { 'x-csrf-token': 'csrf-upgrade' });
+    if (path === '/v1/auth/sign-in/guest') return jsonResponse({ player: { id: player }, tokens: {} });
+    if (path === '/v1/auth/guest/upgrade/email') {
+      assert.deepEqual(JSON.parse(options.body), {
+        email: 'driver@example.test', password: 'password-not-for-logs', display_name: 'Driver',
+      });
+      return jsonResponse({ player: { id: player }, tokens: {} });
+    }
+    if (path === '/v1/auth/session') {
+      const upgraded = requests.some(({ path: requestPath }) => requestPath === '/v1/auth/guest/upgrade/email');
+      return jsonResponse({ environment_id: env, player_id: player, session_id: session, is_guest: !upgraded });
+    }
+    throw new Error('unexpected path');
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+
+  const guest = await client.session.signInGuest();
+  const upgraded = await client.session.upgradeGuest({ email: 'driver@example.test', password: 'password-not-for-logs', displayName: 'Driver' });
+
+  assert.equal(guest.playerId, player);
+  assert.equal(upgraded.playerId, player);
+  assert.equal(upgraded.isGuest, false);
+  assert.equal(requests.filter(({ path }) => path === '/v1/auth/guest/upgrade/email').length, 1);
+  await client.dispose();
+});
+
+test('guest bootstrap response loss probes session once and never blind-retries the bootstrap mutation', async () => {
+  let bootstrapCalls = 0;
+  let sessionCalls = 0;
+  const fetch = async (url) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/auth/csrf') return jsonResponse({ token: 'csrf-uncertain' }, 200, { 'x-csrf-token': 'csrf-uncertain' });
+    if (path === '/v1/auth/sign-in/guest') { bootstrapCalls++; throw new Error('response lost'); }
+    if (path === '/v1/auth/session') {
+      sessionCalls++;
+      return jsonResponse({ environment_id: env, player_id: player, session_id: session, is_guest: true });
+    }
+    throw new Error('unexpected path');
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+
+  const authenticated = await client.session.signInGuest();
+
+  assert.equal(authenticated.playerId, player);
+  assert.equal(bootstrapCalls, 1);
+  assert.equal(sessionCalls, 1);
   await client.dispose();
 });
 

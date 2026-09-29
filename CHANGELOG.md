@@ -1,5 +1,23 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.2] — 2026-09-29
+
+**Change ID:** CHG-0358
+**Commit:** `pending`
+
+Guest cookie-session bootstrap ve guest-to-email upgrade desteği eklendi. SDK,
+guest bootstrap için browser CSPRNG ile 32-byte token üretir; token yalnız CSRF
+korumalı mutation gövdesinde kullanılır ve response-loss durumunda aynı mutation'ı
+körlemesine tekrar göndermez. Upgrade aynı `PlayerId` üzerinde session probe ile
+tamamlanır; session/refresh/access token public state'e taşınmaz.
+
+### Verification
+
+- `npm run build`
+- `npm run typecheck`
+- `npm test` — 118/118
+- `npm run check:bundle`
+
 ## [0.1.1] — 2026-09-27
 
 **Change ID:** CHG-0355

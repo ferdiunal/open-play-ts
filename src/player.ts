@@ -6,8 +6,8 @@
  * `credentials: include` ile tüketir; token gövdesini public state'e taşımaz.
  * **Kapsam:** Email auth, session restore, CSRF rotation, refresh/logout
  * lifecycle'ı, scope generation fence'i ve `PluginBinding` için güvenli HTTP
- * executor. Guest bootstrap ve provider credential akışı backend kapısı gelene
- * kadar capability olarak açıkça reddedilir.
+ * executor. Guest bootstrap token'ı yalnız mutation gövdesinde üretilir; cookie
+ * session ve provider credential'ları public state'e taşınmaz.
  */
 
 import { canonicalJson, dataRecord, parseJson, type JsonValue } from "./json.js";
@@ -160,6 +160,16 @@ export interface SignInEmailInput {
   readonly password: string;
 }
 
+/** Guest oturumunu aynı PlayerId üzerinde kalıcı email kimliğine yükseltme isteği. */
+export interface UpgradeGuestInput {
+  /** Yeni email adresi; server normalize eder ve çakışmayı transaction'da reddeder. */
+  readonly email: string;
+  /** Ham parola; log/journal/error içine yazılmaz. */
+  readonly password: string;
+  /** Guest profilinde korunacak veya güncellenecek görünen ad. */
+  readonly displayName: string;
+}
+
 /** Public auth operation seçenekleri. */
 export interface SessionOperationOptions extends RequestOptions {}
 
@@ -183,10 +193,10 @@ export interface PlayerSession {
   signUpEmail(input: SignUpEmailInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /** Email + parola ile giriş yapar. */
   signInEmail(input: SignInEmailInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
-  /** B1 guest bootstrap gelene kadar explicit capability reddi. */
-  signInGuest(options?: SessionOperationOptions): Promise<never>;
-  /** B1 identity mapping gelene kadar explicit capability reddi. */
-  upgradeGuest(options?: SessionOperationOptions): Promise<never>;
+  /** CSPRNG guest bootstrap ile cookie session açar; ham token public state'e taşınmaz. */
+  signInGuest(options?: SessionOperationOptions): Promise<AuthenticatedSession>;
+  /** Guest'i aynı PlayerId üzerinde email kimliğine yükseltir. */
+  upgradeGuest(input: UpgradeGuestInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /** OAuth authorize başlangıcı; provider credential'ı SDK'ya aktarılmaz. */
   startOAuth(provider: string, callbackUrl: string, options?: SessionOperationOptions): Promise<OAuthStartResult>;
   /** Google authorize başlangıcı; generic provider string'ini caller'dan kaldırır. */
@@ -362,8 +372,8 @@ interface SessionControllerPort {
   restore(options: SessionOperationOptions): Promise<SessionState>;
   signUpEmail(input: SignUpEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
   signInEmail(input: SignInEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
-  signInGuest(options: SessionOperationOptions): Promise<never>;
-  upgradeGuest(options: SessionOperationOptions): Promise<never>;
+  signInGuest(options: SessionOperationOptions): Promise<AuthenticatedSession>;
+  upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
   startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions): Promise<OAuthStartResult>;
   startGoogleOAuth(callbackUrl: string, options: SessionOperationOptions): Promise<OAuthStartResult>;
   completeOAuth(input: { provider: string; code: string; state: string }, options: SessionOperationOptions): Promise<AuthenticatedSession>;
@@ -380,8 +390,8 @@ class SessionFacade implements PlayerSession {
   restore(options: SessionOperationOptions = {}): Promise<SessionState> { return this.#port.restore(options); }
   signUpEmail(input: SignUpEmailInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.signUpEmail(input, options); }
   signInEmail(input: SignInEmailInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.signInEmail(input, options); }
-  signInGuest(options: SessionOperationOptions = {}): Promise<never> { return this.#port.signInGuest(options); }
-  upgradeGuest(options: SessionOperationOptions = {}): Promise<never> { return this.#port.upgradeGuest(options); }
+  signInGuest(options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.signInGuest(options); }
+  upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.upgradeGuest(input, options); }
   startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> { return this.#port.startOAuth(provider, callbackUrl, options); }
   startGoogleOAuth(callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> { return this.#port.startGoogleOAuth(callbackUrl, options); }
   completeOAuth(input: { provider: string; code: string; state: string }, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.completeOAuth(input, options); }
@@ -578,14 +588,24 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     return this.#emailAuth("/v1/auth/sign-in/email", input, options);
   }
 
-  async signInGuest(_options: SessionOperationOptions = {}): Promise<never> {
+  async signInGuest(options: SessionOperationOptions = {}): Promise<AuthenticatedSession> {
     this.#assertAlive();
-    throw new CrxError(ErrorKind.CapabilityUnavailable, null, 0, { operation: "signInGuest" });
+    const bootstrapToken = createGuestBootstrapToken();
+    return this.#authenticateWithMutation(
+      "/v1/auth/sign-in/guest",
+      { bootstrap_token: bootstrapToken },
+      options,
+    );
   }
 
-  async upgradeGuest(_options: SessionOperationOptions = {}): Promise<never> {
+  async upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> {
     this.#assertAlive();
-    throw new CrxError(ErrorKind.CapabilityUnavailable, null, 0, { operation: "upgradeGuest" });
+    validateEmailInput(input);
+    return this.#authenticateWithMutation(
+      "/v1/auth/guest/upgrade/email",
+      { email: input.email, password: input.password, display_name: input.displayName },
+      options,
+    );
   }
 
   async startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> {
@@ -742,12 +762,16 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   async #emailAuth(path: string, input: SignUpEmailInput | SignInEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession> {
     this.#assertAlive();
     validateEmailInput(input);
-    const owner = this.#generation;
-    const authAttempt = ++this.#authAttempt;
-    this.#setState({ status: "authenticating" });
     const body: JsonValue = "displayName" in input
       ? { email: input.email, password: input.password, display_name: input.displayName }
       : { email: input.email, password: input.password };
+    return this.#authenticateWithMutation(path, body, options);
+  }
+
+  async #authenticateWithMutation(path: string, body: JsonValue, options: SessionOperationOptions): Promise<AuthenticatedSession> {
+    const owner = this.#generation;
+    const authAttempt = ++this.#authAttempt;
+    this.#setState({ status: "authenticating" });
     try {
       await this.#mutation(path, body, options);
       this.#assertGeneration(owner);
@@ -1084,11 +1108,22 @@ export function createPlayerClient(options: PlayerClientOptions): PlayerClient {
   return new PlayerClientImpl(options);
 }
 
-function validateEmailInput(input: SignUpEmailInput | SignInEmailInput): void {
+function validateEmailInput(input: SignUpEmailInput | SignInEmailInput | UpgradeGuestInput): void {
   if (!input || typeof input.email !== "string" || input.email.length < 3 || input.email.length > 320 || /[\u0000-\u001f\u007f]/.test(input.email) ||
       typeof input.password !== "string" || input.password.length < 1 || input.password.length > 1024 ||
       /[\u0000-\u001f\u007f]/.test(input.password)) throw contract();
   if ("displayName" in input && (typeof input.displayName !== "string" || input.displayName.length < 1 || input.displayName.length > 256 || /[\u0000-\u001f\u007f]/.test(input.displayName))) throw contract();
+}
+
+function createGuestBootstrapToken(): string {
+  const bytes = new Uint8Array(32);
+  try {
+    if (!globalThis.crypto || typeof globalThis.crypto.getRandomValues !== "function") throw new Error();
+    globalThis.crypto.getRandomValues(bytes);
+  } catch {
+    throw configuration();
+  }
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function decodeSession(value: JsonValue | null, environmentId: EnvironmentId): SessionWire {

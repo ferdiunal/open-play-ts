@@ -1,6 +1,6 @@
 # Open Play TypeScript SDK — v0 + SPEC-0054
 
-**Durum:** SPEC-0015'in v0 REST yüzeyi korunuyor; SPEC-0054 S1–S5 çekirdeği (player cookie/session, plugin codegen ve typed binding, command journal, browser adapter, authenticated generic realtime), generic public-query/`GameClient` composition yüzeyi ve backend'den bağımsız paket kalite kapıları uygulandı. Google OAuth authorize başlangıcı ve callback/session completion typed olarak hazırdır; provider doğrulaması, state/nonce/PKCE ve gerçek session kanıtı backend'e aittir. S6 RouteRush ürün geçişi, S7 parity ve gerçek izole backend/browser kanıtı henüz açık; bu nedenle P0 spec kapanışı iddia edilmez. Paket `@ferdiunal/open-play-ts` adıyla GitHub Packages'a tag tabanlı Actions akışıyla yayımlanır. C#/Unity uygulanmadı ve açık backlog olarak kalır.
+**Durum:** SPEC-0015'in v0 REST yüzeyi korunuyor; SPEC-0054 S1–S5 çekirdeği (player cookie/session, guest bootstrap/upgrade, plugin codegen ve typed binding, command journal, browser adapter, authenticated generic realtime), generic public-query/`GameClient` composition yüzeyi ve backend'den bağımsız paket kalite kapıları uygulandı. Google OAuth authorize başlangıcı ve callback/session completion typed olarak hazırdır; provider doğrulaması, state/nonce/PKCE ve gerçek session kanıtı backend'e aittir. S6 RouteRush ürün geçişi, S7 parity ve gerçek izole backend/browser kanıtı henüz açık; bu nedenle P0 spec kapanışı iddia edilmez. Paket `@ferdiunal/open-play-ts` adıyla GitHub Packages'a tag tabanlı Actions akışıyla yayımlanır. C#/Unity uygulanmadı ve açık backlog olarak kalır.
 
 ## Gereksinimler ve yerel geliştirme
 
@@ -77,7 +77,7 @@ const browser = createBrowserAdapter({ journal: 'indexeddb', allowMemoryFallback
 const client = createPlayerClient({ baseUrl, environmentId, browser });
 await client.session.restore(); // session yoksa signedOut; guest yaratmaz
 if (client.session.state.status !== 'authenticated') {
-  await client.session.signInEmail({ email, password });
+  await client.session.signInGuest();
 }
 
 const arena = client.plugin(ArenaBinding);
@@ -297,5 +297,5 @@ Generated model/operation/schema/API/pin dosyaları `src/generated` içindedir, 
 Paket sürümü `package.json` içindeki semantik sürümdür. Release tag'i aynı sürümün başına `v` eklenmiş biçimde oluşturulur; Actions tag'i doğrular, build/typecheck/test/bundle kapılarını çalıştırır ve `GITHUB_TOKEN` ile GitHub Packages'a yayımlar.
 
 ```bash
-gh release create v0.1.1 --repo ferdiunal/open-play-ts --target main --generate-notes
+gh release create v0.1.2 --repo ferdiunal/open-play-ts --target main --generate-notes
 ```
