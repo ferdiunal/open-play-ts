@@ -1,5 +1,22 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.3] — 2026-10-02
+
+**Change ID:** CHG-0360
+**Commit:** `c641100`
+
+Strict CSRF response-loss toparlanması eklendi. Sunucuda commit olup yanıtı kaybolan
+bir plugin command sonrasında sonraki idempotent mutation 403 alırsa SDK yeni CSRF
+grant'ini alır ve aynı idempotency key ile yalnız bir kez tekrar dener; origin/auth
+reddi yine fail-closed kalır.
+
+### Verification
+
+- `npm run build`
+- `npm run typecheck`
+- `npm test` — 119/119
+- `npm run check:bundle`
+
 ## [0.1.2] — 2026-09-29
 
 **Change ID:** CHG-0358

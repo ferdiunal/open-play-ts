@@ -1,6 +1,6 @@
 # Open Play TypeScript SDK memory
 
-- Standalone release scope: `@ferdiunal/open-play-ts@0.1.2`, repository
+- Standalone release scope: `@ferdiunal/open-play-ts@0.1.3`, repository
   `ferdiunal/open-play-ts`, GitHub Packages registry. Guest bootstrap and
   same-PlayerId email upgrade are implemented and release-gated; package
   publication/tag remains the external release step. → CHG-0355 / CHG-0358

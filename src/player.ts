@@ -876,6 +876,22 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     this.#csrfToken = safeToken(value, 512);
   }
 
+  /**
+   * Response-loss sonrası sunucunun rotate ettiği CSRF grant'i yeniden eşitler.
+   *
+   * **Neden yazıldı:** Strict CSRF her başarılı mutation'da token'ı rotate eder.
+   * Mutation sunucuda commit olup yanıt yolda kaybolursa browser yeni cookie/header
+   * çiftini alamaz; sonraki aynı-key-safe plugin command eski token ile 403 alır.
+   * Tek kullanımlık olmayan bu GET yeni grant'i alır, command retry'i ise aynı
+   * idempotency key ile yapılır; business mutation körlemesine yeniden çalıştırılmaz.
+   */
+  async #refreshCsrfAfterForbidden(): Promise<void> {
+    await this.#locks.runExclusive(originLockName(this.#origin), async () => {
+      this.#csrfToken = undefined;
+      await this.#issueCsrf();
+    });
+  }
+
   async #mutation(path: string, body: JsonValue, options: RequestOptions, extraHeaders: Record<string, string> = {}, method = "POST"): Promise<HttpResult> {
     return this.#locks.runExclusive(originLockName(this.#origin), async () => {
       const token = this.#csrfToken ?? await this.#issueCsrf();
@@ -985,7 +1001,17 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       return this.#checkPluginStatus(operation, result);
     }
     if (credentials === "omit") throw new CrxError(ErrorKind.CapabilityUnavailable, null, 0, { operation: operation.name });
-    const result = await this.#mutation(operation.path, payload, options, headers, operation.method);
+    let result: HttpResult;
+    try {
+      result = await this.#mutation(operation.path, payload, options, headers, operation.method);
+    } catch (error: unknown) {
+      // A stale strict-CSRF grant is the one recoverable 403 for a player command:
+      // the command always carries an immutable idempotency key, so one retry is
+      // safe even when the preceding response was lost after a server commit.
+      if (!(error instanceof CrxError) || error.status !== 403) throw error;
+      await this.#refreshCsrfAfterForbidden();
+      result = await this.#mutation(operation.path, payload, options, headers, operation.method);
+    }
     return this.#checkPluginStatus(operation, result);
   }
 

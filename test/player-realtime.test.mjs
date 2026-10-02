@@ -268,6 +268,56 @@ test('guest bootstrap response loss probes session once and never blind-retries 
   await client.dispose();
 });
 
+test('plugin mutation recovers a rotated CSRF grant lost with an uncertain command response', async () => {
+  let expectedCsrf = 'csrf-1';
+  let csrfIssues = 0;
+  let firstCommandLost = false;
+  const requests = [];
+  const fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    requests.push({ path, options });
+    if (path === '/v1/auth/csrf') {
+      csrfIssues += 1;
+      const token = `csrf-reissued-${csrfIssues}`;
+      expectedCsrf = token;
+      return jsonResponse({ token }, 200, { 'x-csrf-token': token });
+    }
+    if (path === '/v1/auth/session') {
+      return jsonResponse({ environment_id: env, player_id: player, session_id: session });
+    }
+    if (path === '/v1/arena/complete/result') {
+      return jsonResponse({ value: '42' });
+    }
+    if (path === '/v1/arena/complete') {
+      const token = options.headers.get('x-csrf-token');
+      if (token !== expectedCsrf) return jsonResponse({ code: 'permission_denied' }, 403);
+      if (!firstCommandLost) {
+        firstCommandLost = true;
+        expectedCsrf = 'csrf-rotated-with-lost-response';
+        throw new Error('response lost after server-side commit');
+      }
+      expectedCsrf = 'csrf-final';
+      return jsonResponse({ value: '42' }, 200, { 'x-csrf-token': 'csrf-final' });
+    }
+    throw new Error(`unexpected path: ${path}`);
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+  await client.session.restore();
+  const bound = client.plugin(commandBinding());
+  const lost = await bound.commands.complete.prepare({ x: 1 }, { idempotencyKey: 'lost-csrf-command' });
+  await assert.rejects(lost.send(), error => error instanceof CrxError && error.kind === ErrorKind.Network && lost.state === 'uncertain');
+  assert.equal((await lost.resume()).value, 42n);
+
+  const next = await bound.commands.complete.prepare({ x: 2 }, { idempotencyKey: 'next-command' });
+  assert.equal((await next.send()).value, 42n);
+  assert.equal(requests.filter(({ path }) => path === '/v1/auth/csrf').length, 2);
+  assert.deepEqual(
+    requests.filter(({ path }) => path === '/v1/arena/complete').map(({ options }) => options.headers.get('x-csrf-token')),
+    ['csrf-reissued-1', 'csrf-reissued-1', 'csrf-reissued-2'],
+  );
+  await client.dispose();
+});
+
 test('Google OAuth convenience uses the typed provider path and validates the callback result', async () => {
   const requests = [];
   const fetch = async (url, options) => {
