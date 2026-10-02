@@ -3,7 +3,7 @@
 ## [0.1.3] — 2026-10-02
 
 **Change ID:** CHG-0360
-**Commit:** `c641100`
+**Commit:** `3b8ac93`
 
 Strict CSRF response-loss toparlanması eklendi. Sunucuda commit olup yanıtı kaybolan
 bir plugin command sonrasında sonraki idempotent mutation 403 alırsa SDK yeni CSRF
