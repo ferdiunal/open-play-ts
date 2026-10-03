@@ -96,7 +96,7 @@ or npm publish/release was changed or claimed.
 #### [CHG-0363 follow-up 2] — 2026-10-03 — Reap owned gateway readiness failures
 
 **Spec:** `docs/specs/SPEC-0363-generic-sdk-fixture-boundary.md`
-**Commit:** `pending hash record`
+**Commit:** `684a646`
 
 The owned publish gate now uses the same executable gateway-process lifecycle that its
 readiness regression probes exercise. Early child exits and readiness timeouts clear their
