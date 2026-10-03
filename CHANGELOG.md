@@ -35,7 +35,7 @@ to commit.
 #### [CHG-0363] — 2026-10-03 — Close the generic SDK fixture boundary
 
 **Spec:** `docs/specs/SPEC-0363-generic-sdk-fixture-boundary.md`
-**Commit:** `pending hash record`
+**Commit:** `aa7656d`
 
 The generic SDK boundary now rejects consumer-owned identifiers, relocated product examples,
 generated binding/artifact paths, and forbidden packed-file content without exempting the boundary
