@@ -10,18 +10,41 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const gatewayPath = resolve(root, "test/generic-browser-gateway.mjs");
 const environment = "01900000-0000-7000-8000-000000000003";
 
-async function startGateway() {
-  const child = spawn(process.execPath, [gatewayPath, "--port", "0", "--environment", environment], {
+async function waitForChild(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await once(child, "exit");
+}
+
+async function stopChild(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    const exited = once(child, "exit");
+    child.kill("SIGTERM");
+    await exited;
+    return;
+  }
+  await waitForChild(child);
+}
+
+async function startGateway({
+  command = process.execPath,
+  commandArgs = [gatewayPath, "--port", "0", "--environment", environment],
+  timeoutMs = 5_000,
+  onChild,
+} = {}) {
+  const child = spawn(command, commandArgs, {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"],
   });
+  onChild?.(child);
   child.stderr.setEncoding("utf8");
   let stderr = "";
   child.stderr.on("data", (chunk) => { stderr += chunk; });
   const lines = createInterface({ input: child.stdout });
+  let timeout;
+  let onExit;
   const ready = new Promise((resolveReady, rejectReady) => {
-    const timeout = setTimeout(() => rejectReady(new Error(`gateway readiness timeout\n${stderr}`)), 5_000);
-    const onExit = (code, signal) => rejectReady(new Error(`gateway exited before readiness: ${code ?? signal}\n${stderr}`));
+    timeout = setTimeout(() => rejectReady(new Error(`gateway readiness timeout\n${stderr}`)), timeoutMs);
+    onExit = (code, signal) => rejectReady(new Error(`gateway exited before readiness: ${code ?? signal}\n${stderr}`));
     child.once("exit", onExit);
     lines.on("line", (line) => {
       if (!line.startsWith("GENERIC_GATEWAY_READY ")) return;
@@ -31,18 +54,24 @@ async function startGateway() {
       catch (error) { rejectReady(error); }
     });
   });
-  const descriptor = await ready;
-  return {
-    child,
-    descriptor,
-    async close() {
-      lines.close();
-      if (child.exitCode === null && child.signalCode === null) {
-        child.kill("SIGTERM");
-        await once(child, "exit");
-      }
-    },
-  };
+  try {
+    const descriptor = await ready;
+    return {
+      child,
+      descriptor,
+      async close() {
+        lines.close();
+        await stopChild(child);
+      },
+    };
+  } catch (error) {
+    lines.close();
+    await stopChild(child);
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    if (onExit !== undefined) child.off("exit", onExit);
+  }
 }
 
 test("owned generic gateway serves the cookie, CSRF, session, and ticket contract", async () => {
@@ -94,4 +123,34 @@ test("owned generic gateway serves the cookie, CSRF, session, and ticket contrac
   } finally {
     await gateway.close();
   }
+});
+
+test("gateway startup reaps a child that exits before readiness", async () => {
+  let child;
+  await assert.rejects(
+    startGateway({
+      commandArgs: ["--input-type=module", "-e", "process.exit(17)"],
+      timeoutMs: 250,
+      onChild: (started) => { child = started; },
+    }),
+    /exited before readiness/,
+  );
+  assert.ok(child);
+  assert.notEqual(child.exitCode, null);
+  assert.equal(child.signalCode, null);
+});
+
+test("gateway startup kills and awaits a child that never becomes ready", async () => {
+  let child;
+  await assert.rejects(
+    startGateway({
+      commandArgs: ["--input-type=module", "-e", "setInterval(() => {}, 1000)"],
+      timeoutMs: 50,
+      onChild: (started) => { child = started; },
+    }),
+    /gateway readiness timeout/,
+  );
+  assert.ok(child);
+  assert.equal(child.exitCode, null);
+  assert.notEqual(child.signalCode, null);
 });

@@ -64,6 +64,35 @@ npm publish/release was changed or claimed.
 - `node --test test/sdk-boundary.test.mjs` — source and packed path/content probes passed
 - `npm run check:bundle` — player 92,884 bytes; realtime 45,379 bytes
 
+#### [CHG-0363 follow-up] — 2026-10-03 — Reap partial generic browser-gate startups
+
+**Spec:** `docs/specs/SPEC-0363-generic-sdk-fixture-boundary.md`
+**Commit:** `pending hash record`
+
+The owned generic browser gate now tracks each proxy and browser immediately after its
+startup succeeds, closes already-owned resources when a later startup fails, and cleans
+up the proxy itself if listening fails. Gateway readiness failures now kill and await the
+child before rethrowing, with real early-exit and timeout probes. The helper test covers
+only returned resources, matching the ownership contract; no backend, ArenaRace consumer,
+or npm publish/release was changed or claimed.
+
+### Affected files
+
+- `test/generic-browser-startup-cleanup.mjs` — sequential ownership tracking and drain cleanup.
+- `test/generic-browser-startup-cleanup.test.mjs` — partial-startup cleanup regression test.
+- `test/generic-multi-module-browser-e2e.mjs` — failure-safe proxy/browser lifecycle startup and teardown.
+- `test/generic-browser-gateway.test.mjs` — child reaping probes for early exit and readiness timeout.
+
+### Verification
+
+- `npm run build`
+- `npm run typecheck`
+- `npm test` — 128/128
+- `npm run test:browser` — 33 Chromium assertions
+- `npm run test:browser:generic:owned` — 2 Chromium profiles, 2 owned gateways, reconnect/resume passed
+- `node --test test/sdk-boundary.test.mjs` — source and packed path/content probes passed
+- `npm run check:bundle` — player 92,884 bytes; realtime 45,379 bytes
+
 ## [0.1.3] — 2026-10-02
 
 ### Release gate hardening — 2026-10-03

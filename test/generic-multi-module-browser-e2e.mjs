@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { closeTrackedResources, startTrackedResources } from "./generic-browser-startup-cleanup.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
@@ -264,28 +265,35 @@ async function startProxy({ label, gateway, bundle, key, cert }) {
     });
   });
 
-  await new Promise((resolveListen, rejectListen) => {
-    server.once("error", rejectListen);
-    server.listen(0, "127.0.0.1", resolveListen);
-  });
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-
-  return {
-    label,
-    port: address.port,
-    outcome,
-    state: () => ({ websocketGeneration, dropCount, frameShapes: [...frameShapes] }),
-    async close() {
-      for (const pair of [...activeWebSockets]) {
-        pair.client.destroy();
-        pair.upstream.destroy();
-      }
-      for (const socket of [...acceptedSockets]) socket.destroy();
-      server.closeAllConnections?.();
-      if (server.listening) await new Promise((resolveClose) => server.close(resolveClose));
-    },
+  const close = async () => {
+    for (const pair of [...activeWebSockets]) {
+      pair.client.destroy();
+      pair.upstream.destroy();
+    }
+    for (const socket of [...acceptedSockets]) socket.destroy();
+    server.closeAllConnections?.();
+    if (server.listening) await new Promise((resolveClose) => server.close(resolveClose));
   };
+
+  try {
+    await new Promise((resolveListen, rejectListen) => {
+      server.once("error", rejectListen);
+      server.listen(0, "127.0.0.1", resolveListen);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+
+    return {
+      label,
+      port: address.port,
+      outcome,
+      state: () => ({ websocketGeneration, dropCount, frameShapes: [...frameShapes] }),
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 function launchBrowser(binary, profile, proxyPort, label, environmentId) {
@@ -404,16 +412,19 @@ try {
     readFile(keyPath),
     readFile(certPath),
   ]);
-  proxies.push(
-    await startProxy({ label: "A", gateway: gatewayA, bundle, key, cert }),
-    await startProxy({ label: "B", gateway: gatewayB, bundle, key, cert }),
+  await startTrackedResources(
+    startProxy,
+    [
+      { label: "A", gateway: gatewayA, bundle, key, cert },
+      { label: "B", gateway: gatewayB, bundle, key, cert },
+    ],
+    proxies,
+    (proxy) => proxy.close(),
   );
 
   const chromium = findChromiumBinary();
-  browsers.push(
-    launchBrowser(chromium, profiles[0], proxies[0].port, "A", environmentId),
-    launchBrowser(chromium, profiles[1], proxies[1].port, "B", environmentId),
-  );
+  browsers.push(launchBrowser(chromium, profiles[0], proxies[0].port, "A", environmentId));
+  browsers.push(launchBrowser(chromium, profiles[1], proxies[1].port, "B", environmentId));
 
   const outcomes = await Promise.all([
     awaitBrowser(proxies[0], browsers[0]),
@@ -449,8 +460,8 @@ try {
     }),
   );
 } finally {
-  await Promise.allSettled(browsers.map(stopBrowser));
-  await Promise.allSettled(proxies.map((proxy) => proxy.close()));
+  await closeTrackedResources(browsers, stopBrowser);
+  await closeTrackedResources(proxies, (proxy) => proxy.close());
   // Chromium helpers can release profile files just after the parent exits.
   await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
