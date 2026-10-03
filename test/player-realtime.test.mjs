@@ -318,6 +318,64 @@ test('plugin mutation recovers a rotated CSRF grant lost with an uncertain comma
   await client.dispose();
 });
 
+test('realtime ticket refreshes CSRF once after a prior dropped mutation response', async () => {
+  FakeWebSocket.instances.length = 0;
+  let expectedCsrf = 'csrf-initial';
+  let csrfIssues = 0;
+  let commandLost = false;
+  const ticketTokens = [];
+  const fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/auth/csrf') {
+      csrfIssues += 1;
+      const token = csrfIssues === 1 ? 'csrf-initial' : 'csrf-refresh';
+      expectedCsrf = token;
+      return jsonResponse({ token }, 200, { 'x-csrf-token': token });
+    }
+    if (path === '/v1/auth/session') return jsonResponse({ environment_id: env, player_id: player, session_id: session });
+    if (path === '/v1/arena/complete') {
+      assert.equal(options.headers.get('x-csrf-token'), expectedCsrf);
+      if (!commandLost) {
+        commandLost = true;
+        expectedCsrf = 'csrf-refresh';
+        throw new Error('response lost after server-side commit');
+      }
+      return jsonResponse({ value: '42' });
+    }
+    if (path === '/v1/realtime/tickets') {
+      const token = options.headers.get('x-csrf-token');
+      ticketTokens.push(token);
+      if (token !== expectedCsrf) return jsonResponse({ code: 'permission_denied' }, 403);
+      return jsonResponse({ ticket: 'one-use-ticket' });
+    }
+    throw new Error(`unexpected path: ${path}`);
+  };
+  const client = createPlayerClient({
+    baseUrl: 'https://api.example.test',
+    environmentId: env,
+    fetch,
+    realtime: { webSocket: (url, protocols) => new FakeWebSocket(url, protocols), autoReconnect: false, heartbeatMs: 60_000 },
+  });
+  await client.session.restore();
+  const bound = client.plugin(commandBinding());
+  const lost = await bound.commands.complete.prepare({ x: 1 }, { idempotencyKey: 'realtime-csrf-loss' });
+  await assert.rejects(lost.send(), error => error instanceof CrxError && error.kind === ErrorKind.Network && lost.state === 'uncertain');
+
+  const connecting = client.realtime.connect();
+  const outcome = connecting.then(() => ({ ok: true }), error => ({ ok: false, error }));
+  await tick();
+  const socket = FakeWebSocket.instances.at(-1);
+  assert.ok(socket);
+  socket.open();
+  assert.deepEqual(socket.sent[0], { type: 'Authenticate', protocolVersion: 1, ticket: 'one-use-ticket' });
+  socket.receive({ type: 'Ready', protocolVersion: 1, connectionId: connection, playerId: player, sessionEpoch: '7', authorityGeneration: '3' });
+  const result = await outcome;
+  assert.equal(result.ok, true);
+  assert.equal(csrfIssues, 2);
+  assert.deepEqual(ticketTokens, ['csrf-initial', 'csrf-refresh']);
+  await client.dispose();
+});
+
 test('Google OAuth convenience uses the typed provider path and validates the callback result', async () => {
   const requests = [];
   const fetch = async (url, options) => {

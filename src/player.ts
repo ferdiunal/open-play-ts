@@ -109,7 +109,7 @@ export interface PlayerClientOptions {
   /** Başarılı plugin yanıtları için üst byte sınırı. */
   readonly maxResponseBytes?: number;
   /** Realtime transport ayarları; WebSocket factory/clock yalnız test edilebilirlik içindir. */
-  readonly realtime?: Omit<RealtimeClientOptions, "baseUrl" | "environmentId" | "fetch" | "getSession" | "getCsrfToken" | "onCsrfToken" | "onAuthFailure">;
+  readonly realtime?: Omit<RealtimeClientOptions, "baseUrl" | "environmentId" | "fetch" | "getSession" | "getCsrfToken" | "refreshCsrfToken" | "onCsrfToken" | "onAuthFailure">;
 }
 
 /** Doğrulanmış, public auth state; secret/token içermez. */
@@ -457,6 +457,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
         return { environmentId: state.environmentId, playerId: state.playerId, generation: state.generation };
       },
       getCsrfToken: async (): Promise<string | undefined> => this.#ensureCsrf(),
+      refreshCsrfToken: async (): Promise<string | undefined> => this.#refreshCsrfAfterForbidden(),
       onCsrfToken: (token: string): void => { this.#setCsrfToken(token); },
       onAuthFailure: (): void => { if (!this.#disposed) this.#setState({ status: "reauthRequired" }); },
     };
@@ -885,10 +886,10 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * Tek kullanımlık olmayan bu GET yeni grant'i alır, command retry'i ise aynı
    * idempotency key ile yapılır; business mutation körlemesine yeniden çalıştırılmaz.
    */
-  async #refreshCsrfAfterForbidden(): Promise<void> {
-    await this.#locks.runExclusive(originLockName(this.#origin), async () => {
+  async #refreshCsrfAfterForbidden(): Promise<string> {
+    return this.#locks.runExclusive(originLockName(this.#origin), async () => {
       this.#csrfToken = undefined;
-      await this.#issueCsrf();
+      return this.#issueCsrf();
     });
   }
 

@@ -1,5 +1,33 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.4] — 2026-10-03
+
+**Change ID:** CHG-0362
+**Commit:** `03684ec`
+
+Realtime ticket issuance now refreshes a stale CSRF grant once and retries the
+ticket POST after a 403 caused by a previously dropped mutation response. The
+refresh is wired through `PlayerClient`'s existing origin-locked CSRF path; standalone
+realtime clients without the callback retain their previous fail-closed behavior.
+This closes `docs/specs/SPEC-0362-realtime-ticket-csrf-recovery.md` without changing
+ArenaRace, backend repositories, or the publication workflow.
+The commit field remains pending because this session was explicitly instructed not
+to commit.
+
+### Affected files
+
+- `src/realtime.ts` — typed refresh option and bounded ticket retry.
+- `src/player.ts` — lock-protected CSRF refresh wiring.
+- `test/player-realtime.test.mjs` — response-loss regression coverage.
+- `package.json`, `package-lock.json`, `README.md`, `MEMORY.md` — patch release metadata.
+
+### Verification
+
+- `npm run build`
+- `npm run typecheck`
+- `npm test` — 120/120
+- `npm run check:bundle`
+
 ## [0.1.3] — 2026-10-02
 
 ### Release gate hardening — 2026-10-03

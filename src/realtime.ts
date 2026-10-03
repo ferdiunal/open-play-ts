@@ -170,6 +170,8 @@ export interface RealtimeClientOptions {
   readonly getSession: () => RealtimeSession | null;
   /** Ticket endpoint CSRF istiyorsa güncel token'ı sağlar. */
   readonly getCsrfToken?: () => Promise<string | undefined>;
+  /** Ticket 403 sonrası stale grant'i yeniler; aynı ticket isteği yalnız bir kez tekrar edilir. */
+  readonly refreshCsrfToken?: () => Promise<string | undefined>;
   /** HTTP response'tan dönen rotate edilmiş CSRF token'ı player'a geri verir. */
   readonly onCsrfToken?: (token: string) => void;
   /** Host auth rejection'ı session façade'ına bildirir. */
@@ -821,6 +823,7 @@ export class RealtimeClient implements RealtimeConnection {
   readonly #fetch: typeof globalThis.fetch;
   readonly #getSession: () => RealtimeSession | null;
   readonly #getCsrfToken: (() => Promise<string | undefined>) | undefined;
+  readonly #refreshCsrfToken: (() => Promise<string | undefined>) | undefined;
   readonly #onCsrfToken: ((token: string) => void) | undefined;
   readonly #onAuthFailure: (() => void) | undefined;
   readonly #socketFactory: RealtimeWebSocketFactory;
@@ -885,6 +888,7 @@ export class RealtimeClient implements RealtimeConnection {
     if (typeof options.getSession !== "function") throw configuration();
     this.#getSession = options.getSession;
     this.#getCsrfToken = options.getCsrfToken;
+    this.#refreshCsrfToken = options.refreshCsrfToken;
     this.#onCsrfToken = options.onCsrfToken;
     this.#onAuthFailure = options.onAuthFailure;
     const fetcher = options.fetch ?? globalThis.fetch;
@@ -1102,32 +1106,43 @@ export class RealtimeClient implements RealtimeConnection {
   async #issueTicket(session: RealtimeSession): Promise<string> {
     let controller: AbortController | undefined;
     let timer: unknown;
+    let csrf: string | undefined;
+    let refreshed = false;
     try {
       controller = new AbortController();
       timer = this.#clock.setTimeout(() => controller?.abort(), this.#authTimeoutMs);
-      const csrf = await abortable(Promise.resolve(this.#getCsrfToken?.()), controller.signal);
-      const headers = new Headers({ Accept: "application/json", "x-crx-env": String(session.environmentId) });
-      if (csrf !== undefined) headers.set("x-csrf-token", asWireText(csrf, 512));
-      const response = await abortable(this.#fetch(new URL(this.#root + "/v1/realtime/tickets").href, {
-        method: "POST",
-        headers,
-        body: stringifyJson({} as JsonValue),
-        credentials: "include",
-        redirect: "error",
-        cache: "no-store",
-        referrerPolicy: "no-referrer",
-        signal: controller.signal,
-      }), controller.signal);
-      const rotated = response.headers.get("x-csrf-token");
-      if (rotated !== null) this.#onCsrfToken?.(asWireText(rotated, 512));
-      if (response.redirected || response.status < 200 || response.status > 299) {
-        void response.body?.cancel().catch(() => undefined);
-        throw new CrxError(response.status === 401 || response.status === 403 ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status || null);
+      csrf = await abortable(Promise.resolve(this.#getCsrfToken?.()), controller.signal);
+      while (true) {
+        const headers = new Headers({ Accept: "application/json", "x-crx-env": String(session.environmentId) });
+        if (csrf !== undefined) headers.set("x-csrf-token", asWireText(csrf, 512));
+        const response = await abortable(this.#fetch(new URL(this.#root + "/v1/realtime/tickets").href, {
+          method: "POST",
+          headers,
+          body: stringifyJson({} as JsonValue),
+          credentials: "include",
+          redirect: "error",
+          cache: "no-store",
+          referrerPolicy: "no-referrer",
+          signal: controller.signal,
+        }), controller.signal);
+        const rotated = response.headers.get("x-csrf-token");
+        if (rotated !== null) this.#onCsrfToken?.(asWireText(rotated, 512));
+        if (!response.redirected && response.status === 403 && !refreshed && this.#refreshCsrfToken !== undefined) {
+          refreshed = true;
+          void response.body?.cancel().catch(() => undefined);
+          csrf = await abortable(Promise.resolve(this.#refreshCsrfToken()), controller.signal);
+          if (csrf === undefined) csrf = await abortable(Promise.resolve(this.#getCsrfToken?.()), controller.signal);
+          continue;
+        }
+        if (response.redirected || response.status < 200 || response.status > 299) {
+          void response.body?.cancel().catch(() => undefined);
+          throw new CrxError(response.status === 401 || response.status === 403 ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status || null);
+        }
+        const body = parseJson(await abortable(readBody(response, MAX_REALTIME_AUTH_FRAME_BYTES, controller.signal), controller.signal));
+        const record = dataRecord(body);
+        const ticket = record.ticket;
+        return asWireText(ticket, 4096);
       }
-      const body = parseJson(await abortable(readBody(response, MAX_REALTIME_AUTH_FRAME_BYTES, controller.signal), controller.signal));
-      const record = dataRecord(body);
-      const ticket = record.ticket;
-      return asWireText(ticket, 4096);
     } catch (error: unknown) {
       if (error instanceof CrxError) throw error;
       if (controller?.signal.aborted) throw new CrxError(ErrorKind.Timeout);
