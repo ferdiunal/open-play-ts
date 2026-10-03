@@ -3,7 +3,7 @@
 ## [0.1.4] — 2026-10-03
 
 **Change ID:** CHG-0362
-**Commit:** `03684ec`
+**Commit:** `9ed001f`
 
 Realtime ticket issuance now refreshes a stale CSRF grant once and retries the
 ticket POST after a 403 caused by a previously dropped mutation response. The
