@@ -67,7 +67,7 @@ npm publish/release was changed or claimed.
 #### [CHG-0363 follow-up] — 2026-10-03 — Reap partial generic browser-gate startups
 
 **Spec:** `docs/specs/SPEC-0363-generic-sdk-fixture-boundary.md`
-**Commit:** `pending hash record`
+**Commit:** `4edb654`
 
 The owned generic browser gate now tracks each proxy and browser immediately after its
 startup succeeds, closes already-owned resources when a later startup fails, and cleans
