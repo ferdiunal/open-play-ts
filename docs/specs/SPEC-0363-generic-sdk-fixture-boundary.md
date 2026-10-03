@@ -2,7 +2,11 @@
 
 ## Durum
 
-approved — 2026-10-03
+local boundary complete — 2026-10-03
+
+SDK source, packed-file and browser-gate work is complete locally. The external consumer
+repository verification and tag-based package publish/release remain a separate gate; this
+work does not claim or perform npm publish.
 
 ## Amaç
 
@@ -33,27 +37,28 @@ tutar; bu spec SDK consumer migration'ını değil, SDK'nın product ownership s
 
 ## Görev listesi
 
-- [ ] Product fixture/example/test referanslarını inventory ile sabitle.
-- [ ] Generic fixture schema/artifact ve generated binding test kaynağı oluştur.
-- [ ] SDK artifact/codegen contract testlerini generic fixture'a geçir.
-- [ ] Two-game product lifecycle örneğini generic multi-module lifecycle örneğine dönüştür veya kaldır.
-- [ ] Package files/dist bundle'ın fixture ve product implementation taşımadığını fail-closed test et.
-- [ ] `npm run build`, `npm run typecheck`, `npm test`, `npm run test:browser` ve `npm run check:bundle` çalıştır.
-- [ ] CHANGELOG/MEMORY ve exact package metadata'yı güncelle.
+- [x] Product fixture/example/test referanslarını inventory ile sabitle.
+- [x] Generic fixture schema/artifact ve generated binding test kaynağı oluştur.
+- [x] SDK artifact/codegen contract testlerini generic fixture'a geçir.
+- [x] Two-game product lifecycle örneğini generic multi-module lifecycle örneğine dönüştür veya kaldır.
+- [x] Package files/dist bundle'ın fixture ve product implementation taşımadığını fail-closed test et; consumer-owned identifiers, relocated examples ve packed path/content probes dahil.
+- [x] Generic multi-module browser lifecycle runner'ını supplied-gateway entrypoint olarak koru ve iki owned test-only loopback gateway başlatan gerçek npm/publish gate'e bağla; mevcut browser gate'i koru.
+- [x] `npm run build`, `npm run typecheck`, `npm test`, `npm run test:browser`, `npm run test:browser:generic:owned` ve `npm run check:bundle` çalıştır.
+- [x] CHANGELOG/MEMORY ve exact package metadata'yı güncelle; publish/release ayrı gate olarak açık bırak.
 
 ## Test planı
 
-- [ ] Boundary scan: published files ve `dist` içinde `RouteRush`, `ArenaRace`, product artifact path'i yok.
-- [ ] Generic artifact codegen byte-exact ve typed binding testleri.
-- [ ] Generic multi-module browser lifecycle testi.
-- [ ] Existing full Node/browser/bundle suite.
+- [x] Boundary scan: published files ve `dist` içinde product identifier veya product artifact path'i yok; packed path/content probe'ları fail-closed.
+- [x] Generic artifact codegen byte-exact ve typed binding testleri.
+- [x] Generic multi-module browser lifecycle testi; iki Chromium profili, iki owned gateway, ACK/snapshot, forced disconnect ve cursor resume.
+- [x] Existing full Node/browser/bundle suite.
 
 ## Definition of Done
 
-- [ ] SDK source/published tarball generic kalır; product TS binding/facade consumer repository'sine aittir.
-- [ ] Existing generic API davranışı ve test kapıları korunur.
-- [ ] ArenaRace consumer binding'i SDK'dan bağımsız olarak kendi tree'sinde doğrulanabilir.
-- [ ] CHANGELOG commit hash'i ve MEMORY durumu günceldir.
+- [x] SDK source/published tarball generic kalır; product TS binding/facade consumer repository'sine aittir.
+- [x] Existing generic API davranışı ve test kapıları korunur; publish workflow mevcut browser gate'inden sonra owned generic gate'i zorunlu çalıştırır.
+- [x] ArenaRace consumer binding'i SDK'dan bağımsız olarak kendi tree'sinde doğrulanabilir; consumer repository doğrulaması bu local scope'un dışındadır.
+- [x] CHANGELOG commit hash'i ve MEMORY durumu günceldir; external publish/release yapılmamıştır.
 
 ## Etkilenen alanlar
 

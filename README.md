@@ -17,6 +17,23 @@ npm run test:browser
 
 Lockfile oluştuktan sonraki tekrarlanabilir kurulum `npm ci --ignore-scripts --no-audit --no-fund` ile yapılır. Browser testi gerçek yerel Chromium gerektirir; test sırasıyla `CHROMIUM_BIN`, `chromium`, `chromium-browser`, `google-chrome` ve `google-chrome-stable` adaylarını dener. Paket bu aşamada npm'de yayımlanmış değildir; oyun build'i bu yerel pakete bağlanır/bundle eder.
 
+Generic multi-module browser lifecycle runner'ı, gerçek gateway'leri kendisi başlatmaz; iki
+owned loopback HTTP gateway ve `environment` UUID'si ister:
+
+```bash
+npm run test:browser:generic -- \
+  --gateway-a http://127.0.0.1:18081 \
+  --gateway-b http://127.0.0.1:18082 \
+  --environment 01900000-0000-7000-8000-000000000003
+```
+
+Bu komut iki izole Chromium profili ve HTTPS proxy'lerini kendisi kurar; verilen HTTP
+gateway'lere HTTP/WebSocket trafiğini iletir. Publish/CI kapısı için
+`npm run test:browser:generic:owned` iki checked-in, test-only generic gateway'yi ephemeral
+loopback portlarda başlatır ve aynı runner'a geçirir; ürün backend'i veya sessiz skip yoktur.
+`npm run test:browser` kapısı korunur ve publish workflow generic owned kapısından önce onu
+çalıştırmaya devam eder.
+
 ## Kapsam: 45 aktif operasyon
 
 Kaynak support matrisi `contract/support.json` içinde 45 operasyon taşır: SPEC-0015'ten 25 core ve SPEC-0029'dan 20 klan operasyonu. Tarihsel SPEC-0015 kanıtlarındaki 25 sayısı yalnız core dilimini ifade eder.

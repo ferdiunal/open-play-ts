@@ -30,17 +30,39 @@ to commit.
 
 ## [Unreleased]
 
-### In Progress
+### Completed locally
 
-#### [CHG-0363] — 2026-10-03 — Move product plugin fixtures out of the generic SDK
+#### [CHG-0363] — 2026-10-03 — Close the generic SDK fixture boundary
 
 **Spec:** `docs/specs/SPEC-0363-generic-sdk-fixture-boundary.md`
-**Commit:** `e4e81cd`
+**Commit:** `pending hash record`
 
-RouteRush ve ArenaRace ürün artifact/example/generated binding referanslarını SDK'dan çıkarıp
-generic test fixture sınırına taşımak başlatıldı. ArenaRace consumer binding'i oyunun kendi
-repository'sinde kalacak; bu iş generic runtime API'sini değiştirmeyi ve package publish adımını
-bilinçli olarak kapsam dışı bırakır.
+The generic SDK boundary now rejects consumer-owned identifiers, relocated product examples,
+generated binding/artifact paths, and forbidden packed-file content without exempting the boundary
+test itself broadly. The generic multi-module lifecycle runner remains available with explicit
+gateway arguments, and the publish workflow now invokes an owned, test-only two-gateway harness
+through a real npm gate after the existing Chromium gate. No backend, ArenaRace consumer tree, or
+npm publish/release was changed or claimed.
+
+### Affected files
+
+- `.github/workflows/publish.yml` — required owned generic lifecycle gate before bundle/publish.
+- `package.json`, `README.md` — direct runner and owned-gateway npm entrypoints/documentation.
+- `test/generic-browser-gateway.mjs` — self-contained generic HTTP/WebSocket gateway harness.
+- `test/generic-multi-module-browser-gate.mjs` — starts two owned gateways and invokes the runner.
+- `test/generic-browser-gate.test.mjs`, `test/generic-browser-gateway.test.mjs` — gate wiring and harness contract tests.
+- `test/sdk-boundary.test.mjs` — fail-closed source and packed-file boundary probes.
+- `docs/specs/SPEC-0363-generic-sdk-fixture-boundary.md` — local tasks and DoD closure.
+
+### Verification
+
+- `npm run build`
+- `npm run typecheck`
+- `npm test` — 125/125
+- `npm run test:browser` — 33 Chromium assertions
+- `npm run test:browser:generic:owned` — 2 Chromium profiles, 2 owned gateways, 6 assertions/profile, reconnect/resume passed
+- `node --test test/sdk-boundary.test.mjs` — source and packed path/content probes passed
+- `npm run check:bundle` — player 92,884 bytes; realtime 45,379 bytes
 
 ## [0.1.3] — 2026-10-02
 

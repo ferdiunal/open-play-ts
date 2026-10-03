@@ -59,6 +59,8 @@
     "typecheck": "tsc -p tsconfig.test.json",
     "test": "node --test test/*.test.mjs",
     "test:browser": "node test/browser.mjs",
+    "test:browser:generic": "node test/generic-multi-module-browser-e2e.mjs",
+    "test:browser:generic:owned": "node test/generic-multi-module-browser-gate.mjs",
     "check:bundle": "node scripts/check_sdk_bundle.mjs"
   },
   "dependencies": {
