@@ -28,6 +28,20 @@ to commit.
 - `npm test` — 120/120
 - `npm run check:bundle`
 
+## [Unreleased]
+
+### In Progress
+
+#### [CHG-0363] — 2026-10-03 — Move product plugin fixtures out of the generic SDK
+
+**Spec:** `docs/specs/SPEC-0363-generic-sdk-fixture-boundary.md`
+**Commit:** `PENDING`
+
+RouteRush ve ArenaRace ürün artifact/example/generated binding referanslarını SDK'dan çıkarıp
+generic test fixture sınırına taşımak başlatıldı. ArenaRace consumer binding'i oyunun kendi
+repository'sinde kalacak; bu iş generic runtime API'sini değiştirmeyi ve package publish adımını
+bilinçli olarak kapsam dışı bırakır.
+
 ## [0.1.3] — 2026-10-02
 
 ### Release gate hardening — 2026-10-03

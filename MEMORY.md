@@ -1,5 +1,10 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0363 / SPEC-0363 product fixture boundary (2026-10-03):** RouteRush/ArenaRace ürün
+  artifact, example ve generated binding referansları generic SDK'dan çıkarılacak; ürün consumer
+  sahipliği ArenaRace repository'sine taşınacak. Public generic API ve release workflow korunacak;
+  package publish bu local işin dışında. → CHG-0363
+
 - Standalone release scope: `@ferdiunal/open-play-ts@0.1.4`, repository
   `ferdiunal/open-play-ts`, GitHub Packages registry. Guest bootstrap and
   same-PlayerId email upgrade are implemented and release-gated; package
