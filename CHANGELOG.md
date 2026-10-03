@@ -35,7 +35,7 @@ to commit.
 #### [CHG-0363] — 2026-10-03 — Move product plugin fixtures out of the generic SDK
 
 **Spec:** `docs/specs/SPEC-0363-generic-sdk-fixture-boundary.md`
-**Commit:** `PENDING`
+**Commit:** `e4e81cd`
 
 RouteRush ve ArenaRace ürün artifact/example/generated binding referanslarını SDK'dan çıkarıp
 generic test fixture sınırına taşımak başlatıldı. ArenaRace consumer binding'i oyunun kendi
