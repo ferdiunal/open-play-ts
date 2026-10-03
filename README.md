@@ -109,7 +109,7 @@ await client.dispose();
 await browser.dispose();
 ```
 
-`scene.resume()` aynı subscription'ı tekrar bağlar; reconnect sırasında ticket yenilenir, cursor/epoch ve full snapshot bariyeri SDK tarafından yönetilir. Latest state microtask içinde coalesce edilebilir; strict input replay edilmez, signal best-effort'tur. `claim`, `driving`, `offerId` ve `sceneId` burada örnektir; gerçek adlar generated plugin artifact'ından gelir.
+`scene.resume()` aynı subscription'ı tekrar bağlar; reconnect sırasında ticket yenilenir, cursor/epoch ve full snapshot bariyeri SDK tarafından yönetilir. Latest state microtask içinde coalesce edilebilir; strict input replay edilmez, signal best-effort'tur. `example`, `primary`, `id` ve `moduleId` burada yalnızca nötr örneklerdir; gerçek adlar consumer'ın generated plugin artifact'ından gelir.
 
 `CommandHandle.lookup()` sonucu oyun-bağımsız bir `committed | pending | rejected | notFound | expired` discriminated union'dır. `committed` response schema ile decode edilir; `pending`, `rejected` ve `expired` aynı command'ı tekrar göndermez. `notFound`, backend B3 sözleşmesi exact-key replay'e izin veriyorsa yalnız aynı idempotency key ile `resume()` kapısını açar. Gerçek result endpoint'i descriptor'ın `resultPath` alanından generated binding ile gelir; SDK consumer endpoint'i uydurmaz.
 
