@@ -5,7 +5,7 @@
 ### Release gate hardening — 2026-10-03
 
 **Change ID:** CHG-0361
-**Commit:** PENDING
+**Commit:** `a703a0f`
 
 The GitHub Packages publish workflow now runs the real Chromium browser runtime test before
 publishing. This closes the gap between the documented local browser gate and the tag-based
