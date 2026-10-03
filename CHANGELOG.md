@@ -93,6 +93,33 @@ or npm publish/release was changed or claimed.
 - `node --test test/sdk-boundary.test.mjs` — source and packed path/content probes passed
 - `npm run check:bundle` — player 92,884 bytes; realtime 45,379 bytes
 
+#### [CHG-0363 follow-up 2] — 2026-10-03 — Reap owned gateway readiness failures
+
+**Spec:** `docs/specs/SPEC-0363-generic-sdk-fixture-boundary.md`
+**Commit:** `pending hash record`
+
+The owned publish gate now uses the same executable gateway-process lifecycle that its
+readiness regression probes exercise. Early child exits and readiness timeouts clear their
+timers/listeners, terminate the child when needed, and await its exit before propagating the
+failure. The generic boundary and external publish/release scope remain unchanged.
+
+### Affected files
+
+- `test/generic-browser-gateway-process.mjs` — shared owned gateway startup and reaping lifecycle.
+- `test/generic-multi-module-browser-gate.mjs` — production gate wired to the shared lifecycle.
+- `test/generic-browser-gateway.test.mjs` — executable early-exit and timeout regression coverage on the production path.
+
+### Verification
+
+- `node --test test/generic-browser-gateway.test.mjs` — 3/3
+- `npm run build`
+- `npm run typecheck`
+- `npm test` — 128/128
+- `npm run test:browser` — 33 Chromium assertions
+- `npm run test:browser:generic:owned` — 2 Chromium profiles, 2 owned gateways, reconnect/resume passed
+- `node --test test/sdk-boundary.test.mjs` — source and packed path/content probes passed
+- `npm run check:bundle` — player 92,884 bytes; realtime 45,379 bytes
+
 ## [0.1.3] — 2026-10-02
 
 ### Release gate hardening — 2026-10-03
