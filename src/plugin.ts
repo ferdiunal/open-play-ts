@@ -3,7 +3,7 @@
  *
  * **Neden var:** Rust plugin manifesti, command/query/input/event/state
  * sözleşmesinin tek kaynağıdır. SDK bu artifact'ı exact plugin/schema/codec pin'i
- * ile tüketir; RouteRush veya başka bir oyunun DTO'sunu core'a elle eklemez.
+ * ile tüketir; belirli bir oyunun DTO'sunu core'a elle eklemez.
  * **Kapsam:** JSON Schema'nın denetimli alt kümesi, `plugin-v1-decimal-int64`
  * ve mevcut `rest-v0-lossless-number` profilleri, immutable command handle,
  * send-before-persist journal policy ve read single-flight.

@@ -622,8 +622,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   /**
    * Google OAuth başlangıcını generic provider yüzeyine güvenli biçimde bağlar.
    *
-   * **Neden yazıldı:** RouteRush ve diğer oyunlar provider adını serbest metin
-   * olarak tekrar etmeden aynı OAuth sözleşmesini kullanabilmelidir.
+   * **Neden yazıldı:** Farklı consumer'lar provider adını serbest metin olarak
+   * tekrar etmeden aynı OAuth sözleşmesini kullanabilmelidir.
    * **Kullanım:** Backend'in döndürdüğü authorize URL'i browser'a yönlendirmeden
    * önce çağrılır; callback/session exchange bu SDK'nın dışında, backend'e aittir.
    *

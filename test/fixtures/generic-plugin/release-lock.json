@@ -1,0 +1,17 @@
+{
+  "formatVersion": 1,
+  "plugins": {
+    "generic-fixture": {
+      "artifact": "test/fixtures/generic-plugin/plugin.schema.json",
+      "generatedBinding": "test/fixtures/generic-plugin/binding.generated.ts",
+      "version": "1.0.0",
+      "schemaSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "protocolVersion": 1,
+      "codecProfile": "plugin-v1-decimal-int64",
+      "modules": [
+        "generic-fixture.primary",
+        "generic-fixture.secondary"
+      ]
+    }
+  }
+}

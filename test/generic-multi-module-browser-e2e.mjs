@@ -1,4 +1,4 @@
-/** SPEC-0053 D6: two isolated Chromium profiles against two real crx-api gateways. */
+/** SPEC-0363: two isolated Chromium profiles exercise one generic multi-module fixture. */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -349,7 +349,7 @@ assert.notEqual(gatewayA.host, gatewayB.host, "gateways must use distinct ports"
 const environmentId = argument("environment");
 assert.match(environmentId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 
-const temporary = await mkdtemp(join(tmpdir(), "spec-0053-two-browser-"));
+const temporary = await mkdtemp(join(tmpdir(), "spec-0363-multi-module-browser-"));
 const keyPath = join(temporary, "key.pem");
 const certPath = join(temporary, "cert.pem");
 const bundlePath = join(temporary, "bundle.js");
@@ -381,7 +381,7 @@ try {
 
   await build({
     absWorkingDir: root,
-    entryPoints: [join(root, "test/two-game-browser-entry.ts")],
+    entryPoints: [join(root, "test/generic-multi-module-browser-entry.ts")],
     outfile: bundlePath,
     bundle: true,
     format: "esm",
@@ -437,13 +437,13 @@ try {
       status: "PASS",
       profiles: 2,
       gateways: [gatewayA.origin, gatewayB.origin],
-      games: ["arena", "route-rush"],
+      modules: ["primary", "secondary"],
       browsers: outcomes.map((outcome, index) => ({
         browserId: outcome.browserId,
         assertionCount: outcome.assertions.length,
         websocketGenerations: proxies[index].state().websocketGeneration,
-        arenaStates: outcome.arenaStates,
-        routeRushStates: outcome.routeRushStates,
+        primaryStates: outcome.primaryStates,
+        secondaryStates: outcome.secondaryStates,
         lifecycle: outcome.lifecycle,
       })),
     }),

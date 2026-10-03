@@ -10,16 +10,10 @@ import { createPluginBinding } from "../dist/player.js";
 
 const fixtures = [
   {
-    pluginId: "arena",
-    artifact: new URL("../artifacts/plugins/arena.plugin.schema.json", import.meta.url),
-    generated: new URL("../examples/arena.generated.ts", import.meta.url),
-    hash: "d1ff9ebf01f05b5c28977c43731f142f567f7aa26d153ae20a2e58bf39b0bce7",
-  },
-  {
-    pluginId: "route-rush",
-    artifact: new URL("../artifacts/plugins/route-rush.plugin.schema.json", import.meta.url),
-    generated: new URL("../examples/route-rush.generated.ts", import.meta.url),
-    hash: "8a1ff8184f419ede1840989c99852fd4c2facd7abc6969383c2471af347c2a11",
+    pluginId: "generic-fixture",
+    artifact: new URL("../test/fixtures/generic-plugin/plugin.schema.json", import.meta.url),
+    generated: new URL("../test/fixtures/generic-plugin/binding.generated.ts", import.meta.url),
+    hash: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
   },
 ];
 
@@ -37,7 +31,7 @@ async function loadFixture(fixture) {
   return { artifactJson, artifact: JSON.parse(artifactJson) };
 }
 
-test("Rust Arena ve RouteRush artifact'ları checked-in binding ile byte-exact codegen drift kapısındadır", async () => {
+test("generic fixture artifact checked-in binding ile byte-exact codegen drift kapısındadır", async () => {
   const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
   for (const fixture of fixtures) {
     const { artifactJson } = await loadFixture(fixture);
@@ -68,30 +62,21 @@ test("Rust Arena ve RouteRush artifact'ları checked-in binding ile byte-exact c
   }
 });
 
-test("Rust artifact codec'i int64 sınırlarını decimal string wire ve bigint model olarak korur", async () => {
-  const arenaData = await loadFixture(fixtures[0]);
-  const routeRushData = await loadFixture(fixtures[1]);
-  const arena = createPluginBinding(arenaData.artifact);
-  const routeRush = createPluginBinding(routeRushData.artifact);
+test("generic fixture codec'i int64 sınırlarını decimal string wire ve bigint model olarak korur", async () => {
+  const fixtureData = await loadFixture(fixtures[0]);
+  const binding = createPluginBinding(fixtureData.artifact);
 
-  const encodedArena = arena.codec.encode("State", { position: -1_000_000n });
-  assert.equal(encodedArena.position, "-1000000");
-  assert.equal(Object.getPrototypeOf(encodedArena), null);
-  const decodedArena = arena.codec.decodeValue("State", { position: "1000000" });
-  assert.equal(decodedArena.position, 1_000_000n);
-  const encodedRouteRush = routeRush.codec.encode("State", {
-    progressMm: 100_000n,
-    delivered: true,
-  });
-  assert.equal(encodedRouteRush.delivered, true);
-  assert.equal(encodedRouteRush.progressMm, "100000");
-  assert.equal(Object.getPrototypeOf(encodedRouteRush), null);
+  const encodedState = binding.codec.encode("State", { position: -1_000_000n });
+  assert.equal(encodedState.position, "-1000000");
+  assert.equal(Object.getPrototypeOf(encodedState), null);
+  const decodedState = binding.codec.decodeValue("State", { position: "1000000" });
+  assert.equal(decodedState.position, 1_000_000n);
   assert.throws(
-    () => arena.codec.encode("State", { position: 1_000_001n }),
+    () => binding.codec.encode("State", { position: 1_000_001n }),
     isKind(ErrorKind.Contract),
   );
   assert.throws(
-    () => routeRush.codec.decodeValue("State", { progressMm: "01", delivered: false }),
+    () => binding.codec.decodeValue("State", { position: "01" }),
     isKind(ErrorKind.Contract),
   );
 });
@@ -120,7 +105,7 @@ test("exact eski/yeni pinler birlikte doğrulanır; bilinmeyen schema veya proto
 });
 
 test("release lock Rust artifact pinlerini ve modül namespace'lerini sabitler", async () => {
-  const lockUrl = new URL("../artifacts/plugins/release-lock.json", import.meta.url);
+  const lockUrl = new URL("../test/fixtures/generic-plugin/release-lock.json", import.meta.url);
   const lock = JSON.parse(await readFile(lockUrl, "utf8"));
   assert.equal(lock.formatVersion, 1);
   for (const fixture of fixtures) {

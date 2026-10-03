@@ -1,6 +1,6 @@
 # Open Play TypeScript SDK — v0 + SPEC-0054
 
-**Durum:** SPEC-0015'in v0 REST yüzeyi korunuyor; SPEC-0054 S1–S5 çekirdeği (player cookie/session, guest bootstrap/upgrade, plugin codegen ve typed binding, command journal, browser adapter, authenticated generic realtime), generic public-query/`GameClient` composition yüzeyi ve backend'den bağımsız paket kalite kapıları uygulandı. Google OAuth authorize başlangıcı ve callback/session completion typed olarak hazırdır; provider doğrulaması, state/nonce/PKCE ve gerçek session kanıtı backend'e aittir. S6 RouteRush ürün geçişi, S7 parity ve gerçek izole backend/browser kanıtı henüz açık; bu nedenle P0 spec kapanışı iddia edilmez. Paket `@ferdiunal/open-play-ts` adıyla GitHub Packages'a tag tabanlı Actions akışıyla yayımlanır. C#/Unity uygulanmadı ve açık backlog olarak kalır.
+**Durum:** SPEC-0015'in v0 REST yüzeyi korunuyor; SPEC-0054 S1–S5 çekirdeği (player cookie/session, guest bootstrap/upgrade, plugin codegen ve typed binding, command journal, browser adapter, authenticated generic realtime), generic public-query/`GameClient` composition yüzeyi ve backend'den bağımsız paket kalite kapıları uygulandı. Google OAuth authorize başlangıcı ve callback/session completion typed olarak hazırdır; provider doğrulaması, state/nonce/PKCE ve gerçek session kanıtı backend'e aittir. Ürün consumer geçişi, parity ve gerçek izole backend/browser kanıtı bu paketin release kapısı değildir; bu nedenle P0 spec kapanışı iddia edilmez. Paket `@ferdiunal/open-play-ts` adıyla GitHub Packages'a tag tabanlı Actions akışıyla yayımlanır. C#/Unity uygulanmadı ve açık backlog olarak kalır.
 
 ## Gereksinimler ve yerel geliştirme
 
@@ -71,7 +71,7 @@ Oyuncu façade'ı cookie jar'ını kullanır; session/refresh/token gövdesi pub
 import { CrxError, ErrorKind } from '@ferdiunal/open-play-ts';
 import { createPlayerClient } from '@ferdiunal/open-play-ts/player';
 import { createBrowserAdapter } from '@ferdiunal/open-play-ts/browser';
-import { ArenaBinding } from './generated/arena.js'; // plugin artifact'ından üretilir
+import { PluginBinding } from './generated/plugin.js'; // consumer artifact'ından üretilir
 
 const browser = createBrowserAdapter({ journal: 'indexeddb', allowMemoryFallback: false });
 const client = createPlayerClient({ baseUrl, environmentId, browser });
@@ -80,9 +80,9 @@ if (client.session.state.status !== 'authenticated') {
   await client.session.signInGuest();
 }
 
-const arena = client.plugin(ArenaBinding);
-const action = await arena.commands.claim.prepare(
-  { offerId }, // operation ve alanlar ArenaBinding artifact'ına göre typed'dır
+const plugin = client.plugin(PluginBinding);
+const action = await plugin.commands.example.prepare(
+  { id: 'example' }, // operation ve alanlar consumer artifact'ına göre typed'dır
   { expectedVersion },
 );
 try {
@@ -99,9 +99,9 @@ try {
 }
 
 const connection = await client.realtime.connect();
-const scene = await connection.join(arena.modules.driving, { sceneId });
-const unsubscribe = scene.on(arena.modules.driving.state, (snapshot) => render(snapshot));
-await scene.input.send({ throttle: 10 }); // strict input; generated schema doğrular
+const scene = await connection.join(plugin.modules.primary, { kind: 'PlayerSelf' });
+const unsubscribe = scene.on(plugin.modules.primary.state, (snapshot) => render(snapshot));
+await scene.input.send({ delta: 1 }); // strict input; generated schema doğrular
 unsubscribe();
 await scene.leave();
 await client.session.logout(); // server logout; dispose yalnız local kaynakları kapatır
@@ -111,11 +111,11 @@ await browser.dispose();
 
 `scene.resume()` aynı subscription'ı tekrar bağlar; reconnect sırasında ticket yenilenir, cursor/epoch ve full snapshot bariyeri SDK tarafından yönetilir. Latest state microtask içinde coalesce edilebilir; strict input replay edilmez, signal best-effort'tur. `claim`, `driving`, `offerId` ve `sceneId` burada örnektir; gerçek adlar generated plugin artifact'ından gelir.
 
-`CommandHandle.lookup()` sonucu oyun-bağımsız bir `committed | pending | rejected | notFound | expired` discriminated union'dır. `committed` response schema ile decode edilir; `pending`, `rejected` ve `expired` aynı command'ı tekrar göndermez. `notFound`, backend B3 sözleşmesi exact-key replay'e izin veriyorsa yalnız aynı idempotency key ile `resume()` kapısını açar. Gerçek result endpoint'i descriptor'ın `resultPath` alanından generated binding ile gelir; SDK RouteRush endpoint'i uydurmaz.
+`CommandHandle.lookup()` sonucu oyun-bağımsız bir `committed | pending | rejected | notFound | expired` discriminated union'dır. `committed` response schema ile decode edilir; `pending`, `rejected` ve `expired` aynı command'ı tekrar göndermez. `notFound`, backend B3 sözleşmesi exact-key replay'e izin veriyorsa yalnız aynı idempotency key ile `resume()` kapısını açar. Gerçek result endpoint'i descriptor'ın `resultPath` alanından generated binding ile gelir; SDK consumer endpoint'i uydurmaz.
 
 ### Oyun-bağımsız `GameClient` ve public query
 
-`GameClient` RouteRush'a veya belirli bir oyun motoruna ait değildir. Bir `PlayerClient`, private/public generated binding'ler ve tek realtime sahibi aynı lifecycle altında tutulur. Binding pin'i plugin id, exact schema hash, protocol major ve codec profile alanlarını doğrular; semver veya oyun adı tek başına yeterli değildir.
+`GameClient` belirli bir oyuna veya oyun motoruna ait değildir. Bir `PlayerClient`, private/public generated binding'ler ve tek realtime sahibi aynı lifecycle altında tutulur. Binding pin'i plugin id, exact schema hash, protocol major ve codec profile alanlarını doğrular; semver veya oyun adı tek başına yeterli değildir.
 
 ```ts
 import { createGameClient } from '@ferdiunal/open-play-ts';
@@ -180,7 +180,7 @@ const session = await client.session.completeGoogleOAuth(code, state);
 renderAuthenticatedPlayer(session.playerId);
 ```
 
-`completeOAuth({ provider, code, state })` aynı generic yüzeydir. SDK callback yanıt gövdesini auth state'e yükseltmez; yalnız cookie ile doğrulanmış `/v1/auth/session` sonucunu yayınlar. Callback yanıtı kaybolursa code/state yeniden gönderilmez, en fazla bir session probe yapılır ve kesinleşmeyen sonuç `UnknownOutcome` olur. Replay/state/nonce/PKCE doğrulaması, cookie session restore ve guest→registered mapping B1 backend sözleşmesidir; backend kanıtı gelmeden RouteRush readiness `not_ready` kalır.
+`completeOAuth({ provider, code, state })` aynı generic yüzeydir. SDK callback yanıt gövdesini auth state'e yükseltmez; yalnız cookie ile doğrulanmış `/v1/auth/session` sonucunu yayınlar. Callback yanıtı kaybolursa code/state yeniden gönderilmez, en fazla bir session probe yapılır ve kesinleşmeyen sonuç `UnknownOutcome` olur. Replay/state/nonce/PKCE doğrulaması, cookie session restore ve guest→registered mapping B1 backend sözleşmesidir; backend kanıtı gelmeden consumer readiness `not_ready` kalır.
 
 ### Node ve SSR
 
@@ -208,7 +208,7 @@ Server/admin key, cookie header ve provider secret'ı browser bundle'ına veya s
 Reload sonrası aynı oyuncu ve schema scope'unda pending command recovery'si journal üzerinden yapılır:
 
 ```ts
-const recovered = await arena.resumeCommand(action.key, action.operation);
+const recovered = await plugin.resumeCommand(action.key, action.operation);
 ```
 
 Journal yalnız payload policy izin veriyorsa canonical request taşır; sensitive/reference-only komutlarda credential, ticket ve resume capability saklanmaz. Expired, foreign veya fingerprint'i değişmiş kayıtlar güvenli storage hatasıyla durur.
@@ -286,7 +286,7 @@ npm test
 npm run check:bundle
 ```
 
-Generated model/operation/schema/API/pin dosyaları `src/generated` içindedir, elle değiştirilmez. Pin; exact OpenAPI ve çıktı SHA-256'larını bağlar. `contract/golden.json` Node ve Chromium tarafından ortak tüketilir; `artifacts/plugins` içindeki plugin fixture'ları generated binding drift testlerinde kullanılır.
+Generated model/operation/schema/API/pin dosyaları `src/generated` içindedir, elle değiştirilmez. Pin; exact OpenAPI ve çıktı SHA-256'larını bağlar. `contract/golden.json` Node ve Chromium tarafından ortak tüketilir; `test/fixtures/generic-plugin` içindeki nötr fixture generated binding drift testlerinde kullanılır ve package tarball'ına girmez.
 
 `check_sdk.py`: pin/lock/dependency, taze DB'siz export, Python contract+generator+scope inventory, generated/golden drift, TS build+gerçek tsc dosya envanteriyle negatif type testleri, Node runtime, gerçek Chromium, spec/diff. Kurulum veya skip yoktur. `check_isolated.py` migration'dan SDK API E2E'ye kadar toplam **17 zorunlu aşama** çalıştırır; SDK yerel kapısı scope inventory'yi de içerir. SDK E2E parent kalite koşusunun etiketli PG/Redis sahipliğini ve loopback portlarını doğrular; yeni DB, gerçek API, 45 aktif operasyon ve restart/idempotency kullanır. Worker/dış webhook/ödeme/mail teslimi başlatmaz. Kaynaklar test boyunca değişirse kapı başarısızdır; cleanup kanıtı zorunludur.
 
