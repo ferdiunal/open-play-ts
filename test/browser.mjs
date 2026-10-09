@@ -51,6 +51,10 @@ try {
   await fetch('/result',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({status:'PASS',assertions:count})});
   document.body.textContent='SDK BROWSER PASS';
 } catch {await fetch('/result',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({status:'FAIL',assertions:count})});document.body.textContent='SDK BROWSER FAIL';}
+/* Chrome 154 (GitHub runner, 2026-10-09): http sayfasında --dump-dom sonuç POST'undan sonra kendiliğinden
+   çıkmıyor (exit null, 20 sn SIGKILL); sayfanın kendini kapatması süreci 0 ile bitiriyor. Çıkış kodu ve
+   PASS iddiaları aşağıda aynen durur. */
+setTimeout(()=>window.close(),50);
 `;
 const html='<!doctype html><meta charset="utf-8"><script type="importmap">'+JSON.stringify({imports:{'lossless-json':entry}})+'</script><script type="module" src="/test.js"></script>';
 const server=createServer(async(req,res)=>{

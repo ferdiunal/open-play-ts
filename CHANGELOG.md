@@ -7,6 +7,13 @@
 **Change ID:** CHG-0365 (Open Play TD-47, codegen half: JSON-schema `pattern`)
 **Commit:** `a89f6f4`
 
+**CHG-0366 (2026-10-09, release harness):** `test/browser.mjs` now closes the page (`window.close()`) right after
+posting its result. The GitHub runner's Chrome 154 no longer exits by itself after `--dump-dom` on the http test page
+(runs 37939007344 and its re-run: exit `null` after the 20 s SIGKILL although the page had posted PASS with 33
+assertions). Diagnosed with the manual `chromium-diagnostic` workflow (branch `ci/chromium-diagnostic`, runs
+37939596815 / 37939899121 / 37940308496): server-side connection close did not help; the page closing itself exits 0
+in ~0.7 s. The exit-code and PASS assertions are unchanged. No SDK source change; 0.1.5 is re-tagged on this commit.
+
 Late frames for a subscription that was left, or whose id was replaced on re-join, are now
 ignored for 30 s (bounded to 64 ids); unknown subscription ids still fail closed. A protocol
 failure marks every subscription stale and closes the socket with 4002; the SDK never asks a

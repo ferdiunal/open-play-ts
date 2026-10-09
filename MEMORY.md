@@ -1,5 +1,8 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0366 (2026-10-09):** release gate fix — `test/browser.mjs` closes the page after posting its result because
+  Chrome 154 on the GitHub runner never exits `--dump-dom` on the http test page; assertions unchanged. v0.1.5 re-tagged. → CHG-0366
+
 - **CHG-0365 / Open Play TD-47 codegen half (2026-10-09):** plugin codegen and `createPluginBinding` accept
   JSON-schema `pattern` on string schemas (ECMAScript `u` regex, compiled once per schema, fail-closed
   contract error; invalid pattern = codegen error). Folded into the unreleased 0.1.5 (174/174). → CHG-0365
