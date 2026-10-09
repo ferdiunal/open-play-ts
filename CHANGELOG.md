@@ -12,7 +12,8 @@ posting its result. The GitHub runner's Chrome 154 no longer exits by itself aft
 (runs 37939007344 and its re-run: exit `null` after the 20 s SIGKILL although the page had posted PASS with 33
 assertions). Diagnosed with the manual `chromium-diagnostic` workflow (branch `ci/chromium-diagnostic`, runs
 37939596815 / 37939899121 / 37940308496): server-side connection close did not help; the page closing itself exits 0
-in ~0.7 s. The exit-code and PASS assertions are unchanged. No SDK source change; 0.1.5 is re-tagged on this commit.
+in ~0.7 s. The exit-code and PASS assertions are unchanged. No SDK source change; 0.1.5 is re-tagged on this commit (`f399e1b`).
+**Published:** run 37940604271 → `+ @ferdiunal/open-play-ts@0.1.5` (GitHub Packages, 127 files, shasum `8fa58d1fe05d73a0a65d8055a638c42010ddc577`).
 
 Late frames for a subscription that was left, or whose id was replaced on re-join, are now
 ignored for 30 s (bounded to 64 ids); unknown subscription ids still fail closed. A protocol
