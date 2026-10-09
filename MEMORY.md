@@ -1,5 +1,12 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0364 / Open Play SPEC-0128 SDK debt closure (2026-10-09):** 0.1.5 ready locally: subscription
+  tombstones, 4002/4011 close codes, stale-on-protocol-failure, `signals` durable lookup, monotonic
+  durable cursor, optional-null counters, `CrxError.code`/`reason` from error envelopes, single 403
+  CSRF retry for every mutation, `csrf.channel` BroadcastChannel sharing, Rust realtime frame fixture
+  in the test suite (172/172). Not published, not tagged; ArenaRace pin stays 0.1.4 until the user
+  decides. → CHG-0364
+
 - **CHG-0363 / SPEC-0363 product fixture boundary (2026-10-03):** Local SDK boundary complete at
   implementation commit `aa7656d`; browser-gate cleanup follow-ups are complete at `4edb654`
   and `684a646`, and generic owned browser lifecycle is a required publish verification gate.

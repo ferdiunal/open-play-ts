@@ -75,3 +75,18 @@ test('pagination empty pages, cycle, explicit maxPages and early break',async()=
   await red((async()=>{for await(const unused of client(async()=>page('same')).iterateListCharacters()){void unused;}})(),ErrorKind.Pagination);
   await red((async()=>{for await(const unused of client(async()=>page('next')).iterateListCharacters({}, {maxPages:1})){void unused;}})(),ErrorKind.Pagination);
 });
+test('HTTP error envelope exposes only safe code/reason metadata',async()=>{
+  const envelope={code:'unprocessable',message:'plugin command rejected',retryable:false,requestId:'req-1',reason:'insufficient_balance'};
+  await assert.rejects(client(async()=>new Response(JSON.stringify(envelope),{status:422,headers:{'content-type':'application/json'}})).listCharacters(),(error)=>{
+    assert.ok(error instanceof CrxError); assert.equal(error.kind,ErrorKind.Http); assert.equal(error.status,422);
+    assert.equal(error.code,'unprocessable'); assert.equal(error.reason,'insufficient_balance');
+    assert.ok(!JSON.stringify(error).includes('plugin command rejected')); return true;
+  });
+  for(const response of [
+    new Response(JSON.stringify({...envelope,padding:'x'.repeat(5000)}),{status:422,headers:{'content-type':'application/json'}}),
+    new Response(JSON.stringify(envelope),{status:422}),
+    new Response(JSON.stringify({code:key+' with space'}),{status:422,headers:{'content-type':'application/json'}}),
+  ]) await assert.rejects(client(async()=>response).listCharacters(),(error)=>error instanceof CrxError&&error.kind===ErrorKind.Http&&error.code===null&&error.reason===null);
+  const stalled=new Response(new ReadableStream({start(){}}),{status:422,headers:{'content-type':'application/json'}});
+  await red(client(async()=>stalled,{timeoutMs:15}).listCharacters(),ErrorKind.Timeout);
+});

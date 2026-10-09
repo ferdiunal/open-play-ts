@@ -1,7 +1,7 @@
 /** REST: private API key, redirect yasağı, toplam deadline ve güvenli retry. */
 import { operations, type OperationId, type OperationInputs, type OperationOutputs } from "./generated/operations.js";
 import { schemas } from "./generated/schemas.js";
-import { CrxError, ErrorKind, contractError } from "./error.js";
+import { CrxError, ErrorKind, contractError, readErrorEnvelope } from "./error.js";
 import { dataRecord, parseJson, stringifyJson } from "./json.js";
 import { transform } from "./runtime.js";
 /** Oyuncu session/access JWT ile developer API key karışmasın. */
@@ -170,11 +170,11 @@ export class Transport {
           throw new CrxError(ErrorKind.Contract, response.status || null, attempts);
         }
         if (response.status !== operation.success) {
-          void response.body?.cancel().catch(() => undefined);
           if (retryable && attempts <= retries && [408, 429, 500, 502, 503, 504].includes(response.status)) {
+            void response.body?.cancel().catch(() => undefined);
             await delay(retryDelay(response.headers.get("retry-after"), attempts), controller.signal); continue;
           }
-          throw new CrxError(ErrorKind.Http, response.status, attempts);
+          throw new CrxError(ErrorKind.Http, response.status, attempts, await readErrorEnvelope(response, controller.signal));
         }
         if (operation.response === null) {
           void response.body?.cancel().catch(() => undefined); return undefined as OperationOutputs[K];
@@ -193,7 +193,7 @@ export class Transport {
       }
     } catch (error: unknown) {
       if (controller.signal.aborted) throw new CrxError(interruption, null, attempts);
-      if (error instanceof CrxError) throw new CrxError(error.kind, error.status, attempts);
+      if (error instanceof CrxError) throw new CrxError(error.kind, error.status, attempts, { code: error.code, reason: error.reason });
       throw new CrxError(ErrorKind.Contract, null, attempts);
     } finally {
       if (timer !== undefined) clearTimeout(timer);

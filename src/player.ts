@@ -19,7 +19,7 @@ import {
   type PlayerId,
   type SessionId,
 } from "./ids.js";
-import { CrxError, ErrorKind } from "./error.js";
+import { CrxError, ErrorKind, readErrorEnvelope } from "./error.js";
 import {
   createBoundPlugin,
   createPublicBoundPlugin,
@@ -92,6 +92,17 @@ export interface PlayerCookieAuth {
   readonly mode: "cookie";
 }
 
+/** Sekmeler arası CSRF token paylaşımı ayarı. */
+export interface PlayerCsrfOptions {
+  /**
+   * `true` ise döndürülen her CSRF token'ı `crx-csrf:<origin>:<environmentId>`
+   * adlı `BroadcastChannel` ile aynı origin'deki diğer sekmelere yayınlanır ve
+   * onlardan gelen token benimsenir; string verilirse kanal adı odur. Token asla
+   * `localStorage`'a yazılmaz. `BroadcastChannel` yoksa sessizce devre dışıdır.
+   */
+  readonly channel?: boolean | string;
+}
+
 /** Oyuncu client kurulumu; immutable environment ve API kökü taşır. */
 export interface PlayerClientOptions {
   /** HTTPS API kökü; geliştirmede yalnız localhost/loopback HTTP kabul edilir. */
@@ -108,6 +119,8 @@ export interface PlayerClientOptions {
   readonly timeoutMs?: number;
   /** Başarılı plugin yanıtları için üst byte sınırı. */
   readonly maxResponseBytes?: number;
+  /** Aynı origin sekmeleri arasında strict CSRF token rotasyonunu eşitler (TD-42). */
+  readonly csrf?: PlayerCsrfOptions;
   /** Realtime transport ayarları; WebSocket factory/clock yalnız test edilebilirlik içindir. */
   readonly realtime?: Omit<RealtimeClientOptions, "baseUrl" | "environmentId" | "fetch" | "getSession" | "getCsrfToken" | "refreshCsrfToken" | "onCsrfToken" | "onAuthFailure">;
 }
@@ -418,6 +431,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   readonly #realtimeClient: RealtimeClient;
   readonly session: PlayerSession;
   #browserUnsubscribe: (() => void) | undefined;
+  #csrfChannel: CsrfChannelPort | undefined;
   #state: SessionState = { status: "signedOut" };
   #generation = 0n;
   #csrfToken: string | undefined;
@@ -446,6 +460,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     }
     this.#locks = this.#browser.locks;
     this.#browserUnsubscribe = this.#browser.subscribe((event) => this.#onCoordination(event));
+    this.#csrfChannel = openCsrfChannel(options.csrf, this.#origin, this.#environmentId, (token) => this.#adoptCsrfToken(token));
     const realtimeOptions: RealtimeClientOptions = {
       ...(options.realtime ?? {}),
       baseUrl: this.#root,
@@ -545,6 +560,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     this.#publicPlugins.clear();
     this.#browserUnsubscribe?.();
     this.#browserUnsubscribe = undefined;
+    try { this.#csrfChannel?.close(); } catch { /* channel close is best-effort local cleanup */ }
+    this.#csrfChannel = undefined;
     this.#setState({ status: "disposed" });
     if (this.#ownsBrowser) await this.#browser.dispose();
   }
@@ -874,7 +891,18 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   }
 
   #setCsrfToken(value: string): void {
-    this.#csrfToken = safeToken(value, 512);
+    const token = safeToken(value, 512);
+    const changed = token !== this.#csrfToken;
+    this.#csrfToken = token;
+    if (changed && this.#csrfChannel) {
+      try { this.#csrfChannel.postMessage(token); } catch { /* another tab will recover through the single 403 retry */ }
+    }
+  }
+
+  /** Başka sekmenin döndürdüğü token'ı yeniden yayınlamadan benimser. */
+  #adoptCsrfToken(value: unknown): void {
+    if (this.#disposed || typeof value !== "string" || value.length > 512 || !SAFE_TOKEN.test(value)) return;
+    this.#csrfToken = value;
   }
 
   /**
@@ -893,11 +921,39 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     });
   }
 
+  /**
+   * CSRF korumalı tek mutation kanalı; 403'te taze grant ile tam bir kez yeniden dener.
+   *
+   * **Neden yazıldı:** Strict CSRF her başarılı mutation'da token'ı döndürür. Başka
+   * sekme veya yanıtı kaybolan bir mutation token'ı eskitmişse sunucu 403 döner ve
+   * isteği uygulamaz; auth refresh dahil her mutation tek bir taze-token denemesiyle
+   * kurtulur (TD-42/TD-43). İkinci 403 gerçek yetki reddidir ve çağırana iletilir.
+   *
+   * # Parametreler
+   * - `path: string` — API köküne göre göreli mutation yolu.
+   * - `body: JsonValue` — canonical JSON gövdesi.
+   * - `options: RequestOptions` — deadline ve iptal sinyali.
+   * - `extraHeaders: Record<string, string>` — plugin sözleşme/idempotency başlıkları.
+   * - `method: string` — HTTP metodu; varsayılan `POST`.
+   *
+   * # Dönüş
+   * - `HttpResult` — 2xx yanıtın durum, başlık ve gövdesi.
+   *
+   * # Hatalar
+   * - `CrxError` — ikinci 403 dahil `#request`'in ürettiği her hata.
+   */
   async #mutation(path: string, body: JsonValue, options: RequestOptions, extraHeaders: Record<string, string> = {}, method = "POST"): Promise<HttpResult> {
-    return this.#locks.runExclusive(originLockName(this.#origin), async () => {
+    const attempt = (): Promise<HttpResult> => this.#locks.runExclusive(originLockName(this.#origin), async () => {
       const token = this.#csrfToken ?? await this.#issueCsrf();
       return this.#request(path, method, body, options, token, extraHeaders);
     });
+    try {
+      return await attempt();
+    } catch (error: unknown) {
+      if (!(error instanceof CrxError) || error.status !== 403) throw error;
+      await this.#refreshCsrfAfterForbidden();
+      return attempt();
+    }
   }
 
   async #issueCsrf(): Promise<string> {
@@ -1002,17 +1058,9 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       return this.#checkPluginStatus(operation, result);
     }
     if (credentials === "omit") throw new CrxError(ErrorKind.CapabilityUnavailable, null, 0, { operation: operation.name });
-    let result: HttpResult;
-    try {
-      result = await this.#mutation(operation.path, payload, options, headers, operation.method);
-    } catch (error: unknown) {
-      // A stale strict-CSRF grant is the one recoverable 403 for a player command:
-      // the command always carries an immutable idempotency key, so one retry is
-      // safe even when the preceding response was lost after a server commit.
-      if (!(error instanceof CrxError) || error.status !== 403) throw error;
-      await this.#refreshCsrfAfterForbidden();
-      result = await this.#mutation(operation.path, payload, options, headers, operation.method);
-    }
+    // `#mutation` owns the single stale-CSRF retry; the command carries an immutable
+    // idempotency key, so that retry is safe even after a lost committed response.
+    const result = await this.#mutation(operation.path, payload, options, headers, operation.method);
     return this.#checkPluginStatus(operation, result);
   }
 
@@ -1091,8 +1139,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
         return { status: response.status, headers: response.headers, body: null };
       }
       if (response.status < 200 || response.status > 299) {
-        void response.body?.cancel().catch(() => undefined);
-        throw new CrxError(isAuthStatus(response.status) ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status);
+        const envelope = await readErrorEnvelope(response, requestSignal);
+        throw new CrxError(isAuthStatus(response.status) ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status, 0, envelope);
       }
       if (response.status === 204) {
         void response.body?.cancel().catch(() => undefined);
@@ -1198,6 +1246,51 @@ function validPluginPath(path: unknown): path is string {
 function normalizePlayerError(error: unknown): CrxError {
   if (error instanceof CrxError) return error;
   return contract();
+}
+
+/** `BroadcastChannel`'ın SDK'nın kullandığı dar yüzeyi. */
+interface CsrfChannelPort {
+  postMessage(message: string): void;
+  close(): void;
+  onmessage: ((event: { readonly data: unknown }) => void) | null;
+}
+
+/**
+ * Ayar açıksa ve ortamda `BroadcastChannel` varsa CSRF kanalını açar.
+ *
+ * **Neden yazıldı:** Aynı origin'in sekmeleri aynı CSRF çerezini paylaşır; strict
+ * rotasyonda her sekme kendi bellek token'ını tutarsa diğerinin sonraki mutation'ı
+ * 403 alır (TD-42). Kanal adı origin + environment'a bağlıdır; token kalıcı
+ * depolamaya yazılmaz.
+ *
+ * # Parametreler
+ * - `options: PlayerCsrfOptions | undefined` — `channel` kapalı/yoksa kanal açılmaz.
+ * - `origin: string` — client'ın API origin'i.
+ * - `environmentId: EnvironmentId` — client'ın sabit environment'ı.
+ * - `adopt: (token: unknown) => void` — gelen token'ı doğrulayıp benimseyen geri çağrı.
+ *
+ * # Dönüş
+ * - `CsrfChannelPort | undefined` — açılmış kanal; kapalı ayar veya global yoksa `undefined`.
+ *
+ * # Hatalar
+ * - `CrxError(Configuration)` — `channel` geçersiz bir string veya tip ise.
+ */
+function openCsrfChannel(
+  options: PlayerCsrfOptions | undefined,
+  origin: string,
+  environmentId: EnvironmentId,
+  adopt: (token: unknown) => void,
+): CsrfChannelPort | undefined {
+  if (options === undefined) return undefined;
+  if (!options || typeof options !== "object") throw configuration();
+  const setting = options.channel;
+  if (setting === undefined || setting === false) return undefined;
+  if (setting !== true && (typeof setting !== "string" || setting.length < 1 || setting.length > 256 || /[\u0000-\u001f\u007f]/.test(setting))) throw configuration();
+  const Channel = (globalThis as { BroadcastChannel?: new (name: string) => CsrfChannelPort }).BroadcastChannel;
+  if (typeof Channel !== "function") return undefined;
+  const channel = new Channel(setting === true ? `crx-csrf:${origin}:${environmentId as string}` : setting);
+  channel.onmessage = (event) => { adopt(event?.data); };
+  return channel;
 }
 
 /** Player default'u için browser global'i okumayan process-local lock. */

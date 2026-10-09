@@ -1,0 +1,296 @@
+{
+  "source": "crx-application realtime_protocol serde; SPEC-0127 TD-41",
+  "frames": [
+    {
+      "label": "ready",
+      "frame": {
+        "type": "Ready",
+        "protocolVersion": 1,
+        "connectionId": "00000000-0000-0000-0000-000000000001",
+        "playerId": "00000000-0000-0000-0000-000000000002",
+        "sessionEpoch": "7",
+        "authorityGeneration": "9007199254740993"
+      }
+    },
+    {
+      "label": "joined-player-self",
+      "frame": {
+        "type": "Joined",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "subscriptionId": "00000000-0000-0000-0000-000000000020",
+        "target": {
+          "kind": "PlayerSelf"
+        }
+      }
+    },
+    {
+      "label": "joined-room",
+      "frame": {
+        "type": "Joined",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "subscriptionId": "00000000-0000-0000-0000-000000000020",
+        "target": {
+          "kind": "Room",
+          "roomId": "00000000-0000-0000-0000-000000000031"
+        }
+      }
+    },
+    {
+      "label": "joined-scene",
+      "frame": {
+        "type": "Joined",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "subscriptionId": "00000000-0000-0000-0000-000000000020",
+        "target": {
+          "kind": "Scene",
+          "sceneId": "00000000-0000-0000-0000-000000000032"
+        }
+      }
+    },
+    {
+      "label": "joined-interest-set",
+      "frame": {
+        "type": "Joined",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "subscriptionId": "00000000-0000-0000-0000-000000000020",
+        "target": {
+          "kind": "InterestSet",
+          "interestSetId": "00000000-0000-0000-0000-000000000033"
+        }
+      }
+    },
+    {
+      "label": "left",
+      "frame": {
+        "type": "Left",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "subscriptionId": "00000000-0000-0000-0000-000000000020"
+      }
+    },
+    {
+      "label": "command-result",
+      "frame": {
+        "type": "CommandResult",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "messageType": "arena.award.result",
+        "schemaVersion": 1,
+        "payload": {
+          "awarded": "9223372036854775807",
+          "nested": {
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "label": "ack-applied",
+      "frame": {
+        "type": "Ack",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "inputSeq": "42",
+        "status": "Applied",
+        "revision": "12"
+      }
+    },
+    {
+      "label": "ack-replayed",
+      "frame": {
+        "type": "Ack",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "inputSeq": "42",
+        "status": "Replayed",
+        "revision": "11"
+      }
+    },
+    {
+      "label": "ack-stale",
+      "frame": {
+        "type": "Ack",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "inputSeq": "42",
+        "status": "Stale"
+      }
+    },
+    {
+      "label": "ack-mismatch",
+      "frame": {
+        "type": "Ack",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "inputSeq": "42",
+        "status": "Mismatch"
+      }
+    },
+    {
+      "label": "ack-resync-required",
+      "frame": {
+        "type": "Ack",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "inputSeq": "42",
+        "status": "ResyncRequired"
+      }
+    },
+    {
+      "label": "snapshot",
+      "frame": {
+        "type": "Snapshot",
+        "subscriptionId": "00000000-0000-0000-0000-000000000020",
+        "resourceId": "00000000-0000-0000-0000-000000000040",
+        "messageType": "arena.movement.state",
+        "schemaVersion": 1,
+        "streamEpoch": "3",
+        "revision": "12",
+        "payload": {
+          "x": 10,
+          "y": -4
+        }
+      }
+    },
+    {
+      "label": "durable-recovery-with-snapshot",
+      "frame": {
+        "type": "DurableRecovery",
+        "subscriptionId": "00000000-0000-0000-0000-000000000020",
+        "cursor": "00000000-0000-0000-0000-000000000050",
+        "barrierSequence": "5",
+        "coveredEventIds": [
+          "00000000-0000-0000-0000-000000000051",
+          "00000000-0000-0000-0000-000000000052"
+        ],
+        "snapshot": {
+          "queue": []
+        }
+      }
+    },
+    {
+      "label": "durable-recovery-cursor-resume",
+      "frame": {
+        "type": "DurableRecovery",
+        "subscriptionId": "00000000-0000-0000-0000-000000000020",
+        "cursor": "00000000-0000-0000-0000-000000000053",
+        "barrierSequence": "0",
+        "coveredEventIds": [],
+        "snapshot": null
+      }
+    },
+    {
+      "label": "durable-event",
+      "frame": {
+        "type": "DurableEvent",
+        "subscriptionId": "00000000-0000-0000-0000-000000000020",
+        "streamId": "arena.round",
+        "sequence": "6",
+        "eventId": "00000000-0000-0000-0000-000000000060",
+        "messageType": "arena.round.settled",
+        "schemaVersion": 1,
+        "cursor": "00000000-0000-0000-0000-000000000061",
+        "payload": {
+          "round": 2
+        }
+      }
+    },
+    {
+      "label": "pong-with-nonce",
+      "frame": {
+        "type": "Pong",
+        "nonce": "nonce-1"
+      }
+    },
+    {
+      "label": "pong-null-nonce",
+      "frame": {
+        "type": "Pong",
+        "nonce": null
+      }
+    },
+    {
+      "label": "error-unexpected-frame",
+      "frame": {
+        "type": "Error",
+        "requestId": null,
+        "code": "UnexpectedFrame",
+        "retryable": false
+      }
+    },
+    {
+      "label": "error-unsupported-protocol",
+      "frame": {
+        "type": "Error",
+        "requestId": null,
+        "code": "UnsupportedProtocol",
+        "retryable": false
+      }
+    },
+    {
+      "label": "error-invalid-payload",
+      "frame": {
+        "type": "Error",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "code": "InvalidPayload",
+        "retryable": false
+      }
+    },
+    {
+      "label": "error-authentication-failed",
+      "frame": {
+        "type": "Error",
+        "requestId": null,
+        "code": "AuthenticationFailed",
+        "retryable": false
+      }
+    },
+    {
+      "label": "error-permission-denied",
+      "frame": {
+        "type": "Error",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "code": "PermissionDenied",
+        "retryable": false
+      }
+    },
+    {
+      "label": "error-payload-too-large",
+      "frame": {
+        "type": "Error",
+        "requestId": null,
+        "code": "PayloadTooLarge",
+        "retryable": false
+      }
+    },
+    {
+      "label": "error-capacity-exceeded",
+      "frame": {
+        "type": "Error",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "code": "CapacityExceeded",
+        "retryable": true
+      }
+    },
+    {
+      "label": "error-unavailable",
+      "frame": {
+        "type": "Error",
+        "requestId": null,
+        "code": "Unavailable",
+        "retryable": true
+      }
+    },
+    {
+      "label": "error-resync-required",
+      "frame": {
+        "type": "Error",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "code": "ResyncRequired",
+        "retryable": true
+      }
+    },
+    {
+      "label": "error-unavailable-not-retryable",
+      "frame": {
+        "type": "Error",
+        "requestId": "00000000-0000-0000-0000-000000000010",
+        "code": "Unavailable",
+        "retryable": false
+      }
+    }
+  ]
+}

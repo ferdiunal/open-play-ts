@@ -29,6 +29,8 @@ export interface CrxErrorOptions {
   readonly deliveryState?: "notSent" | "prepared" | "sending" | "confirmed" | "rejected" | "uncertain" | null;
   /** Backend sonuç referansı; secret içeremez. */
   readonly reference?: string | null;
+  /** Backend'in redacted ret nedeni (örn. plugin `reason`); ham mesaj değildir. */
+  readonly reason?: string | null;
 }
 /** Uygulama status/kind ile karar verir; sırlar log'a sızmaz. */
 export class CrxError extends Error {
@@ -39,6 +41,7 @@ export class CrxError extends Error {
   /** Güvenli operasyon etiketi. */ readonly operation: string | null;
   /** Durable teslim durumu. */ readonly deliveryState: CrxErrorOptions["deliveryState"];
   /** Secret içermeyen sonuç referansı. */ readonly reference: string | null;
+  /** Redaction sonrası ret nedeni; yalnız güvenli metadata desenine uyarsa dolar. */ readonly reason: string | null;
   /** Ham kullanıcı/sunucu metni kabul etmeyen sabit mesaj. */
   constructor(kind: ErrorKind, status: number | null = null, attempts = 0, options: CrxErrorOptions = {}) {
     super(`Character Runtime SDK: ${kind}${status === null ? "" : ` (${status})`}`);
@@ -47,6 +50,7 @@ export class CrxError extends Error {
     this.operation = safeMetadata(options.operation);
     this.deliveryState = options.deliveryState ?? null;
     this.reference = safeMetadata(options.reference);
+    this.reason = safeMetadata(options.reason);
   }
   /** Güvenli JSON log yüzeyi; request/header/body/cause içermez. */
   toJSON(): {
@@ -58,6 +62,7 @@ export class CrxError extends Error {
     operation: string | null;
     deliveryState: CrxErrorOptions["deliveryState"];
     reference: string | null;
+    reason: string | null;
   } {
     return {
       name: this.name,
@@ -68,11 +73,80 @@ export class CrxError extends Error {
       operation: this.operation,
       deliveryState: this.deliveryState,
       reference: this.reference,
+      reason: this.reason,
     };
   }
 }
 /** Ham throw değerini dışarı taşımayan sözleşme reddi. */
 export function contractError(): CrxError { return new CrxError(ErrorKind.Contract); }
+
+/** Hata zarfından okunacak en büyük gövde; daha büyüğü okunmadan eski davranışa düşer. */
+const MAX_ERROR_BODY_BYTES = 4096;
+
+/**
+ * Non-2xx JSON hata zarfından yalnız `code` ve `reason` alanlarını çıkarır.
+ *
+ * **Neden yazıldı:** Open Play plugin ve REST hataları `{ code, message, reason, … }`
+ * zarfı taşır; oyun ret nedenini (`insufficient_balance` gibi) ham gövdeyi
+ * yüzeye çıkarmadan bilmelidir (TD-27). `message` ve diğer alanlar okunur ama atılır.
+ * **Kullanım:** Hata fırlatılmadan hemen önce, yanıt gövdesi başka yerde
+ * tüketilmemişken çağrılır; değerler `CrxError` kurucusunda ayrıca desenle süzülür.
+ *
+ * # Parametreler
+ * - `response: Response` — başarısız HTTP yanıtı; gövdesi bu çağrıda tüketilir veya iptal edilir.
+ * - `signal: AbortSignal | undefined` — isteğin toplam deadline/iptal sinyali.
+ *
+ * # Dönüş
+ * - `Pick<CrxErrorOptions, "code" | "reason">` — gövde `application/json`, en çok 4 KiB ve
+ *   nesne değilse ya da okunamazsa boş nesne (önceki davranış).
+ */
+export async function readErrorEnvelope(response: Response, signal?: AbortSignal): Promise<Pick<CrxErrorOptions, "code" | "reason">> {
+  const body = response.body;
+  if (!body) return {};
+  try {
+    if (response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") throw new Error();
+    const declared = response.headers.get("content-length");
+    if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > MAX_ERROR_BODY_BYTES)) throw new Error();
+    const reader = body.getReader();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let text = "";
+    let bytes = 0;
+    let complete = false;
+    try {
+      while (true) {
+        const chunk = await untilAborted(reader.read(), signal);
+        if (chunk.done) { complete = true; text += decoder.decode(); break; }
+        bytes += chunk.value.byteLength;
+        if (bytes > MAX_ERROR_BODY_BYTES) throw new Error();
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+    } finally {
+      if (!complete) void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+    const value: unknown = JSON.parse(text);
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const record = value as Record<string, unknown>;
+    return {
+      code: typeof record.code === "string" ? record.code : null,
+      reason: typeof record.reason === "string" ? record.reason : null,
+    };
+  } catch {
+    void body.cancel().catch(() => undefined);
+    return {};
+  }
+}
+
+/** Gövde okumasını iptal sinyaline bağlar; sinyali yok sayan stream'de de bekleme biter. */
+function untilAborted<T>(operation: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return operation;
+  return new Promise<T>((resolve, reject) => {
+    const abort = (): void => reject(new Error());
+    if (signal.aborted) { void operation.catch(() => undefined); abort(); return; }
+    signal.addEventListener("abort", abort, { once: true });
+    operation.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort)).catch(() => undefined);
+  });
+}
 
 /** Hata metadata'sını URL/credential/ham body taşımayacak şekilde daraltır. */
 function safeMetadata(value: string | null | undefined): string | null {

@@ -1453,7 +1453,7 @@ function deepFreeze<T>(value: T): T {
 }
 
 function normalizeError(error: unknown, operation: string, deliveryState: CommandState): CrxError {
-  if (error instanceof CrxError) return new CrxError(error.kind, error.status, error.attempts, { code: error.code, operation, deliveryState });
+  if (error instanceof CrxError) return new CrxError(error.kind, error.status, error.attempts, { code: error.code, reason: error.reason, operation, deliveryState });
   return new CrxError(ErrorKind.Contract, null, 0, { operation, deliveryState });
 }
 
@@ -1483,7 +1483,7 @@ function commandError(kind: ErrorKind, operation: string, state: CommandState | 
 }
 
 function withDelivery(error: CrxError, state: Exclude<CommandState, "notSent" | "prepared">): CrxError {
-  return new CrxError(error.kind, error.status, error.attempts, { code: error.code, operation: error.operation, deliveryState: state, reference: error.reference });
+  return new CrxError(error.kind, error.status, error.attempts, { code: error.code, reason: error.reason, operation: error.operation, deliveryState: state, reference: error.reference });
 }
 
 function contractError(): CrxError { return new CrxError(ErrorKind.Contract); }

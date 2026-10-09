@@ -1,6 +1,6 @@
 {
   "name": "@ferdiunal/open-play-ts",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": false,
   "description": "Open Play Character Runtime TypeScript REST/player/plugin/realtime SDK",
   "repository": {

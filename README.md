@@ -82,7 +82,7 @@ try {
 
 ## Oyuncu, plugin ve realtime örneği
 
-Oyuncu façade'ı cookie jar'ını kullanır; session/refresh/token gövdesi public state'e veya journal'a girmez. IndexedDB açık bir tercihtir; SSR/Node tarafında `journal: 'memory'` seçimi yapılmalıdır.
+Oyuncu façade'ı cookie jar'ını kullanır; session/refresh/token gövdesi public state'e veya journal'a girmez. IndexedDB açık bir tercihtir; SSR/Node tarafında `journal: 'memory'` seçimi yapılmalıdır. Her oyuncu mutation'ı (auth `refresh` dahil) 403 aldığında tek bir taze CSRF grant'iyle bir kez yeniden denenir; ikinci 403 çağırana (refresh için `reauthRequired`) iletilir.
 
 ```ts
 import { CrxError, ErrorKind } from '@ferdiunal/open-play-ts';
@@ -91,7 +91,9 @@ import { createBrowserAdapter } from '@ferdiunal/open-play-ts/browser';
 import { PluginBinding } from './generated/plugin.js'; // consumer artifact'ından üretilir
 
 const browser = createBrowserAdapter({ journal: 'indexeddb', allowMemoryFallback: false });
-const client = createPlayerClient({ baseUrl, environmentId, browser });
+// csrf.channel: aynı origin sekmeleri strict CSRF token rotasyonunu BroadcastChannel
+// (`crx-csrf:<origin>:<environmentId>`) ile paylaşır; token localStorage'a yazılmaz.
+const client = createPlayerClient({ baseUrl, environmentId, browser, csrf: { channel: true } });
 await client.session.restore(); // session yoksa signedOut; guest yaratmaz
 if (client.session.state.status !== 'authenticated') {
   await client.session.signInGuest();
@@ -126,7 +128,7 @@ await client.dispose();
 await browser.dispose();
 ```
 
-`scene.resume()` aynı subscription'ı tekrar bağlar; reconnect sırasında ticket yenilenir, cursor/epoch ve full snapshot bariyeri SDK tarafından yönetilir. Latest state microtask içinde coalesce edilebilir; strict input replay edilmez, signal best-effort'tur. `example`, `primary`, `id` ve `moduleId` burada yalnızca nötr örneklerdir; gerçek adlar consumer'ın generated plugin artifact'ından gelir.
+`scene.resume()` aynı subscription'ı tekrar bağlar; reconnect sırasında ticket yenilenir, cursor/epoch ve full snapshot bariyeri SDK tarafından yönetilir. Leave edilen subscription'a 30 sn içinde gelen geç frame sessizce düşer; bilinmeyen subscription id'si ve protokol ihlali tüm subscription'ları `stale` yapıp soketi `4002` ile kapatır. Durable event sırası tekdüze olmalıdır ama ardışık olmak zorunda değildir (host yalnız modülün ilan ettiği tipleri iletir). Latest state microtask içinde coalesce edilebilir; strict input replay edilmez, signal best-effort'tur. `example`, `primary`, `id` ve `moduleId` burada yalnızca nötr örneklerdir; gerçek adlar consumer'ın generated plugin artifact'ından gelir.
 
 `CommandHandle.lookup()` sonucu oyun-bağımsız bir `committed | pending | rejected | notFound | expired` discriminated union'dır. `committed` response schema ile decode edilir; `pending`, `rejected` ve `expired` aynı command'ı tekrar göndermez. `notFound`, backend B3 sözleşmesi exact-key replay'e izin veriyorsa yalnız aynı idempotency key ile `resume()` kapısını açar. Gerçek result endpoint'i descriptor'ın `resultPath` alanından generated binding ile gelir; SDK consumer endpoint'i uydurmaz.
 
@@ -250,7 +252,7 @@ Journal yalnız payload policy izin veriyorsa canonical request taşır; sensiti
 - Geçici 408/429/500/502/503/504 ve güvenli işlemde ağ hatası sınırlı exponential backoff'a girer. Retry-After toplam deadline içindedir. **409/422 tekrar edilmez.** Create/delete/rule/webhook yazımı otomatik tekrarlanmaz; kayıp cevapta kör create tekrarı yapmayın. Realtime ticket isteği ve response-body/CSRF bekleyişi de 5 saniyeyi aşmayan injected auth deadline ile sınırlıdır.
 - Rollback hedefi **1..<current** olmalıdır; create yanıtı version=0 olduğundan geçerli hedef değildir. SDK bu domain kuralını sunucudan değiştirmez; geçersiz hedef HTTP 400, geçerli rollback yeni event ve ileri versiyon üretir.
 - If-Match backend gibi nonnegative i64 decimal/quoted decimal'dir. Rollback backend'de bu başlığı parse eder ama kendi version pin'ini kullanır; SDK davranışı değiştirmez.
-- CrxError: `kind`, `status`, `attempts`; HTTP hata metni, fetch cause, response body ve credentials dışarı verilmez. 204 sonucu `undefined`'dır. Caller abort reason'ı taşınmaz.
+- CrxError: `kind`, `status`, `attempts`, `code`, `reason`; non-2xx `application/json` gövdesi (≤ 4 KiB) yalnız `code` ve `reason` alanları `^[A-Za-z0-9._:-]{1,128}$` desenine uyuyorsa okunur (örn. plugin reddi `{ code: 'unprocessable', reason: 'insufficient_balance' }`). HTTP hata metni (`message`), fetch cause, ham response body ve credentials dışarı verilmez; gövde okunamazsa `code`/`reason` `null` kalır. 204 sonucu `undefined`'dır. Caller abort reason'ı taşınmaz.
 
 ```ts
 const abort = new AbortController();
@@ -314,5 +316,5 @@ Generated model/operation/schema/API/pin dosyaları `src/generated` içindedir, 
 Paket sürümü `package.json` içindeki semantik sürümdür. Release tag'i aynı sürümün başına `v` eklenmiş biçimde oluşturulur; Actions tag'i doğrular, build/typecheck/test/bundle kapılarını çalıştırır ve `GITHUB_TOKEN` ile GitHub Packages'a yayımlar.
 
 ```bash
-gh release create v0.1.4 --repo ferdiunal/open-play-ts --target main --generate-notes
+gh release create v0.1.5 --repo ferdiunal/open-play-ts --target main --generate-notes
 ```

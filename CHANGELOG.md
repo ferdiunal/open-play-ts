@@ -1,5 +1,43 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.5] — 2026-10-09
+
+**Change ID:** CHG-0364 (Open Play SPEC-0128 S1–S5; closes the SDK half of TD-24, TD-27, TD-33, TD-41, TD-42, TD-43)
+**Commit:** `pending`
+
+Late frames for a subscription that was left, or whose id was replaced on re-join, are now
+ignored for 30 s (bounded to 64 ids); unknown subscription ids still fail closed. A protocol
+failure marks every subscription stale and closes the socket with 4002; the SDK never asks a
+browser socket to close with 1002/1011 (now 4002/4011), so it no longer leaves zombie sockets.
+Durable events resolve under module `events` and then `signals`, and a forward jump in durable
+sequence numbers (other modules' events the host does not forward) is no longer treated as a
+gap that forces a full resync; backwards sequences and duplicate ids are dropped silently.
+Optional `null` fields (`Ack.revision`) are treated as absent; required counters still reject
+`null`. Non-2xx JSON error envelopes (≤ 4 KiB) now set `CrxError.code` and the new
+`CrxError.reason` when they match the safe metadata pattern; the message and raw body are never
+exposed. Every player mutation, including `session.refresh()`, retries exactly once with a fresh
+CSRF grant after a 403, and the new `csrf: { channel }` option shares rotated tokens between
+same-origin tabs over `BroadcastChannel`. The shared Rust realtime frame fixture
+(`contract/realtime-frames.json`, 28 frames) is now part of the Node test suite. No npm publish,
+tag or ArenaRace pin change was made; publishing waits for the user's decision.
+
+### Affected files
+
+- `src/realtime.ts` — subscription tombstones, stale-on-protocol-failure, browser-valid close codes, `signals` durable lookup, monotonic durable cursor, optional-null counters, ticket error envelope.
+- `src/player.ts` — single 403 CSRF retry in `#mutation`, `csrf.channel` BroadcastChannel sharing, HTTP error envelope.
+- `src/transport.ts`, `src/plugin.ts` — error envelope code/reason kept through retries and command wrapping.
+- `src/error.ts` — `CrxError.reason` and the bounded error-envelope reader.
+- `contract/realtime-frames.json`, `test/realtime-frames.test.mjs` — Rust frame fixture coverage (TD-41).
+- `test/player-realtime.test.mjs`, `test/transport.test.mjs` — regression coverage (14 new red→green tests).
+- `package.json`, `package-lock.json`, `README.md`, `MEMORY.md` — patch release metadata.
+
+### Verification
+
+- `npm run build`
+- `npm run typecheck`
+- `npm test` — 172/172 (was 128/128)
+- `npm run check:bundle` — PASS (`dist/player.js` 95092 / 102400)
+
 ## [0.1.4] — 2026-10-03
 
 **Change ID:** CHG-0362
