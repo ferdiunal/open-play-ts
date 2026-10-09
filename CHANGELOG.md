@@ -5,7 +5,7 @@
 **Change ID:** CHG-0364 (Open Play SPEC-0128 S1–S5; closes the SDK half of TD-24, TD-27, TD-33, TD-41, TD-42, TD-43)
 **Commit:** `a64ad3a`
 **Change ID:** CHG-0365 (Open Play TD-47, codegen half: JSON-schema `pattern`)
-**Commit:** pending
+**Commit:** `a89f6f4`
 
 Late frames for a subscription that was left, or whose id was replaced on re-join, are now
 ignored for 30 s (bounded to 64 ids); unknown subscription ids still fail closed. A protocol
