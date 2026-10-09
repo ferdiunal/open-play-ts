@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { decodeModel, CrxError, ErrorKind } from '../dist/index.js';
 import { generatePluginBinding, generateTypes, schemaSha256 } from '../dist/codegen.js';
+import { createPluginBinding } from '../dist/plugin.js';
 import { canonicalJson } from '../dist/json.js';
 
 const definition={key:'hero',current_version:1,resolved:{attributes:{strength:{type:'int',default:10,min:null,max:null},name:{type:'string',default:null,min:null,max:null},'__proto__x':{type:'list',default:null,min:null,max:null}},resources:{hp:{type:'int',default:100,max_expr:null,regen_per_minute:null,on_zero:null}},derived:{power:{expr:'attributes.strength'}}}};
@@ -176,4 +177,33 @@ test('plugin CLI create-only/check mevcut dosyayı ezmeden pin uygular',async()=
     await writeFile(output,'altered');assert.notEqual(run([...base,'--check']).status,0);assert.equal(await readFile(output,'utf8'),'altered');
     assert.notEqual(run([...base,'--schema-sha256','e'.repeat(64)]).status,0);
   } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+test('plugin codegen JSON-schema pattern: TS tipi string kalır, çalışma zamanı doğrulaması fail-closed',()=>{
+  const sha=/^[0-9a-f]{64}$/.source;
+  const art=()=>{const a=pluginArtifact();a.schemas.Digest={type:'string',pattern:sha,minLength:64,maxLength:64};a.schemas.Tagged={type:'object',properties:{digest:{$ref:'#/components/schemas/Digest'},color:{type:'string',pattern:'^#[0-9a-f]{6}$'}},required:['digest'],additionalProperties:false};return a;};
+  const output=generatePluginBinding({artifactJson:JSON.stringify(art()),expectedSchemaSha256:pluginHash});
+  assert.match(output.source,/export type SchemaDigest = string;/);
+  assert.match(output.source,/"pattern":"\^\[0-9a-f\]\{64\}\$"/);
+  const binding=createPluginBinding(art());
+  const good='ab'.repeat(32);
+  assert.deepEqual(binding.codec.decodeValue('Digest',good),good);
+  assert.equal(JSON.stringify(binding.codec.decodeValue('Tagged',{digest:good,color:'#0a1b2c'})),JSON.stringify({digest:good,color:'#0a1b2c'}));
+  const contract=(fn)=>assert.throws(fn,error=>error instanceof CrxError&&error.kind===ErrorKind.Contract);
+  contract(()=>binding.codec.decodeValue('Digest','AB'.repeat(32)));
+  contract(()=>binding.codec.decodeValue('Digest','ab'.repeat(32)+'\n'));
+  contract(()=>binding.codec.decodeValue('Tagged',{digest:good,color:'#0A1B2C'}));
+  contract(()=>binding.codec.encode('Digest','g'.repeat(64)));
+  assert.equal(binding.codec.encode('Digest',good),good);
+  for(let i=0;i<3;i++)assert.equal(binding.codec.decodeValue('Digest',good),good);
+});
+
+test('plugin codegen geçersiz veya string olmayan pattern üretimde Codegen hatasıdır',()=>{
+  for(const pattern of ['(unclosed','[z-a]','\\p{NoSuchProperty}','',7,null,'a'.repeat(1025)]){
+    const artifact=pluginArtifact();artifact.schemas.Bad={type:'string',pattern};
+    assert.throws(()=>generatePluginBinding({artifactJson:JSON.stringify(artifact),expectedSchemaSha256:pluginHash}),error=>error instanceof CrxError&&error.kind===ErrorKind.Codegen,String(pattern));
+    assert.throws(()=>createPluginBinding(artifact),error=>error instanceof CrxError&&error.kind===ErrorKind.Codegen,String(pattern));
+  }
+  const nonString=pluginArtifact();nonString.schemas.Bad={type:'integer',format:'uint32',minimum:0,maximum:1,pattern:'^1$'};
+  assert.throws(()=>generatePluginBinding({artifactJson:JSON.stringify(nonString),expectedSchemaSha256:pluginHash}),error=>error instanceof CrxError&&error.kind===ErrorKind.Codegen);
 });

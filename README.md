@@ -136,6 +136,8 @@ await browser.dispose();
 
 `GameClient` belirli bir oyuna veya oyun motoruna ait değildir. Bir `PlayerClient`, private/public generated binding'ler ve tek realtime sahibi aynı lifecycle altında tutulur. Binding pin'i plugin id, exact schema hash, protocol major ve codec profile alanlarını doğrular; semver veya oyun adı tek başına yeterli değildir.
 
+Plugin artifact şemalarında string alanlar JSON-schema `pattern` anahtarını taşıyabilir (örn. `^[0-9a-f]{64}$`). Kodgen deseni `new RegExp(desen, 'u')` ile derler (geçersiz, boş, 1024 karakterden uzun veya string olmayan desen `Codegen` hatasıdır), çalışma zamanı doğrulaması aramayı bağsız yapar (Rust `regex` gibi) ve eşleşmeyen değer `Contract` hatasıdır; üretilen TS tipi `string` kalır.
+
 ```ts
 import { createGameClient } from '@ferdiunal/open-play-ts';
 import { createBrowserAdapter } from '@ferdiunal/open-play-ts/browser';

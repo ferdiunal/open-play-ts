@@ -4,6 +4,8 @@
 
 **Change ID:** CHG-0364 (Open Play SPEC-0128 S1–S5; closes the SDK half of TD-24, TD-27, TD-33, TD-41, TD-42, TD-43)
 **Commit:** `a64ad3a`
+**Change ID:** CHG-0365 (Open Play TD-47, codegen half: JSON-schema `pattern`)
+**Commit:** pending
 
 Late frames for a subscription that was left, or whose id was replaced on re-join, are now
 ignored for 30 s (bounded to 64 ids); unknown subscription ids still fail closed. A protocol
@@ -21,6 +23,15 @@ same-origin tabs over `BroadcastChannel`. The shared Rust realtime frame fixture
 (`contract/realtime-frames.json`, 28 frames) is now part of the Node test suite. No npm publish,
 tag or ArenaRace pin change was made; publishing waits for the user's decision.
 
+Plugin codegen (`crx plugins generate`) and `createPluginBinding` now accept the JSON-schema
+`pattern` keyword on string schemas (CHG-0365). The pattern is compiled once per schema as an
+ECMAScript `new RegExp(pattern, 'u')` (unanchored search, like the Rust `regex` crate), checked
+after `minLength`/`maxLength`/`enum` in both read and write directions, and a mismatch throws the
+same fail-closed `contract` error. A `pattern` that is not a string, is empty, is longer than 1024
+characters or is not a valid ECMAScript regex is rejected at generation/binding time with a
+`codegen` error. The generated TypeScript type stays `string`; no pattern text is emitted into
+comments. Artifacts without `pattern` generate byte-identical output.
+
 ### Affected files
 
 - `src/realtime.ts` — subscription tombstones, stale-on-protocol-failure, browser-valid close codes, `signals` durable lookup, monotonic durable cursor, optional-null counters, ticket error envelope.
@@ -29,14 +40,16 @@ tag or ArenaRace pin change was made; publishing waits for the user's decision.
 - `src/error.ts` — `CrxError.reason` and the bounded error-envelope reader.
 - `contract/realtime-frames.json`, `test/realtime-frames.test.mjs` — Rust frame fixture coverage (TD-41).
 - `test/player-realtime.test.mjs`, `test/transport.test.mjs` — regression coverage (14 new red→green tests).
+- `src/plugin.ts` (CHG-0365) — `pattern` in `PluginSchema`, `validateSchema` allow-list and regex check, per-schema compiled-regex cache used by the string validator.
+- `test/codegen.test.mjs` (CHG-0365) — 2 new tests: pattern accept/reject at runtime, invalid/non-string pattern rejected at generation.
 - `package.json`, `package-lock.json`, `README.md`, `MEMORY.md` — patch release metadata.
 
 ### Verification
 
 - `npm run build`
 - `npm run typecheck`
-- `npm test` — 172/172 (was 128/128)
-- `npm run check:bundle` — PASS (`dist/player.js` 95092 / 102400)
+- `npm test` — 174/174 (was 128/128; CHG-0365 adds 2)
+- `npm run check:bundle` — PASS (`dist/player.js` 95391 / 102400)
 
 ## [0.1.4] — 2026-10-03
 

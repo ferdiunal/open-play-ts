@@ -1,5 +1,9 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0365 / Open Play TD-47 codegen half (2026-10-09):** plugin codegen and `createPluginBinding` accept
+  JSON-schema `pattern` on string schemas (ECMAScript `u` regex, compiled once per schema, fail-closed
+  contract error; invalid pattern = codegen error). Folded into the unreleased 0.1.5 (174/174). → CHG-0365
+
 - **CHG-0364 / Open Play SPEC-0128 SDK debt closure (2026-10-09):** 0.1.5 ready locally: subscription
   tombstones, 4002/4011 close codes, stale-on-protocol-failure, `signals` durable lookup, monotonic
   durable cursor, optional-null counters, `CrxError.code`/`reason` from error envelopes, single 403
