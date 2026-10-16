@@ -183,6 +183,29 @@ export interface UpgradeGuestInput {
   readonly displayName: string;
 }
 
+/** Oturum sahibinin görünen adını değiştirme isteği. */
+export interface RenameInput {
+  /**
+   * İstenen ham görünen ad. NFC, kırpma, iç boşluk tekleme ve 2..24 karakter kuralı
+   * sunucudadır; SDK yalnız taşıma sınırını (1..256 UTF-16 birimi, C0/DEL yok) uygular.
+   */
+  readonly displayName: string;
+}
+
+/** Görünen ad değişikliğinin sonucu; gerçek değişiklik ve aynı ad (no-op) için aynıdır. */
+export interface RenameResult {
+  /** Sunucunun kaydettiği normalize ad; arayüz yalnız bunu göstermelidir. */
+  readonly displayName: string;
+}
+
+/** Oturum sahibinin parolasını değiştirme isteği. */
+export interface ChangePasswordInput {
+  /** Mevcut parola; sunucu doğrular. Log/state/error/journal içine yazılmaz. */
+  readonly currentPassword: string;
+  /** Yeni parola; politika (8..128 karakter) sunucudadır. Log/state/error/journal içine yazılmaz. */
+  readonly newPassword: string;
+}
+
 /** Public auth operation seçenekleri. */
 export interface SessionOperationOptions extends RequestOptions {}
 
@@ -210,6 +233,10 @@ export interface PlayerSession {
   signInGuest(options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /** Guest'i aynı PlayerId üzerinde email kimliğine yükseltir. */
   upgradeGuest(input: UpgradeGuestInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
+  /** Oturum sahibinin görünen adını değiştirir; session state ve generation değişmez. */
+  rename(input: RenameInput, options?: SessionOperationOptions): Promise<RenameResult>;
+  /** Parolayı değiştirir; sunucu tüm oturumları düşürür, başarıda state `signedOut` olur. */
+  changePassword(input: ChangePasswordInput, options?: SessionOperationOptions): Promise<SessionState>;
   /** OAuth authorize başlangıcı; provider credential'ı SDK'ya aktarılmaz. */
   startOAuth(provider: string, callbackUrl: string, options?: SessionOperationOptions): Promise<OAuthStartResult>;
   /** Google authorize başlangıcı; generic provider string'ini caller'dan kaldırır. */
@@ -335,6 +362,77 @@ function validateHeaderToken(value: string | null): string | undefined {
 
 function isAuthStatus(status: number): boolean { return status === 401 || status === 403; }
 
+/** Oturum sahibinin görünen adını değiştiren Open Play ucu (SPEC-0130 B). */
+const RENAME_PATH = "/v1/auth/session/display-name";
+/** Oturum sahibinin parolasını değiştiren ve tüm oturumları düşüren Open Play ucu. */
+const CHANGE_PASSWORD_PATH = "/v1/auth/change-password";
+/** `rename` hatalarının güvenli operasyon etiketi. */
+const RENAME_OPERATION = "rename";
+/** `changePassword` hatalarının güvenli operasyon etiketi. */
+const CHANGE_PASSWORD_OPERATION = "change_password";
+/** CSRF katmanınca kabul edilmiş 403'ün parola akışındaki SDK türevi nedeni. */
+const CURRENT_PASSWORD_REJECTED = "current_password_rejected";
+
+/** `#mutation` için çağrı başına politika; boş nesne mevcut davranıştır. */
+interface MutationPolicy {
+  /**
+   * Origin lock içinde, her HTTP denemesinden önce (ve deneme için CSRF grant'i
+   * alındıysa gönderimden hemen önce bir kez daha) çalışır; atarsa istek gönderilmez.
+   */
+  readonly beforeAttempt?: () => void;
+  /**
+   * Origin lock içinde, CSRF token'ı elde edildikten ve son `beforeAttempt`'ten sonra, isteği
+   * `#request`'e vermeden hemen önce çalışır; atarsa istek gönderilmez. Bu nokta ile `fetch` arasında
+   * `await` yoktur, bu yüzden çağıran "istek gönderildi mi" bilgisini burada kesin olarak işaretler.
+   */
+  readonly beforeSend?: () => void;
+  /**
+   * Origin lock içinde, 2xx yanıt alındıktan hemen sonra ve lock bırakılmadan çalışır. Bir state
+   * geçişi burada yapılırsa sıradaki mutation'ın `beforeAttempt` kontrolü onu görür.
+   */
+  readonly afterResponse?: (result: HttpResult) => void;
+  /** `true` ise rotated `x-csrf-token` taşıyan (CSRF katmanınca kabul edilmiş) 403 yeniden denenmez. */
+  readonly retryOnlyCsrfRejected?: boolean;
+}
+
+/**
+ * CSRF katmanını geçip handler'dan dönen (rotated token taşıyan) başarısız yanıtların hataları.
+ *
+ * **Neden var:** Open Play `csrf_guard`'ı doğrulamayı geçen her yanıta, handler hata dönse bile,
+ * yeni `x-csrf-token` ekler; CSRF/origin reddi ise rotated token taşımaz. `CrxError`'ın public
+ * şekli değişmeden bu ayrım yalnız SDK içinde, nesne kimliğiyle taşınır.
+ */
+const csrfAcceptedFailures = new WeakSet<CrxError>();
+
+/**
+ * Bir `CrxError`'ı aynı güvenli alanlarla ve verilen operasyon etiketiyle yeniden kurar.
+ *
+ * **Neden yazıldı:** Session hesap işlemleri (`rename`, `changePassword`) her hatayı kendi
+ * etiketiyle döndürür; iç katmanların ürettiği hata nesneleri etiketsizdir.
+ * **Kullanım:** Yalnız public metodun en dış `catch` bloğunda çağrılır.
+ *
+ * # Parametreler
+ * - `error: CrxError` — iç katmanın ürettiği güvenli hata.
+ * - `operation: string` — `safeMetadata` desenine uyan sabit etiket.
+ *
+ * # Dönüş
+ * - `CrxError` — aynı `kind/status/attempts/code/reason/deliveryState/reference` ve yeni `operation`.
+ */
+function withOperation(error: CrxError, operation: string): CrxError {
+  return new CrxError(error.kind, error.status, error.attempts, {
+    code: error.code,
+    reason: error.reason,
+    deliveryState: error.deliveryState ?? null,
+    reference: error.reference,
+    operation,
+  });
+}
+
+/** Gönderim sırasında bağlantı/deadline/iptal ile biten (sunucuda uygulanmış olabilecek) hata. */
+function isTransportLoss(error: CrxError): boolean {
+  return error.kind === ErrorKind.Network || error.kind === ErrorKind.Timeout || error.kind === ErrorKind.Cancelled;
+}
+
 async function readResponseBody(response: Response, maximum: number, signal: AbortSignal): Promise<string> {
   if (!response.body) throw contract();
   const declared = response.headers.get("content-length");
@@ -387,6 +485,8 @@ interface SessionControllerPort {
   signInEmail(input: SignInEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
   signInGuest(options: SessionOperationOptions): Promise<AuthenticatedSession>;
   upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
+  rename(input: RenameInput, options: SessionOperationOptions): Promise<RenameResult>;
+  changePassword(input: ChangePasswordInput, options: SessionOperationOptions): Promise<SessionState>;
   startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions): Promise<OAuthStartResult>;
   startGoogleOAuth(callbackUrl: string, options: SessionOperationOptions): Promise<OAuthStartResult>;
   completeOAuth(input: { provider: string; code: string; state: string }, options: SessionOperationOptions): Promise<AuthenticatedSession>;
@@ -405,6 +505,8 @@ class SessionFacade implements PlayerSession {
   signInEmail(input: SignInEmailInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.signInEmail(input, options); }
   signInGuest(options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.signInGuest(options); }
   upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.upgradeGuest(input, options); }
+  rename(input: RenameInput, options: SessionOperationOptions = {}): Promise<RenameResult> { return this.#port.rename(input, options); }
+  changePassword(input: ChangePasswordInput, options: SessionOperationOptions = {}): Promise<SessionState> { return this.#port.changePassword(input, options); }
   startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> { return this.#port.startOAuth(provider, callbackUrl, options); }
   startGoogleOAuth(callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> { return this.#port.startGoogleOAuth(callbackUrl, options); }
   completeOAuth(input: { provider: string; code: string; state: string }, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.completeOAuth(input, options); }
@@ -626,6 +728,102 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     );
   }
 
+  /**
+   * Oturum sahibinin görünen adını Open Play'de değiştirir ve sunucunun kaydettiği adı döndürür.
+   *
+   * **Neden yazıldı:** Consumer'lar `POST /v1/auth/session/display-name` ucunu SDK'nın origin
+   * lock'u, CSRF token'ı ve tek retry politikası dışında ham `fetch` ile çağırıyordu; bu, SDK'nın
+   * elindeki strict CSRF token'ını habersizce eskitiyordu (SPEC-0367).
+   * **Kullanım:** Yalnız `authenticated` state'te çağrılır. Session state'i, generation'ı, plugin
+   * binding'leri ve realtime bağlantısı değişmez; SDK adı saklamaz veya normalize etmez — arayüz
+   * dönen `displayName`'i göstermelidir. Aynı ad sunucuda no-op'tur, aynı çağrı güvenle tekrarlanır.
+   * Rotated CSRF token'ı taşıyan 403 (CSRF katmanı isteği kabul etmiş, ret handler'dan) yeniden
+   * denenmez; yalnız token'sız 403 tek bir taze grant ile bir kez yeniden denenir.
+   *
+   * # Parametreler
+   * - `input: RenameInput` — ham görünen ad (1..256 UTF-16 birimi, C0/DEL yok); asıl kural sunucudadır.
+   * - `options: SessionOperationOptions` — her HTTP isteği için ayrı deadline (`timeoutMs`) ve caller
+   *   iptali; lock bekleyişi ve CSRF grant isteği caller sinyaliyle kesilmez (bekleyişte gelen iptal,
+   *   lock alınınca istek gönderilmeden `Cancelled` olur).
+   *
+   * # Dönüş
+   * - `RenameResult` — sunucunun döndürdüğü normalize görünen ad.
+   *
+   * # Hatalar
+   * Her hata `operation: "rename"` taşır; ham sunucu metni ve girdi taşınmaz.
+   * - `CrxError(Contract)` — girdi taşıma sınırı dışındaysa (istek yok), 200 gövdesi bozuksa veya
+   *   yanıt 200 dışında bir 2xx ise (`status` ile).
+   * - `CrxError(Cancelled)` — sinyal çağrıdan önce ya da origin lock beklenirken iptal edilmişse (istek yok).
+   * - `CrxError(Auth)` — state `authenticated` değilse (`status: null`), 401 (isteği gönderen session hâlâ
+   *   güncelse state `reauthRequired`) veya 403.
+   * - `CrxError(ScopeChanged)` — istek öncesinde oturum başka oyuncuya geçmişse (istek yok) ya da yanıt
+   *   geldiğinde state artık aynı oyuncu için `authenticated` değilse (başka oyuncu ya da aynı oyuncunun
+   *   uçuştaki `refresh`/`restore`'u); ikinci durumda ad sunucuda kaydedilmiş olabilir, aynı adla tekrar no-op'tur.
+   * - `CrxError(Http)` — 400 (ad kuralı), 422, 429 (saatlik sınır), 5xx ve diğer HTTP retleri.
+   * - `CrxError(UnknownOutcome)` — POST gönderildikten sonra yanıt kaybı/timeout/iptal;
+   *   `deliveryState: "uncertain"`.
+   * - POST gönderilmeden CSRF grant isteği başarısız olursa o isteğin hatası (`Network`/`Timeout`/`Http`)
+   *   olduğu gibi döner; ad gönderilmemiştir, state değişmez.
+   * - `CrxError(Disposed)` — client kapalıysa veya uçuşta kapatıldıysa.
+   */
+  async rename(input: RenameInput, options: SessionOperationOptions = {}): Promise<RenameResult> {
+    try {
+      return await this.#rename(input, options);
+    } catch (error: unknown) {
+      throw withOperation(normalizePlayerError(error), RENAME_OPERATION);
+    }
+  }
+
+  /**
+   * Parolayı değiştirir; başarıda sunucunun tüm oturumları düşürdüğünü yansıtıp `signedOut` döner.
+   *
+   * **Neden yazıldı:** `POST /v1/auth/change-password` başarısında Open Play çağıranınki dahil
+   * oyuncunun tüm session ailelerini iptal eder ve session/refresh cookie'lerini siler. SDK dışı
+   * ham çağrı, SDK state'ini ölü bir session ile `authenticated` bırakıyor ve CSRF reddini "mevcut
+   * parola yanlış" ile karıştırıyordu (SPEC-0367).
+   * **Kullanım:** Yalnız `authenticated` state'te çağrılır; guest/OAuth-only hesaplarda sunucu
+   * reddeder. Başarıda `logout` ile aynı geçiş uygulanır (generation +1, `scopeInvalidated` yayını,
+   * realtime fence'i, CSRF token temizliği, state `signedOut`); uygulama oyuncuyu yeni parolayla
+   * yeniden giriş ekranına götürür. Parolalar yalnız bu isteğin gövdesine yazılır; state, listener,
+   * journal, `BroadcastChannel` veya hata içine girmez. Belirsiz sonuçta kör tekrar ve otomatik
+   * session probe'u yoktur; gerçek durumu uygulamanın `restore()` çağrısı belirler.
+   *
+   * # Parametreler
+   * - `input: ChangePasswordInput` — mevcut ve yeni parola (her biri 1..1024, C0/DEL yok);
+   *   yeni parola politikası (8..128) sunucudadır.
+   * - `options: SessionOperationOptions` — her HTTP isteği için ayrı deadline (`timeoutMs`) ve caller
+   *   iptali; lock bekleyişi ve CSRF grant isteği caller sinyaliyle kesilmez (bekleyişte gelen iptal,
+   *   lock alınınca istek gönderilmeden `Cancelled` olur).
+   *
+   * # Dönüş
+   * - `SessionState` — her zaman `{ status: "signedOut" }`.
+   *
+   * # Hatalar
+   * Her hata `operation: "change_password"` taşır; parola ve ham sunucu metni taşınmaz.
+   * - `CrxError(Contract)` — girdi taşıma sınırı dışındaysa (istek yok).
+   * - `CrxError(Cancelled)` — sinyal çağrıdan önce ya da origin lock beklenirken iptal edilmişse
+   *   (istek yok, state değişmez).
+   * - `CrxError(Http, 403, reason: "current_password_rejected")` — CSRF katmanı isteği kabul etti,
+   *   sunucu mevcut parolayı veya credential hesabını reddetti; parola bir kez gönderildi, state değişmez.
+   * - `CrxError(Http)` — 400 (yeni parola politikası) ve diğer 4xx; state değişmez.
+   * - `CrxError(Auth)` — state `authenticated` değilse (`status: null`), 401 (isteği gönderen session
+   *   hâlâ güncelse state `reauthRequired`) veya iki kez CSRF reddi (403, `reason: null`).
+   * - `CrxError(ScopeChanged)` — istek gönderilmeden önce oturum başka oyuncuya geçmişse.
+   * - `CrxError(UnknownOutcome)` — POST gönderildikten sonra 5xx, yanıt kaybı/timeout/iptal, 204 olmayan
+   *   veya okunamayan 2xx; `deliveryState: "uncertain"`, state aynı oyuncu için hâlâ `authenticated` ise
+   *   `reauthRequired` (sunucu oyuncunun tüm session'larını düşürmüş olabilir).
+   * - POST gönderilmeden CSRF grant isteği başarısız olursa o isteğin hatası (`Network`/`Timeout`/`Http`)
+   *   olduğu gibi döner; parola gönderilmemiştir, state değişmez.
+   * - `CrxError(Disposed)` — client kapalıysa veya uçuşta kapatıldıysa (state `disposed` kalır).
+   */
+  async changePassword(input: ChangePasswordInput, options: SessionOperationOptions = {}): Promise<SessionState> {
+    try {
+      return await this.#changePassword(input, options);
+    } catch (error: unknown) {
+      throw withOperation(normalizePlayerError(error), CHANGE_PASSWORD_OPERATION);
+    }
+  }
+
   async startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> {
     this.#assertAlive();
     const normalizedProvider = safeProvider(provider);
@@ -777,6 +975,103 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   /** Auth state değişiminde realtime ve eski plugin işleri için fence noktası. */
   invalidate(): void { if (!this.#disposed) this.#realtimeClient.invalidate(); }
 
+  /** `rename` akışı; hata etiketlemesi public sarmalayıcıdadır. */
+  async #rename(input: RenameInput, options: SessionOperationOptions): Promise<RenameResult> {
+    this.#assertAlive();
+    const displayName: unknown = input?.displayName;
+    if (!validDisplayNameText(displayName)) throw contract();
+    if (options?.signal?.aborted) throw new CrxError(ErrorKind.Cancelled);
+    const owner = this.#requireAuthenticated();
+    const guard = (): void => this.#assertSamePlayer(owner.playerId);
+    // True only once the current attempt's POST is handed to `#request`, which reaches `fetch` without awaiting.
+    let sent = false;
+    let result: HttpResult;
+    try {
+      result = await this.#mutation(RENAME_PATH, { displayName }, options, {}, "POST", {
+        beforeAttempt: () => { sent = false; guard(); },
+        beforeSend: () => {
+          if (options?.signal?.aborted) throw new CrxError(ErrorKind.Cancelled);
+          sent = true;
+        },
+        retryOnlyCsrfRejected: true,
+      });
+    } catch (error: unknown) {
+      if (this.#disposed) throw disposed();
+      const safe = normalizePlayerError(error);
+      // Nothing left the client (cancelled in the lock queue, CSRF grant failed, scope moved): no outcome to doubt.
+      if (!sent) throw safe;
+      if (safe.kind === ErrorKind.Auth && safe.status === 401) this.#markReauthRequired(owner);
+      // The name may already be stored; the SDK never resends it on its own.
+      if (isTransportLoss(safe)) throw new CrxError(ErrorKind.UnknownOutcome, safe.status, safe.attempts, { deliveryState: "uncertain" });
+      throw safe;
+    }
+    guard();
+    if (result.status !== 200) throw new CrxError(ErrorKind.Contract, result.status);
+    const confirmed = dataRecord(result.body).displayName;
+    if (!validDisplayNameText(confirmed)) throw contract();
+    return { displayName: confirmed };
+  }
+
+  /** `changePassword` akışı; hata etiketlemesi public sarmalayıcıdadır. */
+  async #changePassword(input: ChangePasswordInput, options: SessionOperationOptions): Promise<SessionState> {
+    this.#assertAlive();
+    const currentPassword: unknown = input?.currentPassword;
+    const newPassword: unknown = input?.newPassword;
+    if (!validPasswordText(currentPassword) || !validPasswordText(newPassword)) throw contract();
+    if (options?.signal?.aborted) throw new CrxError(ErrorKind.Cancelled);
+    const owner = this.#requireAuthenticated();
+    let ended: SessionState | undefined;
+    // True only once the current attempt's POST is handed to `#request`, which reaches `fetch` without awaiting.
+    let sent = false;
+    let result: HttpResult;
+    try {
+      result = await this.#mutation(
+        CHANGE_PASSWORD_PATH,
+        { old_password: currentPassword, new_password: newPassword },
+        options,
+        {},
+        "POST",
+        {
+          beforeAttempt: () => { sent = false; this.#assertSamePlayer(owner.playerId); },
+          beforeSend: () => {
+            if (options?.signal?.aborted) throw new CrxError(ErrorKind.Cancelled);
+            sent = true;
+          },
+          // Every session of this player is gone once the server answers 204. Publish that
+          // before the origin lock is released so no queued mutation runs on the dead session.
+          afterResponse: (response) => { if (response.status === 204 && !this.#disposed) ended = this.#endAllSessions(); },
+          retryOnlyCsrfRejected: true,
+        },
+      );
+    } catch (error: unknown) {
+      if (this.#disposed) throw disposed();
+      const safe = normalizePlayerError(error);
+      if (safe.kind === ErrorKind.ScopeChanged || safe.kind === ErrorKind.Disposed) throw safe;
+      // Nothing left the client (cancelled in the lock queue or the CSRF grant failed): the password is unchanged.
+      if (!sent) throw safe;
+      if (safe.status === 403 && csrfAcceptedFailures.has(safe)) {
+        // CSRF accepted the request and the session is valid (otherwise 401): the
+        // handler refused the current password or the account has no credential.
+        throw new CrxError(ErrorKind.Http, 403, safe.attempts, { reason: CURRENT_PASSWORD_REJECTED });
+      }
+      if (safe.status !== null && safe.status >= 400 && safe.status <= 499) {
+        if (safe.status === 401) this.#markReauthRequired(owner);
+        throw safe;
+      }
+      // 5xx, transport loss or an unreadable reply: the password and the session
+      // revocation may have committed (they are separate server calls), so a newer
+      // session of the same player may be gone as well.
+      this.#markReauthRequired(owner, false);
+      throw new CrxError(ErrorKind.UnknownOutcome, safe.status, safe.attempts, { deliveryState: "uncertain" });
+    }
+    if (this.#disposed) throw disposed();
+    if (result.status !== 204 || ended === undefined) {
+      this.#markReauthRequired(owner, false);
+      throw new CrxError(ErrorKind.UnknownOutcome, result.status, 0, { deliveryState: "uncertain" });
+    }
+    return ended;
+  }
+
   async #emailAuth(path: string, input: SignUpEmailInput | SignInEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession> {
     this.#assertAlive();
     validateEmailInput(input);
@@ -877,6 +1172,60 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   }
   #assertAuthAttempt(attempt: bigint): void { if (this.#authAttempt !== attempt) throw scopeChanged(); }
 
+  /** Hesap işlemleri için güncel `authenticated` state'i döndürür; yoksa yerel `Auth` reddi. */
+  #requireAuthenticated(): AuthenticatedSession {
+    const state = this.#state;
+    if (state.status !== "authenticated") throw new CrxError(ErrorKind.Auth);
+    return state;
+  }
+
+  /** Origin lock içindeki kapsam kilidi: client canlı ve state hâlâ aynı oyuncu için `authenticated`. */
+  #assertSamePlayer(playerId: PlayerId): void {
+    this.#assertAlive();
+    const state = this.#state;
+    if (state.status !== "authenticated" || state.playerId !== playerId) throw scopeChanged();
+  }
+
+  /**
+   * İsteği gönderen session hâlâ `authenticated` ise `reauthRequired` yapar; başka akışın state'ini ezmez.
+   *
+   * **Neden yazıldı:** `restore()` origin lock almaz; uçuştaki eski bir isteğin 401'i, yanıt gelmeden
+   * kurulan yeni session'ı düşürmemelidir. Diğer session akışlarındaki generation fence'inin karşılığıdır.
+   *
+   * # Parametreler
+   * - `owner: AuthenticatedSession` — çağrı anında yakalanan session (oyuncu ve generation).
+   * - `sameSession: boolean` — `true` (varsayılan): yalnız aynı generation işaretlenir (401 yalnız o
+   *   session'ı geçersiz kılar). `false`: aynı oyuncunun uçuşta kurulmuş daha yeni session'ı da işaretlenir
+   *   (belirsiz parola sonucunda sunucu oyuncunun tüm session'larını düşürmüş olabilir).
+   */
+  #markReauthRequired(owner: AuthenticatedSession, sameSession = true): void {
+    const state = this.#state;
+    if (this.#disposed || state.status !== "authenticated" || state.playerId !== owner.playerId) return;
+    if (sameSession && state.generation !== owner.generation) return;
+    this.#setState({ status: "reauthRequired" });
+  }
+
+  /**
+   * Sunucu oyuncunun tüm oturumlarını düşürdüğünde `logout` başarısıyla aynı geçişi uygular.
+   *
+   * **Neden yazıldı:** Parola değişimi çağıranın session'ını da iptal eder; SDK ölü session'ı
+   * `authenticated` gösteremez. `#authAttempt` artışı uçuştaki eski `refresh`/`restore`
+   * sonuçlarının `signedOut`'u ezmesini engeller (onlar `ScopeChanged` ile biter).
+   *
+   * # Dönüş
+   * - `SessionState` — `{ status: "signedOut" }`.
+   */
+  #endAllSessions(): SessionState {
+    ++this.#authAttempt;
+    const previousGeneration = this.#generation;
+    ++this.#generation;
+    this.#browser.publish({ type: "scopeInvalidated", generation: previousGeneration });
+    this.#realtimeClient.invalidate();
+    this.#csrfToken = undefined;
+    this.#setState({ status: "signedOut" });
+    return this.#state;
+  }
+
   async #ensureCsrf(): Promise<string | undefined> {
     this.#assertAlive();
     if (this.#csrfToken !== undefined) return this.#csrfToken;
@@ -935,22 +1284,43 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * - `options: RequestOptions` — deadline ve iptal sinyali.
    * - `extraHeaders: Record<string, string>` — plugin sözleşme/idempotency başlıkları.
    * - `method: string` — HTTP metodu; varsayılan `POST`.
+   * - `policy: MutationPolicy` — çağrı başına opt-in politika (lock içi kapsam kontrolü, gönderim
+   *   anının işaretlenmesi, lock bırakılmadan yapılan başarı geçişi ve CSRF katmanınca kabul edilmiş
+   *   403'ü yeniden denememe); boş nesne mevcut davranıştır.
    *
    * # Dönüş
    * - `HttpResult` — 2xx yanıtın durum, başlık ve gövdesi.
    *
    * # Hatalar
-   * - `CrxError` — ikinci 403 dahil `#request`'in ürettiği her hata.
+   * - `CrxError` — ikinci 403 dahil `#request`'in, `policy.beforeAttempt`'in ve `policy.beforeSend`'in
+   *   ürettiği her hata.
    */
-  async #mutation(path: string, body: JsonValue, options: RequestOptions, extraHeaders: Record<string, string> = {}, method = "POST"): Promise<HttpResult> {
+  async #mutation(
+    path: string,
+    body: JsonValue,
+    options: RequestOptions,
+    extraHeaders: Record<string, string> = {},
+    method = "POST",
+    policy: MutationPolicy = {},
+  ): Promise<HttpResult> {
     const attempt = (): Promise<HttpResult> => this.#locks.runExclusive(originLockName(this.#origin), async () => {
-      const token = this.#csrfToken ?? await this.#issueCsrf();
-      return this.#request(path, method, body, options, token, extraHeaders);
+      policy.beforeAttempt?.();
+      let token = this.#csrfToken;
+      if (token === undefined) {
+        token = await this.#issueCsrf();
+        // The grant fetch awaited inside the lock; a lock-free `restore()` may have moved the scope.
+        policy.beforeAttempt?.();
+      }
+      policy.beforeSend?.();
+      const result = await this.#request(path, method, body, options, token, extraHeaders);
+      policy.afterResponse?.(result);
+      return result;
     });
     try {
       return await attempt();
     } catch (error: unknown) {
       if (!(error instanceof CrxError) || error.status !== 403) throw error;
+      if (policy.retryOnlyCsrfRejected === true && csrfAcceptedFailures.has(error)) throw error;
       await this.#refreshCsrfAfterForbidden();
       return attempt();
     }
@@ -1140,7 +1510,10 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       }
       if (response.status < 200 || response.status > 299) {
         const envelope = await readErrorEnvelope(response, requestSignal);
-        throw new CrxError(isAuthStatus(response.status) ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status, 0, envelope);
+        const failure = new CrxError(isAuthStatus(response.status) ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status, 0, envelope);
+        // A rotated token proves the CSRF layer accepted this request and the refusal came from the handler.
+        if (rotated !== undefined) csrfAcceptedFailures.add(failure);
+        throw failure;
       }
       if (response.status === 204) {
         void response.body?.cancel().catch(() => undefined);
@@ -1185,9 +1558,40 @@ export function createPlayerClient(options: PlayerClientOptions): PlayerClient {
 
 function validateEmailInput(input: SignUpEmailInput | SignInEmailInput | UpgradeGuestInput): void {
   if (!input || typeof input.email !== "string" || input.email.length < 3 || input.email.length > 320 || /[\u0000-\u001f\u007f]/.test(input.email) ||
-      typeof input.password !== "string" || input.password.length < 1 || input.password.length > 1024 ||
-      /[\u0000-\u001f\u007f]/.test(input.password)) throw contract();
-  if ("displayName" in input && (typeof input.displayName !== "string" || input.displayName.length < 1 || input.displayName.length > 256 || /[\u0000-\u001f\u007f]/.test(input.displayName))) throw contract();
+      !validPasswordText(input.password)) throw contract();
+  if ("displayName" in input && !validDisplayNameText(input.displayName)) throw contract();
+}
+
+/**
+ * Görünen adın SDK taşıma sınırını denetler: 1..256 UTF-16 birimi, C0 kontrol karakteri ve DEL yok.
+ *
+ * **Neden yazıldı:** Sign-up, guest upgrade ve `rename` aynı sınırı paylaşır; NFC, kırpma ve
+ * 2..24 karakter kuralı sunucunundur ve SDK'da kopyalanmaz.
+ *
+ * # Parametreler
+ * - `value: unknown` — doğrulanacak değer.
+ *
+ * # Dönüş
+ * - `boolean` — değer sınır içinde bir string ise `true`.
+ */
+function validDisplayNameText(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= 256 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+/**
+ * Parolanın SDK taşıma sınırını denetler: 1..1024 UTF-16 birimi, C0 kontrol karakteri ve DEL yok.
+ *
+ * **Neden yazıldı:** Email auth, guest upgrade ve `changePassword` aynı sınırı paylaşır; parola
+ * politikası (8..128) sunucunundur ve SDK'da kopyalanmaz.
+ *
+ * # Parametreler
+ * - `value: unknown` — doğrulanacak değer.
+ *
+ * # Dönüş
+ * - `boolean` — değer sınır içinde bir string ise `true`.
+ */
+function validPasswordText(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
 function createGuestBootstrapToken(): string {

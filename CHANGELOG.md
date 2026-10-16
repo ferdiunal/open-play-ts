@@ -1,5 +1,112 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.6] — 2026-10-16
+
+**Change ID:** CHG-0367 (Open Play SPEC-0130 B / CHG-0466 display-name endpoint; player change-password endpoint)
+**Spec:** `docs/specs/SPEC-0367-session-display-name-and-password.md`
+**Commit:** `1a7afe7`
+
+`PlayerSession` gains `rename({ displayName })` (`POST /v1/auth/session/display-name`) and
+`changePassword({ currentPassword, newPassword })` (`POST /v1/auth/change-password`), so consumers stop
+calling these authenticated endpoints with raw `fetch` next to the SDK, which rotated the strict CSRF
+token behind the SDK's back and raced its mutations. Both go through `#mutation` (origin lock,
+`x-csrf-token`, rotated-token capture, error → `CrxError`). Inside the lock, before every attempt and again
+after a CSRF grant had to be fetched, the session must still be `authenticated` for the player captured at
+call time; otherwise the call ends with `ScopeChanged` and nothing is sent. A 403 that carries a rotated
+`x-csrf-token` has passed Open Play's `csrf_guard`, so the refusal came from the handler: these two methods
+do not retry it (opt-in `MutationPolicy.retryOnlyCsrfRejected`), while a token-less 403 (CSRF/origin
+rejection) is still retried exactly once with a fresh grant.
+
+`rename` leaves the session state object, generation, plugin bindings and realtime untouched and returns
+the server's normalized name (the SDK never normalizes or stores it); 401 → `Auth` + `reauthRequired`;
+400/422/429/5xx → `Http`; response loss → `UnknownOutcome` (`deliveryState: 'uncertain'`), never resent.
+`changePassword` on 204 applies the `logout` transition (generation +1, `scopeInvalidated`, realtime
+invalidation, CSRF token cleared, `{ status: 'signedOut' }`), because the server revokes every session of
+the player on every device and clears the cookies. The transition runs inside the origin lock
+(`MutationPolicy.afterResponse`), so a mutation queued behind the password change never runs on the dead
+session. A CSRF-accepted 403 becomes `Http` 403 with `reason: 'current_password_rejected'` (password sent
+once, session kept); 400 (new-password policy) → `Http`; 401 → `Auth` + `reauthRequired`; 5xx, response
+loss, timeout, in-flight cancel or a non-204 2xx → `UnknownOutcome` (`deliveryState: 'uncertain'`) +
+`reauthRequired`, with no blind resend and no automatic session probe. Every error carries `operation`
+(`rename` / `change_password`) and never the server text; passwords only ever enter the change-password
+request body. Existing callers (`refresh`, `logout`, sign-in/up, `upgradeGuest`, OAuth, plugin commands)
+keep their behaviour. New root type exports: `RenameInput`, `RenameResult`, `ChangePasswordInput`.
+
+Beyond the spec draft, both found by the new tests: the 204 → `signedOut` transition moved inside the
+origin lock (`afterResponse`; test C2 showed a queued rename slipping through before the transition), and
+the scope check is repeated after an in-lock CSRF grant fetch (test C5: a lock-free `restore()` can switch
+players while the grant is in flight). Deliberately not done: the session still carries no display name
+(Open Play's `SessionDto` has none); sign-in, sign-up and guest upgrade still retry credential 403s (new SDK
+debt, recorded in MEMORY). No push, tag, publish, consumer or Open Play change was made.
+
+### Affected files
+
+- `src/player.ts` — `RenameInput`, `RenameResult`, `ChangePasswordInput`; `PlayerSession`/port/façade methods; `rename` and `changePassword`; `MutationPolicy` (`beforeAttempt`, `afterResponse`, `retryOnlyCsrfRejected`) in `#mutation`; rotated-token marking of failures in `#request`; scope helpers (`#requireAuthenticated`, `#assertSamePlayer`, `#markReauthRequired`, `#endAllSessions`); `validDisplayNameText`/`validPasswordText` (email auth validation unchanged).
+- `src/index.ts` — root export of the three new types.
+- `test/player-session-account.test.mjs` (new) — 31 tests: R1–R12 rename, P1–P12 password (each with the S1 password-leak check), C1–C5 origin-lock ordering, S2 CSRF channel, T1 opt-in regression.
+- `test/types.ts` — typed calls and `@ts-expect-error` negatives; types imported from the root entry.
+- `README.md` — "Görünen ad ve parola" section, 403 retry exception, status line, release example `v0.1.6`.
+- `package.json`, `package-lock.json` — 0.1.6 (version fields only).
+- `docs/specs/SPEC-0367-session-display-name-and-password.md`, `MEMORY.md` — spec closure and memory entry.
+
+### Verification
+
+Local only (2026-10-16, Node 24.21.0, every command under `systemd-run --user --scope -p MemoryMax=4G`):
+
+- `npm run build` — PASS
+- `npm run typecheck` — PASS
+- `npm test` — 205/205 (174 baseline + 31 new; red first: 30/31 failed with `rename`/`changePassword` "is not a function", T1 is a regression guard that already passed)
+- `npm run test:browser` — 33 Chromium assertions
+- `npm run test:browser:generic:owned` — 2 profiles, 2 owned gateways, 6 assertions/profile
+- `npm run check:bundle` — PASS: `dist/player.js` 98,071 B minified / 27,412 B gzip (gzip budget 102,400; was 95,391 / 26,723), `dist/realtime.js` 46,958 / 13,673
+- `git diff --check` — clean
+- Mutation checks on `dist/player.js` (restored afterwards): no pre-attempt scope check → C4 fails; no post-grant re-check → C5; no opt-in no-retry → R4, P2, P10, S2; no rotated-token marking → R4, P2, P4, P10, S2; no `afterResponse` → C1, C2, C3, P1, P3, S2; CSRF token kept after success → P1.
+
+#### [CHG-0367 follow-up] — 2026-10-16 — Apply the branch review findings
+
+**Spec:** `docs/specs/SPEC-0367-session-display-name-and-password.md` ("Uygulama notları (CHG-0367 follow-up)")
+**Commit:** `5044126`
+
+A 401 from `rename` or `changePassword` now marks `reauthRequired` only while the session that sent the
+request is still current (same player **and** generation). Before, a 401 for a request sent under an older
+session downgraded a session that a lock-free `restore()` had established for the same player while the
+request was in flight (review scenario X7, now R13/P13). The uncertain change-password paths (5xx, response
+loss, non-204 2xx) still mark any `authenticated` state of the same player, since the server may have
+revoked that newer session too (P14), and never touch another player or a transitional state such as an
+in-flight `refresh` (P14, P15). `MutationPolicy` gains `beforeSend`, which runs in the origin lock after the
+CSRF token is in hand and right before `#request` (no `await` until `fetch`). Both methods use it to record
+whether the POST was actually dispatched. A cancel while waiting for the origin lock now ends with
+`Cancelled`, and a failed CSRF grant fetch ends with that request's own error. Neither is `UnknownOutcome`
+any more, and `changePassword` no longer forces `reauthRequired` when the password provably never left
+(X2/X3, now R18–R20, P16, P17). JSDoc, README and the spec now say what the code does: `ScopeChanged` after a
+`rename` response also covers the same player's in-flight `refresh`/`restore` (X1, R17), and `timeoutMs`
+applies to each HTTP request (lock wait and CSRF grant are not cut by the caller signal). New tests also pin
+the `scopeInvalidated` publish and the realtime close on a 204 (P1), a rename timeout, a caller abort after
+dispatch and dispose in flight (R14–R16), and the non-200 2xx `Contract` with status (R10). Deliberately not
+done: the remaining conservative case (a token-less 403 followed by a failed CSRF re-grant still reports
+`UnknownOutcome`), a total deadline across the lock/grant/POST requests, and the Open Play regression test
+for `x-csrf-token` on handler error responses (cross-repo debt, recorded in MEMORY). No push, tag or publish.
+
+### Affected files
+
+- `src/player.ts` — `#markReauthRequired(owner, sameSession = true)` with the generation guard; `MutationPolicy.beforeSend` called in `#mutation`; `sent` tracking and the "never dispatched" short-circuit in `#rename`/`#changePassword`; JSDoc of both methods.
+- `test/player-session-account.test.mjs` — 13 new tests (R13–R20, P13–P17); P1 (recording browser adapter + connected realtime socket), R10 (201/204) and P14 (500 and 200 replies) extended.
+- `README.md`, `docs/specs/SPEC-0367-session-display-name-and-password.md`, `MEMORY.md` — contract wording, error/state tables, follow-up notes and debts.
+
+### Verification
+
+Local only (2026-10-16, Node 24.21.0, every command under `systemd-run --user --scope -p MemoryMax=4G`):
+
+- Red first: the 44-test file built against the pre-follow-up source (`f52aa76`) fails exactly 7: R13 and P13 (X7, `reauthRequired` instead of the restored session) and R18, R19, R20, P16, P17 (X2/X3, `unknown_outcome`). R14–R17, P14, P15 and the P1/R10 extensions pin behaviour that already held and were checked by mutation instead.
+- `npm run build` — PASS
+- `npm run typecheck` — PASS
+- `npm test` — 218/218 (205 + 13 new)
+- `npm run test:browser` — 33 Chromium assertions
+- `npm run test:browser:generic:owned` — 2 profiles, 2 owned gateways, 6 assertions/profile
+- `npm run check:bundle` — PASS: `dist/player.js` 98,282 B minified / 27,487 B gzip (gzip budget 102,400; was 98,071 / 27,412), `dist/realtime.js` 46,958 / 13,673
+- `git diff --check` — clean
+- Mutation checks on `dist/player.js` (restored afterwards; account test file): no `scopeInvalidated` publish in `#endAllSessions` → P1; no realtime invalidate there → P1; no generation guard → R13, P13; no player guard → P14; `sameSession` true on either uncertain path → P14; any 2xx accepted by rename → R10; `Cancelled`/`Timeout` not transport loss → R15/R14; no disposed check in the rename catch → R16; `sent` ignored → R18–R20 / P16–P17; no `beforeSend` call → 12 tests; no abort check in `beforeSend` → R18, R19 / P16; no per-attempt `sent` reset → R19. Surviving: dropping the `status !== "authenticated"` check in `#markReauthRequired` (equivalent: only the `authenticated` variant carries `playerId`).
+
 ## [0.1.5] — 2026-10-09
 
 **Change ID:** CHG-0364 (Open Play SPEC-0128 S1–S5; closes the SDK half of TD-24, TD-27, TD-33, TD-41, TD-42, TD-43)

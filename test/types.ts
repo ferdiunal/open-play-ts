@@ -1,5 +1,13 @@
 /** Derleme zamanı negatifleri; @ts-expect-error boşa düşerse tsc başarısız olur. */
-import { CrxClient, type Command, type CharacterResponse } from '../src/index.js';
+import {
+  CrxClient,
+  type ChangePasswordInput,
+  type Command,
+  type CharacterResponse,
+  type RenameInput,
+  type RenameResult,
+  type SessionState,
+} from '../src/index.js';
 import type { PlayerClient } from '../src/player.js';
 import type { BoundCommandMap, BoundQueryMap, PluginCommandDefinition, PluginQueryDefinition, PublicBoundQueryMap } from '../src/plugin.js';
 import type { CommandLookupResult, PluginCommandAttempt, PluginLogicalCommandExecutor, PluginRequestExecutor } from '../src/plugin.js';
@@ -44,6 +52,23 @@ void client.upsertLevelCurve({body:{key:'xp',curve:{type:'table',thresholds:[0n,
 void client.dryRunRule({body:{condition:'true',actions:[{type:'set_flag',key:'rewarded',value:true}],character_id:'id'}});
 void playerClient.session.startGoogleOAuth('https://game.example.test/auth/callback');
 void playerClient.session.completeGoogleOAuth('code', 'state');
+const renameInput: RenameInput = { displayName: 'Nova' };
+const renamed: Promise<RenameResult> = playerClient.session.rename(renameInput, { timeoutMs: 5000 });
+void renamed.then((result) => { const name: string = result.displayName; void name; });
+const passwordInput: ChangePasswordInput = { currentPassword: 'current', newPassword: 'next' };
+const passwordChanged: Promise<SessionState> = playerClient.session.changePassword(passwordInput);
+void passwordChanged;
+// @ts-expect-error yeni parola zorunlu
+void playerClient.session.changePassword({ currentPassword: 'current' });
+// @ts-expect-error wire alan adları public girdi değildir
+void playerClient.session.changePassword({ old_password: 'current', new_password: 'next' });
+// @ts-expect-error görünen ad string olmalı
+void playerClient.session.rename({ displayName: 1 });
+// @ts-expect-error girdi nesnesi zorunlu; düz string kabul edilmez
+void playerClient.session.rename('Nova');
+// @ts-expect-error rename session state döndürmez
+const renameState: Promise<SessionState> = playerClient.session.rename(renameInput);
+void renameState;
 
 type PublicQueryFixture = {
   readonly city: PluginQueryDefinition<{ readonly slug: string }, { readonly id: string }> & { readonly access: 'public' };
@@ -75,6 +100,7 @@ void playerCommands.provision.prepare({ id: 'server' });
 declare const game: GameClient;
 declare const pin: PluginCompatibilityPin;
 void game.session;
+void game.session.rename({ displayName: 'Nova' });
 void game.realtime;
 void pin;
 void RealtimeClient;

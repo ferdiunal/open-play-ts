@@ -1,5 +1,28 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0367 / SPEC-0367 (2026-10-16):** 0.1.6 ready locally on `feat/session-display-name-password`:
+  `session.rename({ displayName })` and `session.changePassword({ currentPassword, newPassword })` over
+  `#mutation` with an opt-in `MutationPolicy` (in-lock scope check, in-lock 204 → `signedOut`, no retry of
+  a CSRF-accepted 403). Local gates green (205/205). Not pushed, tagged or published; PR and `v0.1.6` tag
+  belong to the main session. → CHG-0367
+  - Review follow-up (2026-10-16): 401 marks `reauthRequired` only for the same session generation;
+    `MutationPolicy.beforeSend` + `sent` flag, so an unsent POST (lock-queue cancel, CSRF grant failure)
+    is no longer `UnknownOutcome`; docs/tests aligned. Local gates green (218/218). → CHG-0367 follow-up
+  - Debt (SDK): `timeoutMs` is per HTTP request, not a total deadline, and the lock wait and in-lock CSRF
+    grant ignore the caller signal (documented for rename/changePassword; `completeOAuth` JSDoc still says
+    "toplam deadline"). A token-less 403 followed by a failed CSRF re-grant still reports `UnknownOutcome`.
+  - Debt (Open Play test, to report): no test asserts that handler/extractor error responses carry
+    `x-csrf-token` and CSRF rejects do not (change-password wrong-password 403, rename 401/400 vs stale
+    token 403); the SDK's "rotated token = handler refusal" rule depends on it. → CHG-0367 follow-up
+  - Debt (SDK): sign-in/sign-up/`upgradeGuest` still retry every 403, so a wrong-password sign-in sends the
+    credentials twice; apply `retryOnlyCsrfRejected` there. `#authenticateWithMutation` passes
+    `operation: path` (contains `/`, nulled by `safeMetadata`); `CrxError.attempts` is always 0 for
+    `#request` errors. The session has no display name until Open Play's `SessionDto` carries one.
+  - Debt (Open Play, to report): change-password OpenAPI lacks 401/422 and the request body schema;
+    `find_credential_for_player` is not environment-scoped; rename/change-password errors are text/plain,
+    so 400 sub-reasons (`Length`/forbidden character, weak password) never reach the SDK as a `code`.
+  - Consumer migration (raw fetch → 0.1.6) is a separate repository change.
+
 - **CHG-0366 (2026-10-09):** release gate fix — `test/browser.mjs` closes the page after posting its result because
   Chrome 154 on the GitHub runner never exits `--dump-dom` on the http test page; assertions unchanged. v0.1.5 re-tagged on `f399e1b` and **published** (run 37940604271, shasum `8fa58d1f…`). → CHG-0366
 
@@ -27,4 +50,4 @@
   typecheck, Node test, Chromium browser runtime test, bundle verification and publish.
 - RouteRush still consumes its pinned `@open-play/sdk` vendor tarball. Consumer
   migration is intentionally a separate compatibility change.
-- Son iş: `SPEC-0363` local generic SDK boundary → `CHG-0363` (`684a646`).
+- Son iş: `SPEC-0367` session display name + password change → `CHG-0367` (branch `feat/session-display-name-password`).
