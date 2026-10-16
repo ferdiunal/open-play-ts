@@ -65,7 +65,7 @@ Local only (2026-10-16, Node 24.21.0, every command under `systemd-run --user --
 #### [CHG-0367 follow-up] — 2026-10-16 — Apply the branch review findings
 
 **Spec:** `docs/specs/SPEC-0367-session-display-name-and-password.md` ("Uygulama notları (CHG-0367 follow-up)")
-**Commit:** pending
+**Commit:** `5044126`
 
 A 401 from `rename` or `changePassword` now marks `reauthRequired` only while the session that sent the
 request is still current (same player **and** generation). Before, a 401 for a request sent under an older
