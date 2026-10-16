@@ -2,7 +2,7 @@
 
 ## Durum
 
-uygulandı — 2026-10-16 (`CHG-0369`; yerel release kapısı yeşil). Push/tag/PR/yayın ana oturumdadır; hosted CI ve
+uygulandı — 2026-10-16 (`CHG-0369`, commit `f925dd3`; yerel release kapısı yeşil). Push/tag/PR/yayın ana oturumdadır; hosted CI ve
 yayın kanıtı bu spec'in iddiası değildir.
 
 **Kaynak karar:** Open Play `docs/specs/SPEC-0146-realtime-input-pipelining.md` (kullanıcı onayı 2026-10-16, "Opsiyon 1 +

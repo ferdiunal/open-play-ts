@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0369 (Open Play SPEC-0146 D1–D4, task T2: realtime strict input pipelining)
 **Spec:** `docs/specs/SPEC-0369-realtime-input-pipelining.md`
-**Commit:** pending
+**Commit:** `f925dd3`
 
 Strict realtime input is no longer limited to one unresolved input per subscription. `RealtimeClientOptions` gains
 `maxPendingInputs` (integer 1..8, default 4; anything else is `Configuration`, validated like the other options and
