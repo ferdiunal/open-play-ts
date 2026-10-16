@@ -1,12 +1,12 @@
 import { CrxError, createGameClient } from "@ferdiunal/open-play-ts";
 import { createBrowserAdapter } from "@ferdiunal/open-play-ts/browser";
-import { runTwoGameLifecycle } from "../examples/two-game-lifecycle.js";
+import { runMultiModuleLifecycle } from "./fixtures/generic-plugin/multi-module-lifecycle.js";
 
 interface LifecycleObservation {
-  readonly arena: "recovering" | "live" | "stale";
-  readonly routeRush: "recovering" | "live" | "stale";
-  readonly arenaHasSnapshot: boolean;
-  readonly routeRushHasCursor: boolean;
+  readonly primary: "recovering" | "live" | "stale";
+  readonly secondary: "recovering" | "live" | "stale";
+  readonly primaryHasSnapshot: boolean;
+  readonly secondaryHasCursor: boolean;
 }
 
 const parameters = new URLSearchParams(location.search);
@@ -20,8 +20,8 @@ function requiredParameter(name: string): string {
 const browserId = requiredParameter("browser");
 const environmentId = requiredParameter("environment");
 const assertions: string[] = [];
-const arenaStates: string[] = [];
-const routeRushStates: Array<{ readonly progressMm: string; readonly delivered: boolean }> = [];
+const primaryStates: string[] = [];
+const secondaryStates: string[] = [];
 let lifecycle: LifecycleObservation | undefined;
 
 function check(condition: boolean, label: string): void {
@@ -86,9 +86,9 @@ async function bootstrapCookieSession(): Promise<void> {
   });
   try {
     await client.session.signUpEmail({
-      email: `spec0053-${browserId}-${crypto.randomUUID()}@browser-e2e.invalid`,
+      email: `spec0363-${browserId}-${crypto.randomUUID()}@browser-e2e.invalid`,
       password: `E2e!-${crypto.randomUUID()}-aA9`,
-      displayName: `SPEC-0053 Browser ${browserId}`,
+      displayName: `SPEC-0363 Browser ${browserId}`,
     });
     check(client.session.state.status === "authenticated", "secure cookie session created in browser");
   } finally {
@@ -99,40 +99,35 @@ async function bootstrapCookieSession(): Promise<void> {
 
 try {
   await bootstrapCookieSession();
-  await runTwoGameLifecycle({
+  await runMultiModuleLifecycle({
     baseUrl: location.origin,
     environmentId,
-    onArenaState: (position) => arenaStates.push(position.toString()),
-    onRouteRushState: (progressMm, delivered) => {
-      routeRushStates.push({ progressMm: progressMm.toString(), delivered });
-    },
+    onPrimaryState: (position) => primaryStates.push(position.toString()),
+    onSecondaryState: (position) => secondaryStates.push(position.toString()),
     waitForReconnect,
     observeLifecycle: (state) => {
       lifecycle = state;
     },
   });
 
-  check(arenaStates.includes("1"), "generated Arena binding decoded bigint state");
+  check(primaryStates.includes("1"), "generated primary module decoded bigint state");
+  check(secondaryStates.includes("1"), "generated secondary module decoded bigint state");
+  check(lifecycle?.primary === "live" && lifecycle.secondary === "live", "both fixture modules reached live state");
   check(
-    routeRushStates.some((state) => state.progressMm === "1000" && !state.delivered),
-    "generated RouteRush binding decoded isolated bigint state",
-  );
-  check(lifecycle?.arena === "live" && lifecycle.routeRush === "live", "both plugin scenes reached live state");
-  check(
-    lifecycle?.arenaHasSnapshot === true && lifecycle.routeRushHasCursor === true,
+    lifecycle?.primaryHasSnapshot === true && lifecycle.secondaryHasCursor === true,
     "snapshot and cursor were retained before explicit resume",
   );
 
   await report({
     status: "PASS",
     assertions,
-    arenaStates,
-    routeRushStates,
+    primaryStates,
+    secondaryStates,
     lifecycle,
   });
-  document.body.textContent = `SPEC-0053 TWO-GAME BROWSER ${browserId} PASS`;
+  document.body.textContent = `SPEC-0363 GENERIC MULTI-MODULE BROWSER ${browserId} PASS`;
 } catch (error: unknown) {
-  document.body.textContent = `SPEC-0053 TWO-GAME BROWSER ${browserId} FAIL`;
+  document.body.textContent = `SPEC-0363 GENERIC MULTI-MODULE BROWSER ${browserId} FAIL`;
   try {
     await report({ status: "FAIL", assertions, error: safeError(error) });
   } catch {

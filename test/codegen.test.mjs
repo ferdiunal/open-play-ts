@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { decodeModel, CrxError, ErrorKind } from '../dist/index.js';
 import { generatePluginBinding, generateTypes, schemaSha256 } from '../dist/codegen.js';
+import { createPluginBinding } from '../dist/plugin.js';
 import { canonicalJson } from '../dist/json.js';
 
 const definition={key:'hero',current_version:1,resolved:{attributes:{strength:{type:'int',default:10,min:null,max:null},name:{type:'string',default:null,min:null,max:null},'__proto__x':{type:'list',default:null,min:null,max:null}},resources:{hp:{type:'int',default:100,max_expr:null,regen_per_minute:null,on_zero:null}},derived:{power:{expr:'attributes.strength'}}}};
@@ -95,21 +96,21 @@ test('üretilen hostile-key TS gerçekten derlenir; yanlış alan/sayı tipleri 
 
 const pluginHash='c'.repeat(64);
 const pluginArtifact=()=>({
-  pluginId:'arena',version:1,schemaSha256:pluginHash,protocolVersion:1,codecProfile:'plugin-v1-decimal-int64',
+  pluginId:'generic-fixture',version:1,schemaSha256:pluginHash,protocolVersion:1,codecProfile:'plugin-v1-decimal-int64',
   schemas:{
     Input:{type:'object',properties:{x:{type:'integer',format:'uint32',minimum:0,maximum:4294967295}},required:['x'],additionalProperties:false},
     State:{type:'object',properties:{value:{type:'integer',format:'int64',minimum:'0',maximum:'9223372036854775807'}},required:['value'],additionalProperties:false},
     Event:{type:'object',properties:{name:{type:'string',minLength:1}},required:['name'],additionalProperties:false},
   },
   queries:{
-    getState:{name:'getState',kind:'query',path:'/v1/arena/state',method:'GET',requestSchema:'Input',responseSchema:'State',schemaVersion:1,retry:'read',journal:'none',access:'public',requestMessageType:'arena.query.get-state.request',responseMessageType:'arena.query.get-state.response',idempotencyRequired:false},
-    getPrivateState:{name:'getPrivateState',kind:'query',path:'/v1/arena/private-state',method:'GET',requestSchema:'Input',responseSchema:'State',schemaVersion:1,retry:'read',journal:'none',access:'player',requestMessageType:'arena.query.get-private-state.request',responseMessageType:'arena.query.get-private-state.response',idempotencyRequired:false},
+    getState:{name:'getState',kind:'query',path:'/v1/generic-fixture/state',method:'GET',requestSchema:'Input',responseSchema:'State',schemaVersion:1,retry:'read',journal:'none',access:'public',requestMessageType:'generic-fixture.query.get-state.request',responseMessageType:'generic-fixture.query.get-state.response',idempotencyRequired:false},
+    getPrivateState:{name:'getPrivateState',kind:'query',path:'/v1/generic-fixture/private-state',method:'GET',requestSchema:'Input',responseSchema:'State',schemaVersion:1,retry:'read',journal:'none',access:'player',requestMessageType:'generic-fixture.query.get-private-state.request',responseMessageType:'generic-fixture.query.get-private-state.response',idempotencyRequired:false},
   },
   commands:{
-    setState:{name:'setState',kind:'command',path:'/v1/arena/state',method:'POST',requestSchema:'Input',responseSchema:'State',schemaVersion:1,retry:'same-key-command',journal:'full',requestMessageType:'arena.command.set-state.request',responseMessageType:'arena.command.set-state.response',idempotencyRequired:true,receiptRetentionSeconds:86400},
-    provisionState:{name:'provisionState',kind:'command',path:'/v1/arena/provision',method:'POST',requestSchema:'Input',responseSchema:'State',schemaVersion:1,retry:'same-key-command',journal:'full',access:'server',requestMessageType:'arena.command.provision-state.request',responseMessageType:'arena.command.provision-state.response',idempotencyRequired:true,receiptRetentionSeconds:86400},
+    setState:{name:'setState',kind:'command',path:'/v1/generic-fixture/state',method:'POST',requestSchema:'Input',responseSchema:'State',schemaVersion:1,retry:'same-key-command',journal:'full',requestMessageType:'generic-fixture.command.set-state.request',responseMessageType:'generic-fixture.command.set-state.response',idempotencyRequired:true,receiptRetentionSeconds:86400},
+    provisionState:{name:'provisionState',kind:'command',path:'/v1/generic-fixture/provision',method:'POST',requestSchema:'Input',responseSchema:'State',schemaVersion:1,retry:'same-key-command',journal:'full',access:'server',requestMessageType:'generic-fixture.command.provision-state.request',responseMessageType:'generic-fixture.command.provision-state.response',idempotencyRequired:true,receiptRetentionSeconds:86400},
   },
-  modules:{drive:{moduleId:'arena.drive',input:{messageType:'arena.drive.input',schema:'Input',schemaVersion:1,delivery:'strict_input',maxBytes:4096},state:{messageType:'arena.drive.state',schema:'State',schemaVersion:1,delivery:'latest_state',maxBytes:65536},events:{changed:{messageType:'arena.drive.changed',schema:'Event',schemaVersion:1,delivery:'best_effort_signal'}},signals:{horn:{messageType:'arena.drive.horn',schema:'Event',schemaVersion:1,delivery:'best_effort_signal'}},authorityMode:'server_authoritative',deliveryClass:'ephemeral_snapshot',interestPolicy:'authorized_scene',stateTtlMs:30000,sequencePolicy:'strict'}},
+  modules:{drive:{moduleId:'generic-fixture.drive',input:{messageType:'generic-fixture.drive.input',schema:'Input',schemaVersion:1,delivery:'strict_input',maxBytes:4096},state:{messageType:'generic-fixture.drive.state',schema:'State',schemaVersion:1,delivery:'latest_state',maxBytes:65536},events:{changed:{messageType:'generic-fixture.drive.changed',schema:'Event',schemaVersion:1,delivery:'best_effort_signal'}},signals:{horn:{messageType:'generic-fixture.drive.horn',schema:'Event',schemaVersion:1,delivery:'best_effort_signal'}},authorityMode:'server_authoritative',deliveryClass:'ephemeral_snapshot',interestPolicy:'authorized_scene',stateTtlMs:30000,sequencePolicy:'strict'}},
 });
 
 test('plugin codegen pin/ref/keyword ve identifier reddini fail-closed yapar',()=>{
@@ -119,15 +120,15 @@ test('plugin codegen pin/ref/keyword ve identifier reddini fail-closed yapar',()
   const dangling=pluginArtifact();dangling.schemas.MissingRef={$ref:'#/components/schemas/NotPresent'};failPlugin(dangling);
   const unsupported=pluginArtifact();unsupported.schemas.Input['unevaluatedProperties']=false;failPlugin(unsupported);
   const hostile=pluginArtifact();hostile.schemas['a-b']={type:'boolean'};hostile.schemas.a_b={type:'boolean'};failPlugin(hostile);
-  const queryResult=pluginArtifact();queryResult.queries.getState.resultPath='/v1/arena/state/result';failPlugin(queryResult);
+  const queryResult=pluginArtifact();queryResult.queries.getState.resultPath='/v1/generic-fixture/state/result';failPlugin(queryResult);
   const output=generatePluginBinding({artifactJson:raw(),expectedSchemaSha256:pluginHash});
-  assert.equal(output.pluginId,'arena');assert.equal(output.schemaSha256,pluginHash);
+  assert.equal(output.pluginId,'generic-fixture');assert.equal(output.schemaSha256,pluginHash);
   assert.match(output.source,/readonly "getState": PluginQueryDefinition<[^;]+> & \{ readonly access: "public" \}/);
   assert.match(output.source,/readonly "getPrivateState": PluginQueryDefinition<[^;]+> & \{ readonly access: "player" \}/);
   assert.match(output.source,/readonly "provisionState": PluginCommandDefinition<[^;]+> & \{ readonly access: "server" \}/);
-  assert.match(output.source,/PluginMessageDescriptor<SchemaInput, "arena", "arena\.drive", "arena\.drive\.input">/);
-  assert.match(output.source,/readonly "changed": PluginMessageDescriptor<SchemaEvent, "arena", "arena\.drive", "arena\.drive\.changed">/);
-  assert.match(output.source,/readonly "horn": PluginMessageDescriptor<SchemaEvent, "arena", "arena\.drive", "arena\.drive\.horn">/);
+  assert.match(output.source,/PluginMessageDescriptor<SchemaInput, "generic-fixture", "generic-fixture\.drive", "generic-fixture\.drive\.input">/);
+  assert.match(output.source,/readonly "changed": PluginMessageDescriptor<SchemaEvent, "generic-fixture", "generic-fixture\.drive", "generic-fixture\.drive\.changed">/);
+  assert.match(output.source,/readonly "horn": PluginMessageDescriptor<SchemaEvent, "generic-fixture", "generic-fixture\.drive", "generic-fixture\.drive\.horn">/);
   assert.doesNotMatch(output.source,/TypedPluginModule<SchemaInput, SchemaState, JsonValue, JsonValue>/);
 });
 
@@ -135,11 +136,11 @@ test('generated plugin binding gerçek tsc ile typed input/event ve command/quer
   const dir=await mkdtemp(join(tmpdir(),'crx-plugin-generated-'));
   try {
     const generated=generatePluginBinding({artifactJson:JSON.stringify(pluginArtifact()),expectedSchemaSha256:pluginHash});
-    await writeFile(join(dir,'arena.ts'),generated.source);
+    await writeFile(join(dir,'fixture.ts'),generated.source);
     await writeFile(join(dir,'use.ts'),[
-      'import { binding, type Modules } from "./arena.js";',
+      'import { binding, type Modules } from "./fixture.js";',
       'import type { PublicBoundQueryMap } from "@ferdiunal/open-play-ts/player";',
-      'declare const publicQueries: PublicBoundQueryMap<import("./arena.js").Queries>;',
+      'declare const publicQueries: PublicBoundQueryMap<import("./fixture.js").Queries>;',
       'void publicQueries.getState({x: 1});',
       '// @ts-expect-error private query is not part of the public query map',
       'void publicQueries.getPrivateState({x: 1});',
@@ -157,16 +158,16 @@ test('generated plugin binding gerçek tsc ile typed input/event ve command/quer
       'scene.signal.send(binding.modules.drive.signals.horn, {name: 1});',
     ].join('\n'));
     const sdkRoot=new URL('../dist/',import.meta.url).pathname;
-    await writeFile(join(dir,'tsconfig.json'),JSON.stringify({compilerOptions:{strict:true,noEmit:true,noUnusedLocals:true,target:'ES2022',module:'NodeNext',moduleResolution:'NodeNext',types:[],baseUrl:dir,paths:{'@ferdiunal/open-play-ts':[sdkRoot+'index.d.ts'],'@ferdiunal/open-play-ts/player':[sdkRoot+'player.d.ts'],'@ferdiunal/open-play-ts/realtime':[sdkRoot+'realtime.d.ts']}},files:['arena.ts','use.ts']}));
+    await writeFile(join(dir,'tsconfig.json'),JSON.stringify({compilerOptions:{strict:true,noEmit:true,noUnusedLocals:true,target:'ES2022',module:'NodeNext',moduleResolution:'NodeNext',types:[],baseUrl:dir,paths:{'@ferdiunal/open-play-ts':[sdkRoot+'index.d.ts'],'@ferdiunal/open-play-ts/player':[sdkRoot+'player.d.ts'],'@ferdiunal/open-play-ts/realtime':[sdkRoot+'realtime.d.ts']}},files:['fixture.ts','use.ts']}));
     const build=spawnSync(process.execPath,[new URL('../node_modules/typescript/bin/tsc',import.meta.url).pathname,'-p',join(dir,'tsconfig.json')],{encoding:'utf8',timeout:30000});
     assert.equal(build.status,0,build.stdout+build.stderr);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
 
 test('plugin CLI create-only/check mevcut dosyayı ezmeden pin uygular',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'crx-plugin-cli-'));
+    const dir=await mkdtemp(join(tmpdir(),'crx-plugin-cli-'));
   try {
-    const input=join(dir,'artifact.json');const output=join(dir,'arena.ts');
+    const input=join(dir,'artifact.json');const output=join(dir,'fixture.ts');
     const artifact=pluginArtifact();await writeFile(input,JSON.stringify(artifact));
     const base=[new URL('../dist/cli.js',import.meta.url).pathname,'plugins','generate','--input',input,'--schema-sha256',pluginHash,'--output',output];
     const run=(args=base)=>spawnSync(process.execPath,args,{encoding:'utf8',timeout:10000});
@@ -176,4 +177,33 @@ test('plugin CLI create-only/check mevcut dosyayı ezmeden pin uygular',async()=
     await writeFile(output,'altered');assert.notEqual(run([...base,'--check']).status,0);assert.equal(await readFile(output,'utf8'),'altered');
     assert.notEqual(run([...base,'--schema-sha256','e'.repeat(64)]).status,0);
   } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+test('plugin codegen JSON-schema pattern: TS tipi string kalır, çalışma zamanı doğrulaması fail-closed',()=>{
+  const sha=/^[0-9a-f]{64}$/.source;
+  const art=()=>{const a=pluginArtifact();a.schemas.Digest={type:'string',pattern:sha,minLength:64,maxLength:64};a.schemas.Tagged={type:'object',properties:{digest:{$ref:'#/components/schemas/Digest'},color:{type:'string',pattern:'^#[0-9a-f]{6}$'}},required:['digest'],additionalProperties:false};return a;};
+  const output=generatePluginBinding({artifactJson:JSON.stringify(art()),expectedSchemaSha256:pluginHash});
+  assert.match(output.source,/export type SchemaDigest = string;/);
+  assert.match(output.source,/"pattern":"\^\[0-9a-f\]\{64\}\$"/);
+  const binding=createPluginBinding(art());
+  const good='ab'.repeat(32);
+  assert.deepEqual(binding.codec.decodeValue('Digest',good),good);
+  assert.equal(JSON.stringify(binding.codec.decodeValue('Tagged',{digest:good,color:'#0a1b2c'})),JSON.stringify({digest:good,color:'#0a1b2c'}));
+  const contract=(fn)=>assert.throws(fn,error=>error instanceof CrxError&&error.kind===ErrorKind.Contract);
+  contract(()=>binding.codec.decodeValue('Digest','AB'.repeat(32)));
+  contract(()=>binding.codec.decodeValue('Digest','ab'.repeat(32)+'\n'));
+  contract(()=>binding.codec.decodeValue('Tagged',{digest:good,color:'#0A1B2C'}));
+  contract(()=>binding.codec.encode('Digest','g'.repeat(64)));
+  assert.equal(binding.codec.encode('Digest',good),good);
+  for(let i=0;i<3;i++)assert.equal(binding.codec.decodeValue('Digest',good),good);
+});
+
+test('plugin codegen geçersiz veya string olmayan pattern üretimde Codegen hatasıdır',()=>{
+  for(const pattern of ['(unclosed','[z-a]','\\p{NoSuchProperty}','',7,null,'a'.repeat(1025)]){
+    const artifact=pluginArtifact();artifact.schemas.Bad={type:'string',pattern};
+    assert.throws(()=>generatePluginBinding({artifactJson:JSON.stringify(artifact),expectedSchemaSha256:pluginHash}),error=>error instanceof CrxError&&error.kind===ErrorKind.Codegen,String(pattern));
+    assert.throws(()=>createPluginBinding(artifact),error=>error instanceof CrxError&&error.kind===ErrorKind.Codegen,String(pattern));
+  }
+  const nonString=pluginArtifact();nonString.schemas.Bad={type:'integer',format:'uint32',minimum:0,maximum:1,pattern:'^1$'};
+  assert.throws(()=>generatePluginBinding({artifactJson:JSON.stringify(nonString),expectedSchemaSha256:pluginHash}),error=>error instanceof CrxError&&error.kind===ErrorKind.Codegen);
 });

@@ -11,7 +11,7 @@
  */
 
 import { canonicalJson, dataRecord, parseJson, stringifyJson, type JsonValue } from "./json.js";
-import { CrxError, ErrorKind } from "./error.js";
+import { CrxError, ErrorKind, readErrorEnvelope } from "./error.js";
 import {
   asInputSeq,
   asIdempotencyKey,
@@ -170,6 +170,8 @@ export interface RealtimeClientOptions {
   readonly getSession: () => RealtimeSession | null;
   /** Ticket endpoint CSRF istiyorsa güncel token'ı sağlar. */
   readonly getCsrfToken?: () => Promise<string | undefined>;
+  /** Ticket 403 sonrası stale grant'i yeniler; aynı ticket isteği yalnız bir kez tekrar edilir. */
+  readonly refreshCsrfToken?: () => Promise<string | undefined>;
   /** HTTP response'tan dönen rotate edilmiş CSRF token'ı player'a geri verir. */
   readonly onCsrfToken?: (token: string) => void;
   /** Host auth rejection'ı session façade'ına bildirir. */
@@ -502,6 +504,10 @@ const MAX_REALTIME_PENDING_INPUTS_PER_SUBSCRIPTION = 1;
 const MAX_COMMAND_TOMBSTONES = 256;
 /** Abort/disconnect sonrası geç CommandResult'ı güvenle yutma penceresi. */
 const COMMAND_TOMBSTONE_TTL_MS = 60_000;
+/** Leave edilmiş/yeniden join'de değişmiş subscription id'lerinin bounded kapasitesi. */
+const MAX_SUBSCRIPTION_TOMBSTONES = 64;
+/** Terk edilmiş subscription'a gelen geç frame'i sessizce düşürme penceresi (TD-24). */
+const SUBSCRIPTION_TOMBSTONE_TTL_MS = 30_000;
 
 function configuration(): CrxError { return new CrxError(ErrorKind.Configuration); }
 function contract(): CrxError { return new CrxError(ErrorKind.Contract); }
@@ -560,6 +566,27 @@ function asWireCounter(value: unknown, name: "session epoch" | "stream epoch" | 
   const result = BigInt(value);
   if (result < 0n || result > MAX_I64 || (name === "input sequence" || name === "sequence") && result < 1n) throw contract();
   return result;
+}
+
+/**
+ * Opsiyonel wire sayacını okur; `null` alanın yokluğu sayılır.
+ *
+ * **Neden yazıldı:** CHG-0461 öncesi host'lar opsiyonel alanı `null` yazıyordu; bu
+ * değer protokol hatasına dönüşüp soketi düşürüyordu (TD-41). Zorunlu sayaçlar
+ * `asWireCounter` ile `null`'ı reddetmeye devam eder.
+ *
+ * # Parametreler
+ * - `value: unknown` — frame alanı; `undefined`/`null` yokluk demektir.
+ * - `name` — sayaç türü; sınır kuralları `asWireCounter` ile aynıdır.
+ *
+ * # Dönüş
+ * - `bigint | null` — doğrulanmış sayaç veya alan yoksa `null`.
+ *
+ * # Hatalar
+ * - `CrxError(Contract)` — alan var ama ondalık i64 dizesi değilse.
+ */
+function asOptionalWireCounter(value: unknown, name: "session epoch" | "stream epoch" | "revision" | "input sequence" | "sequence"): bigint | null {
+  return value === undefined || value === null ? null : asWireCounter(value, name);
 }
 
 function exactKeys(record: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): void {
@@ -821,6 +848,7 @@ export class RealtimeClient implements RealtimeConnection {
   readonly #fetch: typeof globalThis.fetch;
   readonly #getSession: () => RealtimeSession | null;
   readonly #getCsrfToken: (() => Promise<string | undefined>) | undefined;
+  readonly #refreshCsrfToken: (() => Promise<string | undefined>) | undefined;
   readonly #onCsrfToken: ((token: string) => void) | undefined;
   readonly #onAuthFailure: (() => void) | undefined;
   readonly #socketFactory: RealtimeWebSocketFactory;
@@ -841,6 +869,7 @@ export class RealtimeClient implements RealtimeConnection {
   readonly #pendingInputs = new Map<string, PendingInput>();
   readonly #pendingCommands = new Map<RequestId, PendingCommand>();
   readonly #commandTombstones = new Map<RequestId, number>();
+  readonly #subscriptionTombstones = new Map<SubscriptionId, number>();
   readonly #joinFlights = new Map<RealtimeSubscriptionImpl, Promise<void>>();
   readonly #leaveFlights = new Map<RealtimeSubscriptionImpl, Promise<void>>();
   #state: RealtimeState = { status: "idle", attempt: 0, error: null };
@@ -885,6 +914,7 @@ export class RealtimeClient implements RealtimeConnection {
     if (typeof options.getSession !== "function") throw configuration();
     this.#getSession = options.getSession;
     this.#getCsrfToken = options.getCsrfToken;
+    this.#refreshCsrfToken = options.refreshCsrfToken;
     this.#onCsrfToken = options.onCsrfToken;
     this.#onAuthFailure = options.onAuthFailure;
     const fetcher = options.fetch ?? globalThis.fetch;
@@ -1102,32 +1132,44 @@ export class RealtimeClient implements RealtimeConnection {
   async #issueTicket(session: RealtimeSession): Promise<string> {
     let controller: AbortController | undefined;
     let timer: unknown;
+    let csrf: string | undefined;
+    let refreshed = false;
     try {
       controller = new AbortController();
       timer = this.#clock.setTimeout(() => controller?.abort(), this.#authTimeoutMs);
-      const csrf = await abortable(Promise.resolve(this.#getCsrfToken?.()), controller.signal);
-      const headers = new Headers({ Accept: "application/json", "x-crx-env": String(session.environmentId) });
-      if (csrf !== undefined) headers.set("x-csrf-token", asWireText(csrf, 512));
-      const response = await abortable(this.#fetch(new URL(this.#root + "/v1/realtime/tickets").href, {
-        method: "POST",
-        headers,
-        body: stringifyJson({} as JsonValue),
-        credentials: "include",
-        redirect: "error",
-        cache: "no-store",
-        referrerPolicy: "no-referrer",
-        signal: controller.signal,
-      }), controller.signal);
-      const rotated = response.headers.get("x-csrf-token");
-      if (rotated !== null) this.#onCsrfToken?.(asWireText(rotated, 512));
-      if (response.redirected || response.status < 200 || response.status > 299) {
-        void response.body?.cancel().catch(() => undefined);
-        throw new CrxError(response.status === 401 || response.status === 403 ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status || null);
+      csrf = await abortable(Promise.resolve(this.#getCsrfToken?.()), controller.signal);
+      while (true) {
+        const headers = new Headers({ Accept: "application/json", "x-crx-env": String(session.environmentId) });
+        if (csrf !== undefined) headers.set("x-csrf-token", asWireText(csrf, 512));
+        const response = await abortable(this.#fetch(new URL(this.#root + "/v1/realtime/tickets").href, {
+          method: "POST",
+          headers,
+          body: stringifyJson({} as JsonValue),
+          credentials: "include",
+          redirect: "error",
+          cache: "no-store",
+          referrerPolicy: "no-referrer",
+          signal: controller.signal,
+        }), controller.signal);
+        const rotated = response.headers.get("x-csrf-token");
+        if (rotated !== null) this.#onCsrfToken?.(asWireText(rotated, 512));
+        if (!response.redirected && response.status === 403 && !refreshed && this.#refreshCsrfToken !== undefined) {
+          refreshed = true;
+          void response.body?.cancel().catch(() => undefined);
+          csrf = await abortable(Promise.resolve(this.#refreshCsrfToken()), controller.signal);
+          if (csrf === undefined) csrf = await abortable(Promise.resolve(this.#getCsrfToken?.()), controller.signal);
+          continue;
+        }
+        if (response.redirected || response.status < 200 || response.status > 299) {
+          const envelope = response.redirected ? {} : await readErrorEnvelope(response, controller.signal);
+          if (response.redirected) void response.body?.cancel().catch(() => undefined);
+          throw new CrxError(response.status === 401 || response.status === 403 ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status || null, 0, envelope);
+        }
+        const body = parseJson(await abortable(readBody(response, MAX_REALTIME_AUTH_FRAME_BYTES, controller.signal), controller.signal));
+        const record = dataRecord(body);
+        const ticket = record.ticket;
+        return asWireText(ticket, 4096);
       }
-      const body = parseJson(await abortable(readBody(response, MAX_REALTIME_AUTH_FRAME_BYTES, controller.signal), controller.signal));
-      const record = dataRecord(body);
-      const ticket = record.ticket;
-      return asWireText(ticket, 4096);
     } catch (error: unknown) {
       if (error instanceof CrxError) throw error;
       if (controller?.signal.aborted) throw new CrxError(ErrorKind.Timeout);
@@ -1176,7 +1218,7 @@ export class RealtimeClient implements RealtimeConnection {
   #onSocketError(socketGeneration: bigint, error: CrxError): void {
     if (socketGeneration !== this.#socketGeneration || !this.#socket) return;
     if (this.#authReject) { this.#authReject(error); return; }
-    this.#transportFailure(error, 1011, "socket error");
+    this.#transportFailure(error, 4011, "socket error");
   }
 
   #transportFailure(error: CrxError, closeCode: number, reason: string): void {
@@ -1260,6 +1302,7 @@ export class RealtimeClient implements RealtimeConnection {
     const id = asSubscriptionId(asSafeUuid(record.subscriptionId));
     const subscription = pending.existing ?? new RealtimeSubscriptionImpl(this.#subscriptionOwner, pending.module, id, pending.target);
     if (pending.existing) {
+      if (subscription.id !== id) this.#rememberSubscriptionTombstone(subscription.id);
       subscription.replaceId(id);
       subscription.markJoined(pending.fullResync === true);
       this.#releaseCompletedJoinFlight(subscription);
@@ -1278,6 +1321,7 @@ export class RealtimeClient implements RealtimeConnection {
     if (id !== pending.subscription.id) throw contract();
     pending.subscription.markStale();
     this.#subscriptions.delete(pending.subscription);
+    this.#rememberSubscriptionTombstone(id);
     pending.resolve();
     this.#updateConnectionStatus();
   }
@@ -1314,7 +1358,8 @@ export class RealtimeClient implements RealtimeConnection {
     const sequence = asInputSeq(asWireCounter(record.inputSeq, "input sequence"));
     if (sequence !== pending.inputSeq) throw contract();
     const status = parseAckStatus(record.status);
-    const revision = record.revision === undefined ? null : asRevision(asWireCounter(record.revision, "revision"));
+    const optionalRevision = asOptionalWireCounter(record.revision, "revision");
+    const revision = optionalRevision === null ? null : asRevision(optionalRevision);
     this.#pendingInputs.delete(requestId);
     pending.resolve({ status, inputSeq: sequence, revision });
     if (status === RealtimeAckStatus.ResyncRequired) this.#requestFullResync(pending.subscription);
@@ -1327,8 +1372,8 @@ export class RealtimeClient implements RealtimeConnection {
   #handleSnapshot(record: Record<string, unknown>): void {
     exactKeys(record, ["type", "subscriptionId", "resourceId", "messageType", "schemaVersion", "streamEpoch", "revision", "payload"]);
     const id = asSubscriptionId(asSafeUuid(record.subscriptionId));
-    const subscription = [...this.#subscriptions].find((item) => item.id === id);
-    if (!subscription) throw contract();
+    const subscription = this.#subscriptionForFrame(id);
+    if (!subscription) return;
     subscription.acceptSnapshot(record);
     this.#releaseCompletedJoinFlight(subscription);
   }
@@ -1336,16 +1381,16 @@ export class RealtimeClient implements RealtimeConnection {
   #handleEvent(record: Record<string, unknown>): void {
     exactKeys(record, ["type", "subscriptionId", "messageType", "schemaVersion", "payload"]);
     const id = asSubscriptionId(asSafeUuid(record.subscriptionId));
-    const subscription = [...this.#subscriptions].find((item) => item.id === id);
-    if (!subscription) throw contract();
+    const subscription = this.#subscriptionForFrame(id);
+    if (!subscription) return;
     subscription.acceptEvent(record);
   }
 
   #handleDurableRecovery(record: Record<string, unknown>): void {
     exactKeys(record, ["type", "subscriptionId", "cursor", "barrierSequence", "coveredEventIds"], ["snapshot"]);
     const id = asSubscriptionId(asSafeUuid(record.subscriptionId));
-    const subscription = [...this.#subscriptions].find((item) => item.id === id);
-    if (!subscription) throw contract();
+    const subscription = this.#subscriptionForFrame(id);
+    if (!subscription) return;
     const cursor = asCursor(asWireText(record.cursor, 1024));
     const barrierSequence = asWireCounter(record.barrierSequence, "revision");
     if (!Array.isArray(record.coveredEventIds) || Object.keys(record.coveredEventIds).length !== record.coveredEventIds.length || Object.getOwnPropertySymbols(record.coveredEventIds).length > 0) throw contract();
@@ -1358,8 +1403,8 @@ export class RealtimeClient implements RealtimeConnection {
   #handleDurableEvent(record: Record<string, unknown>): void {
     exactKeys(record, ["type", "subscriptionId", "streamId", "sequence", "eventId", "messageType", "schemaVersion", "cursor", "payload"]);
     const id = asSubscriptionId(asSafeUuid(record.subscriptionId));
-    const subscription = [...this.#subscriptions].find((item) => item.id === id);
-    if (!subscription) throw contract();
+    const subscription = this.#subscriptionForFrame(id);
+    if (!subscription) return;
     if (typeof record.streamId !== "string" || record.streamId.length < 1 || record.streamId.length > 256 || /[\u0000-\u001f\u007f]/.test(record.streamId)) throw contract();
     const sequence = asWireCounter(record.sequence, "sequence");
     const eventId = asSafeUuid(record.eventId);
@@ -1444,7 +1489,7 @@ export class RealtimeClient implements RealtimeConnection {
     } else if (code === RealtimeErrorCode.UnsupportedProtocol) {
       this.#rejectPendingCommands();
       this.#setState({ status: "upgradeRequired", attempt: this.#reconnectAttempt, error });
-      this.#closeSocket(1002, "unsupported protocol");
+      this.#closeSocket(4002, "unsupported protocol");
     } else if (code === RealtimeErrorCode.PayloadTooLarge || code === RealtimeErrorCode.CapacityExceeded) {
       this.#setState({ status: this.#state.status, attempt: this.#reconnectAttempt, error: backpressure("realtime") });
     } else if (code === RealtimeErrorCode.ResyncRequired) {
@@ -1775,7 +1820,7 @@ export class RealtimeClient implements RealtimeConnection {
     const tick = (): void => {
       if (this.#disposed || socketGeneration !== this.#socketGeneration || !this.#socket || this.#state.status === "closed") return;
       try { this.#sendFrame({ type: "Ping", protocolVersion: REALTIME_PROTOCOL_VERSION, nonce: newRequestId() }, "control"); }
-      catch { this.#transportFailure(realtimeError(null, "heartbeat"), 1011, "heartbeat"); return; }
+      catch { this.#transportFailure(realtimeError(null, "heartbeat"), 4011, "heartbeat"); return; }
       this.#heartbeatTimer = { handle: this.#clock.setTimeout(tick, this.#heartbeatMs) };
     };
     this.#heartbeatTimer = { handle: this.#clock.setTimeout(tick, this.#heartbeatMs) };
@@ -1796,12 +1841,60 @@ export class RealtimeClient implements RealtimeConnection {
     this.#setState({ status: "backoff", attempt: this.#reconnectAttempt, error: this.#state.error });
   }
 
+  /**
+   * Sözleşme dışı frame sonrası bağlantıyı terminal `upgradeRequired`'a alır.
+   *
+   * **Neden yazıldı:** Soket kapanıp subscription'lar `live` görünürse consumer
+   * input'ları reddedilen ölü bir bağlantıda kalır (TD-24). Tüm subscription'lar
+   * stale olur ve soket tarayıcının kabul ettiği `4002` koduyla kapanır; `1002`
+   * tarayıcıda `InvalidAccessError` fırlatıp soketi zombi bırakıyordu (TD-33).
+   *
+   * # Parametreler
+   * - `error: CrxError` — frame işlenirken oluşan güvenli hata.
+   */
   #protocolFailure(error: CrxError): void {
     const failure = error.kind === ErrorKind.UpgradeRequired ? error : new CrxError(ErrorKind.UpgradeRequired, error.status, error.attempts, { operation: "protocol" });
     if (this.#authReject) this.#authReject(failure);
     this.#rejectPending(failure);
-    this.#closeSocket(1002, "invalid frame");
+    this.#closeSocket(4002, "protocol");
+    for (const subscription of this.#subscriptions) subscription.markStale(failure);
+    this.#subscriptions.clear();
     this.#setState({ status: "upgradeRequired", attempt: this.#reconnectAttempt, error: failure });
+  }
+
+  /**
+   * Frame'in subscription'ını bulur; yakın zamanda terk edilmiş id için `undefined` döner.
+   *
+   * # Parametreler
+   * - `id: SubscriptionId` — frame'deki host-issued subscription id'si.
+   *
+   * # Dönüş
+   * - `RealtimeSubscriptionImpl | undefined` — canlı subscription veya geç frame'i
+   *   sessizce düşürülecek mezar taşlı id için `undefined`.
+   *
+   * # Hatalar
+   * - `CrxError(Contract)` — id ne canlı ne de mezar taşında ise (fail-closed).
+   */
+  #subscriptionForFrame(id: SubscriptionId): RealtimeSubscriptionImpl | undefined {
+    for (const subscription of this.#subscriptions) if (subscription.id === id) return subscription;
+    const now = this.#clock.now();
+    const expiresAt = this.#subscriptionTombstones.get(id);
+    if (expiresAt !== undefined && expiresAt > now) return undefined;
+    if (expiresAt !== undefined) this.#subscriptionTombstones.delete(id);
+    throw contract();
+  }
+
+  /** Terk edilen subscription id'sini bounded TTL/kapasite ile mezar taşına yazar. */
+  #rememberSubscriptionTombstone(id: SubscriptionId): void {
+    const now = this.#clock.now();
+    for (const [key, expiresAt] of this.#subscriptionTombstones) if (expiresAt <= now) this.#subscriptionTombstones.delete(key);
+    this.#subscriptionTombstones.delete(id);
+    while (this.#subscriptionTombstones.size >= MAX_SUBSCRIPTION_TOMBSTONES) {
+      const oldest = this.#subscriptionTombstones.keys().next().value;
+      if (oldest === undefined) break;
+      this.#subscriptionTombstones.delete(oldest);
+    }
+    this.#subscriptionTombstones.set(id, now + SUBSCRIPTION_TOMBSTONE_TTL_MS);
   }
 
   #fencePendingInputs(): void {
@@ -1896,13 +1989,26 @@ export class RealtimeClient implements RealtimeConnection {
   #clearHeartbeat(): void { if (this.#heartbeatTimer) { this.#clock.clearTimeout(this.#heartbeatTimer.handle); this.#heartbeatTimer = undefined; } }
   #clearTimers(): void { this.#clearAuthTimer(); this.#clearHeartbeat(); if (this.#reconnectTimer) { this.#clock.clearTimeout(this.#reconnectTimer.handle); this.#reconnectTimer = undefined; } }
 
+  /**
+   * Aktif soketi bağlarından ayırıp kapatır.
+   *
+   * **Neden yazıldı:** Tarayıcı `WebSocket.close()` yalnız `1000` ve `3000–4999`
+   * kabul eder; `1002`/`1011` `InvalidAccessError` fırlatır ve soket açık kalır.
+   * Bu yüzden protokol kodları uygulama aralığına (`4002`/`4011`) çevrilir, diğer
+   * geçersiz kodlar `1000` olur.
+   *
+   * # Parametreler
+   * - `code: number` — istenen kapanış kodu.
+   * - `reason: string` — kısa, sabit kapanış nedeni.
+   */
   #closeSocket(code: number, reason: string): void {
+    const wireCode = code === 1000 || (code >= 3000 && code <= 4999) ? code : code === 1002 ? 4002 : code === 1011 ? 4011 : 1000;
     const socket = this.#socket;
     if (socket) ++this.#socketGeneration;
     this.#socket = undefined;
     this.#clearHeartbeat();
     this.#clearAuthTimer();
-    if (socket) { socket.onopen = null; socket.onmessage = null; socket.onerror = null; socket.onclose = null; try { socket.close(code, reason); } catch { /* late native close is bounded cleanup */ } }
+    if (socket) { socket.onopen = null; socket.onmessage = null; socket.onerror = null; socket.onclose = null; try { socket.close(wireCode, reason); } catch { /* late native close is bounded cleanup */ } }
   }
 
 }
@@ -2194,7 +2300,8 @@ class RealtimeSubscriptionImpl {
   /** Sıralı durable event'i dedup edip actor-bound cursor ile bildirir. */
   acceptDurableEvent(frame: DurableEventFrame): void {
     if (this.#state === "stale") throw disposed();
-    const descriptor = Object.values(this.#module.events).find((candidate) => candidate.messageType === frame.messageType);
+    const descriptor = Object.values(this.#module.events).find((candidate) => candidate.messageType === frame.messageType) ??
+      Object.values(this.#module.signals).find((candidate) => candidate.messageType === frame.messageType);
     if (!descriptor || descriptor.delivery === "strict_input") throw contract();
     if (frame.schemaVersion !== descriptor.schemaVersion) throw new CrxError(ErrorKind.UpgradeRequired);
     if (this.#seenEventIds.has(frame.eventId)) return;
@@ -2204,16 +2311,13 @@ class RealtimeSubscriptionImpl {
       return;
     }
     if (this.#durableStream === null) this.#durableStream = frame.streamId;
-    if (this.#durableSequence !== null) {
-      if (frame.sequence <= this.#durableSequence) {
-        this.#rememberEventId(frame.eventId);
-        return;
-      }
-      if (frame.sequence !== this.#durableSequence + 1n) {
-        this.markRecovering();
-        this.#owner.requestFullResync(this);
-        return;
-      }
+    // The durable stream is plugin-wide, but the host forwards only the message
+    // types this module declares (Open Play CHG-0456). Skipped sequence numbers are
+    // other modules' events, not a gap: ordering is enforced by monotonic sequence
+    // and event-id dedup, never by contiguity.
+    if (this.#durableSequence !== null && frame.sequence <= this.#durableSequence) {
+      this.#rememberEventId(frame.eventId);
+      return;
     }
     if (this.#recoveryBarrier !== null && frame.sequence <= this.#recoveryBarrier) {
       this.#cursor = frame.cursor;

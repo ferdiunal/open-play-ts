@@ -22,7 +22,8 @@ test('packed SDK installs offline, resolves every export and stays SSR-safe', as
   await mkdir(installDir);
   try {
     run('npm', ['pack', '--ignore-scripts', '--pack-destination', packDir], root);
-    const tarball = join(packDir, 'ferdiunal-open-play-ts-0.1.1.tgz');
+    const packageVersion = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).version;
+    const tarball = join(packDir, `ferdiunal-open-play-ts-${packageVersion}.tgz`);
     await access(tarball);
     run('npm', [
       'install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund',

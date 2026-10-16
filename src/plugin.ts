@@ -3,7 +3,7 @@
  *
  * **Neden var:** Rust plugin manifesti, command/query/input/event/state
  * sözleşmesinin tek kaynağıdır. SDK bu artifact'ı exact plugin/schema/codec pin'i
- * ile tüketir; RouteRush veya başka bir oyunun DTO'sunu core'a elle eklemez.
+ * ile tüketir; belirli bir oyunun DTO'sunu core'a elle eklemez.
  * **Kapsam:** JSON Schema'nın denetimli alt kümesi, `plugin-v1-decimal-int64`
  * ve mevcut `rest-v0-lossless-number` profilleri, immutable command handle,
  * send-before-persist journal policy ve read single-flight.
@@ -46,7 +46,7 @@ export type PluginSchema =
   | { readonly type: "object"; readonly properties: Readonly<Record<string, PluginSchema>>; readonly required: readonly string[]; readonly additionalProperties?: false | PluginSchema }
   | { readonly type: "array"; readonly items: PluginSchema; readonly minItems?: number; readonly maxItems?: number }
   | { readonly type: "integer"; readonly format: "int64" | "uint64" | "int32" | "uint32"; readonly minimum: string | number; readonly maximum: string | number }
-  | { readonly type: "string"; readonly enum?: readonly string[]; readonly format?: "uuid" | "uri" | "date-time"; readonly minLength?: number; readonly maxLength?: number }
+  | { readonly type: "string"; readonly enum?: readonly string[]; readonly format?: "uuid" | "uri" | "date-time"; readonly minLength?: number; readonly maxLength?: number; readonly pattern?: string }
   | { readonly type: "boolean" }
   | { readonly type: "number" }
   | { readonly type: "null" }
@@ -1196,6 +1196,7 @@ function visit(
     const length = [...value].length;
     if (schema.minLength !== undefined && length < schema.minLength) throw contractError();
     if (schema.maxLength !== undefined && length > schema.maxLength) throw contractError();
+    if (schema.pattern !== undefined && !compiledPattern(schema, schema.pattern).test(value)) throw contractError();
     if (schema.format === "uuid" && !UUID.test(value)) throw contractError();
     if (schema.format === "uri") { try { new URL(value); } catch { throw contractError(); } }
     if (schema.format === "date-time" && !Number.isFinite(Date.parse(value))) throw contractError();
@@ -1295,14 +1296,32 @@ function validateSchema(schema: PluginSchema, refs: Set<string>, depth: number):
     const bounds: readonly [bigint, bigint] | null = schema.format === "int64" ? [MIN_I64, MAX_I64] : schema.format === "uint64" ? [0n, MAX_U64] : schema.format === "int32" ? [-(1n << 31n), (1n << 31n) - 1n] : schema.format === "uint32" ? [0n, (1n << 32n) - 1n] : null;
     if (bounds === null || min > max || min < bounds[0] || max > bounds[1]) throw codegenError();
   } else if (schema.type === "string") {
-    if (Object.keys(schema).some((key) => !new Set(["type", "enum", "format", "minLength", "maxLength"]).has(key)) || schema.format !== undefined && !["uuid", "uri", "date-time"].includes(schema.format)) throw codegenError();
+    if (Object.keys(schema).some((key) => !new Set(["type", "enum", "format", "minLength", "maxLength", "pattern"]).has(key)) || schema.format !== undefined && !["uuid", "uri", "date-time"].includes(schema.format)) throw codegenError();
     if (schema.enum && (schema.enum.length === 0 || new Set(schema.enum).size !== schema.enum.length || schema.enum.some((item) => typeof item !== "string"))) throw codegenError();
     if (schema.minLength !== undefined && (!Number.isSafeInteger(schema.minLength) || schema.minLength < 0)) throw codegenError();
     if (schema.maxLength !== undefined && (!Number.isSafeInteger(schema.maxLength) || schema.maxLength < 0)) throw codegenError();
     if (schema.minLength !== undefined && schema.maxLength !== undefined && schema.maxLength < schema.minLength) throw codegenError();
+    if (schema.pattern !== undefined) { try { compiledPattern(schema, schema.pattern); } catch { throw codegenError(); } }
   } else if (schema.type === "boolean" || schema.type === "number" || schema.type === "null") {
     if (Object.keys(schema).length !== 1) throw codegenError();
   } else throw codegenError();
+}
+
+/** Şema nesnesi başına bir kez derlenen `pattern` regex'leri; global/sticky bayrak yok, `test` durumsuzdur. */
+const COMPILED_PATTERNS = new WeakMap<object, RegExp>();
+const MAX_PATTERN_LENGTH = 1024;
+
+/**
+ * JSON-schema `pattern` değerini ECMAScript `u` bayrağıyla derler ve şema nesnesine bağlı saklar.
+ * @throws Error `pattern` string değilse, boşsa, 1024 karakteri aşarsa veya geçerli bir ECMAScript regex'i değilse.
+ */
+function compiledPattern(schema: object, pattern: unknown): RegExp {
+  const cached = COMPILED_PATTERNS.get(schema);
+  if (cached) return cached;
+  if (typeof pattern !== "string" || pattern.length === 0 || pattern.length > MAX_PATTERN_LENGTH) throw new Error();
+  const compiled = new RegExp(pattern, "u");
+  COMPILED_PATTERNS.set(schema, compiled);
+  return compiled;
 }
 
 function validateSchemaReferences(schema: PluginSchema, schemas: Readonly<Record<string, PluginSchema>>, refs: Set<string>, depth: number): void {
@@ -1453,7 +1472,7 @@ function deepFreeze<T>(value: T): T {
 }
 
 function normalizeError(error: unknown, operation: string, deliveryState: CommandState): CrxError {
-  if (error instanceof CrxError) return new CrxError(error.kind, error.status, error.attempts, { code: error.code, operation, deliveryState });
+  if (error instanceof CrxError) return new CrxError(error.kind, error.status, error.attempts, { code: error.code, reason: error.reason, operation, deliveryState });
   return new CrxError(ErrorKind.Contract, null, 0, { operation, deliveryState });
 }
 
@@ -1483,7 +1502,7 @@ function commandError(kind: ErrorKind, operation: string, state: CommandState | 
 }
 
 function withDelivery(error: CrxError, state: Exclude<CommandState, "notSent" | "prepared">): CrxError {
-  return new CrxError(error.kind, error.status, error.attempts, { code: error.code, operation: error.operation, deliveryState: state, reference: error.reference });
+  return new CrxError(error.kind, error.status, error.attempts, { code: error.code, reason: error.reason, operation: error.operation, deliveryState: state, reference: error.reference });
 }
 
 function contractError(): CrxError { return new CrxError(ErrorKind.Contract); }

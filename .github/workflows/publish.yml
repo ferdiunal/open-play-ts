@@ -46,6 +46,12 @@ jobs:
       - name: Run package tests
         run: npm test
 
+      - name: Run Chromium browser runtime test
+        run: npm run test:browser
+
+      - name: Run generic multi-module browser lifecycle test
+        run: npm run test:browser:generic:owned
+
       - name: Check browser bundle budgets
         run: npm run check:bundle
 

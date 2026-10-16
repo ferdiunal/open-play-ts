@@ -28,6 +28,7 @@ export type {
   PlayerClient,
   PlayerClientOptions,
   PlayerSession,
+  UpgradeGuestInput,
   SessionOperationOptions,
   SessionState,
 } from "./player.js";

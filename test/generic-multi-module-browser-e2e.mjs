@@ -1,4 +1,4 @@
-/** SPEC-0053 D6: two isolated Chromium profiles against two real crx-api gateways. */
+/** SPEC-0363: two isolated Chromium profiles exercise one generic multi-module fixture. */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { closeTrackedResources, startTrackedResources } from "./generic-browser-startup-cleanup.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
@@ -264,28 +265,35 @@ async function startProxy({ label, gateway, bundle, key, cert }) {
     });
   });
 
-  await new Promise((resolveListen, rejectListen) => {
-    server.once("error", rejectListen);
-    server.listen(0, "127.0.0.1", resolveListen);
-  });
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-
-  return {
-    label,
-    port: address.port,
-    outcome,
-    state: () => ({ websocketGeneration, dropCount, frameShapes: [...frameShapes] }),
-    async close() {
-      for (const pair of [...activeWebSockets]) {
-        pair.client.destroy();
-        pair.upstream.destroy();
-      }
-      for (const socket of [...acceptedSockets]) socket.destroy();
-      server.closeAllConnections?.();
-      if (server.listening) await new Promise((resolveClose) => server.close(resolveClose));
-    },
+  const close = async () => {
+    for (const pair of [...activeWebSockets]) {
+      pair.client.destroy();
+      pair.upstream.destroy();
+    }
+    for (const socket of [...acceptedSockets]) socket.destroy();
+    server.closeAllConnections?.();
+    if (server.listening) await new Promise((resolveClose) => server.close(resolveClose));
   };
+
+  try {
+    await new Promise((resolveListen, rejectListen) => {
+      server.once("error", rejectListen);
+      server.listen(0, "127.0.0.1", resolveListen);
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+
+    return {
+      label,
+      port: address.port,
+      outcome,
+      state: () => ({ websocketGeneration, dropCount, frameShapes: [...frameShapes] }),
+      close,
+    };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 function launchBrowser(binary, profile, proxyPort, label, environmentId) {
@@ -349,7 +357,7 @@ assert.notEqual(gatewayA.host, gatewayB.host, "gateways must use distinct ports"
 const environmentId = argument("environment");
 assert.match(environmentId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
 
-const temporary = await mkdtemp(join(tmpdir(), "spec-0053-two-browser-"));
+const temporary = await mkdtemp(join(tmpdir(), "spec-0363-multi-module-browser-"));
 const keyPath = join(temporary, "key.pem");
 const certPath = join(temporary, "cert.pem");
 const bundlePath = join(temporary, "bundle.js");
@@ -381,7 +389,7 @@ try {
 
   await build({
     absWorkingDir: root,
-    entryPoints: [join(root, "test/two-game-browser-entry.ts")],
+    entryPoints: [join(root, "test/generic-multi-module-browser-entry.ts")],
     outfile: bundlePath,
     bundle: true,
     format: "esm",
@@ -404,16 +412,19 @@ try {
     readFile(keyPath),
     readFile(certPath),
   ]);
-  proxies.push(
-    await startProxy({ label: "A", gateway: gatewayA, bundle, key, cert }),
-    await startProxy({ label: "B", gateway: gatewayB, bundle, key, cert }),
+  await startTrackedResources(
+    startProxy,
+    [
+      { label: "A", gateway: gatewayA, bundle, key, cert },
+      { label: "B", gateway: gatewayB, bundle, key, cert },
+    ],
+    proxies,
+    (proxy) => proxy.close(),
   );
 
   const chromium = findChromiumBinary();
-  browsers.push(
-    launchBrowser(chromium, profiles[0], proxies[0].port, "A", environmentId),
-    launchBrowser(chromium, profiles[1], proxies[1].port, "B", environmentId),
-  );
+  browsers.push(launchBrowser(chromium, profiles[0], proxies[0].port, "A", environmentId));
+  browsers.push(launchBrowser(chromium, profiles[1], proxies[1].port, "B", environmentId));
 
   const outcomes = await Promise.all([
     awaitBrowser(proxies[0], browsers[0]),
@@ -437,20 +448,20 @@ try {
       status: "PASS",
       profiles: 2,
       gateways: [gatewayA.origin, gatewayB.origin],
-      games: ["arena", "route-rush"],
+      modules: ["primary", "secondary"],
       browsers: outcomes.map((outcome, index) => ({
         browserId: outcome.browserId,
         assertionCount: outcome.assertions.length,
         websocketGenerations: proxies[index].state().websocketGeneration,
-        arenaStates: outcome.arenaStates,
-        routeRushStates: outcome.routeRushStates,
+        primaryStates: outcome.primaryStates,
+        secondaryStates: outcome.secondaryStates,
         lifecycle: outcome.lifecycle,
       })),
     }),
   );
 } finally {
-  await Promise.allSettled(browsers.map(stopBrowser));
-  await Promise.allSettled(proxies.map((proxy) => proxy.close()));
+  await closeTrackedResources(browsers, stopBrowser);
+  await closeTrackedResources(proxies, (proxy) => proxy.close());
   // Chromium helpers can release profile files just after the parent exits.
   await rm(temporary, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }

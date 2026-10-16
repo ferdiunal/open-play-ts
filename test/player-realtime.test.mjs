@@ -59,10 +59,15 @@ class FakeWebSocket {
   open() { this.readyState = 1; this.onopen?.({}); }
   receive(frame) { this.onmessage?.({ data: JSON.stringify(frame) }); }
   close(code = 1000, reason = '') {
+    this.closeCode = code;
+    this.closeReason = reason;
     this.readyState = 3;
     this.onclose?.({ code, reason });
   }
 }
+
+/** Browsers accept only 1000 and 3000-4999 from `WebSocket.close()`. */
+function browserCloseCode(code) { return code === 1000 || (code >= 3000 && code <= 4999); }
 
 class FakeClock {
   constructor() { this.time = 0; this.timers = []; this.order = 0; }
@@ -179,9 +184,200 @@ test('player cookie lifecycle sends environment/CSRF and keeps auth response tok
   assert.equal(mutation.options.headers.get('x-crx-env'), env);
   assert.equal(mutation.options.headers.get('x-csrf-token'), 'csrf-1');
   assert.equal(mutation.options.headers.get('authorization'), null);
-  await assert.rejects(client.session.signInGuest(), (error) => error instanceof CrxError && error.kind === ErrorKind.CapabilityUnavailable);
   await client.session.logout();
   assert.equal(client.session.state.status, 'signedOut');
+  await client.dispose();
+});
+
+test('guest bootstrap generates an ephemeral CSPRNG token and promotes only the cookie session', async () => {
+  const requests = [];
+  const fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    requests.push({ path, options });
+    if (path === '/v1/auth/csrf') return jsonResponse({ token: 'csrf-guest' }, 200, { 'x-csrf-token': 'csrf-guest' });
+    if (path === '/v1/auth/sign-in/guest') {
+      const body = JSON.parse(options.body);
+      assert.match(body.bootstrap_token, /^[0-9a-f]{64}$/);
+      assert.equal(options.credentials, 'include');
+      assert.equal(options.headers.get('x-crx-env'), env);
+      assert.equal(options.headers.get('x-csrf-token'), 'csrf-guest');
+      return jsonResponse({ player: { id: player }, tokens: { session_token: 'secret-session', refresh_token: 'secret-refresh', access_token: 'secret-access' } });
+    }
+    if (path === '/v1/auth/session') return jsonResponse({ environment_id: env, player_id: player, session_id: session, is_guest: true });
+    throw new Error('unexpected path');
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+
+  const authenticated = await client.session.signInGuest();
+
+  assert.equal(authenticated.playerId, player);
+  assert.equal(authenticated.isGuest, true);
+  const serializedState = JSON.stringify(client.session.state, (_key, value) => typeof value === 'bigint' ? value.toString() : value);
+  assert.equal(serializedState.includes('bootstrap_token'), false);
+  assert.equal(serializedState.includes('secret-'), false);
+  assert.equal(requests.filter(({ path }) => path === '/v1/auth/sign-in/guest').length, 1);
+  await client.dispose();
+});
+
+test('guest upgrade preserves PlayerId and uses the typed email upgrade contract', async () => {
+  const requests = [];
+  const fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    requests.push({ path, options });
+    if (path === '/v1/auth/csrf') return jsonResponse({ token: 'csrf-upgrade' }, 200, { 'x-csrf-token': 'csrf-upgrade' });
+    if (path === '/v1/auth/sign-in/guest') return jsonResponse({ player: { id: player }, tokens: {} });
+    if (path === '/v1/auth/guest/upgrade/email') {
+      assert.deepEqual(JSON.parse(options.body), {
+        email: 'driver@example.test', password: 'password-not-for-logs', display_name: 'Driver',
+      });
+      return jsonResponse({ player: { id: player }, tokens: {} });
+    }
+    if (path === '/v1/auth/session') {
+      const upgraded = requests.some(({ path: requestPath }) => requestPath === '/v1/auth/guest/upgrade/email');
+      return jsonResponse({ environment_id: env, player_id: player, session_id: session, is_guest: !upgraded });
+    }
+    throw new Error('unexpected path');
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+
+  const guest = await client.session.signInGuest();
+  const upgraded = await client.session.upgradeGuest({ email: 'driver@example.test', password: 'password-not-for-logs', displayName: 'Driver' });
+
+  assert.equal(guest.playerId, player);
+  assert.equal(upgraded.playerId, player);
+  assert.equal(upgraded.isGuest, false);
+  assert.equal(requests.filter(({ path }) => path === '/v1/auth/guest/upgrade/email').length, 1);
+  await client.dispose();
+});
+
+test('guest bootstrap response loss probes session once and never blind-retries the bootstrap mutation', async () => {
+  let bootstrapCalls = 0;
+  let sessionCalls = 0;
+  const fetch = async (url) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/auth/csrf') return jsonResponse({ token: 'csrf-uncertain' }, 200, { 'x-csrf-token': 'csrf-uncertain' });
+    if (path === '/v1/auth/sign-in/guest') { bootstrapCalls++; throw new Error('response lost'); }
+    if (path === '/v1/auth/session') {
+      sessionCalls++;
+      return jsonResponse({ environment_id: env, player_id: player, session_id: session, is_guest: true });
+    }
+    throw new Error('unexpected path');
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+
+  const authenticated = await client.session.signInGuest();
+
+  assert.equal(authenticated.playerId, player);
+  assert.equal(bootstrapCalls, 1);
+  assert.equal(sessionCalls, 1);
+  await client.dispose();
+});
+
+test('plugin mutation recovers a rotated CSRF grant lost with an uncertain command response', async () => {
+  let expectedCsrf = 'csrf-1';
+  let csrfIssues = 0;
+  let firstCommandLost = false;
+  const requests = [];
+  const fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    requests.push({ path, options });
+    if (path === '/v1/auth/csrf') {
+      csrfIssues += 1;
+      const token = `csrf-reissued-${csrfIssues}`;
+      expectedCsrf = token;
+      return jsonResponse({ token }, 200, { 'x-csrf-token': token });
+    }
+    if (path === '/v1/auth/session') {
+      return jsonResponse({ environment_id: env, player_id: player, session_id: session });
+    }
+    if (path === '/v1/arena/complete/result') {
+      return jsonResponse({ value: '42' });
+    }
+    if (path === '/v1/arena/complete') {
+      const token = options.headers.get('x-csrf-token');
+      if (token !== expectedCsrf) return jsonResponse({ code: 'permission_denied' }, 403);
+      if (!firstCommandLost) {
+        firstCommandLost = true;
+        expectedCsrf = 'csrf-rotated-with-lost-response';
+        throw new Error('response lost after server-side commit');
+      }
+      expectedCsrf = 'csrf-final';
+      return jsonResponse({ value: '42' }, 200, { 'x-csrf-token': 'csrf-final' });
+    }
+    throw new Error(`unexpected path: ${path}`);
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+  await client.session.restore();
+  const bound = client.plugin(commandBinding());
+  const lost = await bound.commands.complete.prepare({ x: 1 }, { idempotencyKey: 'lost-csrf-command' });
+  await assert.rejects(lost.send(), error => error instanceof CrxError && error.kind === ErrorKind.Network && lost.state === 'uncertain');
+  assert.equal((await lost.resume()).value, 42n);
+
+  const next = await bound.commands.complete.prepare({ x: 2 }, { idempotencyKey: 'next-command' });
+  assert.equal((await next.send()).value, 42n);
+  assert.equal(requests.filter(({ path }) => path === '/v1/auth/csrf').length, 2);
+  assert.deepEqual(
+    requests.filter(({ path }) => path === '/v1/arena/complete').map(({ options }) => options.headers.get('x-csrf-token')),
+    ['csrf-reissued-1', 'csrf-reissued-1', 'csrf-reissued-2'],
+  );
+  await client.dispose();
+});
+
+test('realtime ticket refreshes CSRF once after a prior dropped mutation response', async () => {
+  FakeWebSocket.instances.length = 0;
+  let expectedCsrf = 'csrf-initial';
+  let csrfIssues = 0;
+  let commandLost = false;
+  const ticketTokens = [];
+  const fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/auth/csrf') {
+      csrfIssues += 1;
+      const token = csrfIssues === 1 ? 'csrf-initial' : 'csrf-refresh';
+      expectedCsrf = token;
+      return jsonResponse({ token }, 200, { 'x-csrf-token': token });
+    }
+    if (path === '/v1/auth/session') return jsonResponse({ environment_id: env, player_id: player, session_id: session });
+    if (path === '/v1/arena/complete') {
+      assert.equal(options.headers.get('x-csrf-token'), expectedCsrf);
+      if (!commandLost) {
+        commandLost = true;
+        expectedCsrf = 'csrf-refresh';
+        throw new Error('response lost after server-side commit');
+      }
+      return jsonResponse({ value: '42' });
+    }
+    if (path === '/v1/realtime/tickets') {
+      const token = options.headers.get('x-csrf-token');
+      ticketTokens.push(token);
+      if (token !== expectedCsrf) return jsonResponse({ code: 'permission_denied' }, 403);
+      return jsonResponse({ ticket: 'one-use-ticket' });
+    }
+    throw new Error(`unexpected path: ${path}`);
+  };
+  const client = createPlayerClient({
+    baseUrl: 'https://api.example.test',
+    environmentId: env,
+    fetch,
+    realtime: { webSocket: (url, protocols) => new FakeWebSocket(url, protocols), autoReconnect: false, heartbeatMs: 60_000 },
+  });
+  await client.session.restore();
+  const bound = client.plugin(commandBinding());
+  const lost = await bound.commands.complete.prepare({ x: 1 }, { idempotencyKey: 'realtime-csrf-loss' });
+  await assert.rejects(lost.send(), error => error instanceof CrxError && error.kind === ErrorKind.Network && lost.state === 'uncertain');
+
+  const connecting = client.realtime.connect();
+  const outcome = connecting.then(() => ({ ok: true }), error => ({ ok: false, error }));
+  await tick();
+  const socket = FakeWebSocket.instances.at(-1);
+  assert.ok(socket);
+  socket.open();
+  assert.deepEqual(socket.sent[0], { type: 'Authenticate', protocolVersion: 1, ticket: 'one-use-ticket' });
+  socket.receive({ type: 'Ready', protocolVersion: 1, connectionId: connection, playerId: player, sessionEpoch: '7', authorityGeneration: '3' });
+  const result = await outcome;
+  assert.equal(result.ok, true);
+  assert.equal(csrfIssues, 2);
+  assert.deepEqual(ticketTokens, ['csrf-initial', 'csrf-refresh']);
   await client.dispose();
 });
 
@@ -1212,7 +1408,7 @@ test('signal size and socket buffer limits are visible drops; strict input size 
   await tinyRealtime.close();
 });
 
-test('durable recovery delivers ordered events directly, deduplicates IDs and resyncs on a gap', async () => {
+test('durable recovery delivers ordered events directly, deduplicates IDs and tolerates undelivered foreign sequences', async () => {
   FakeWebSocket.instances.length = 0;
   const current = { value: { environmentId: env, playerId: player, generation: 1n } };
   const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
@@ -1230,7 +1426,23 @@ test('durable recovery delivers ordered events directly, deduplicates IDs and re
   assert.deepEqual(events.map(({ value }) => value.value), [2n, 3n]);
   assert.equal(events[0].meta.event.sequence, 2n);
   assert.equal(joined.cursor, cursor);
-  socket.receive({ type: 'DurableEvent', subscriptionId: subscription, streamId: 'arena-stream', sequence: '5', eventId: '00000000-0000-0000-0000-00000000000e', messageType: 'arena.drive.changed', schemaVersion: 1, cursor, payload: { value: '5' } });
+  const joinCount = socket.sent.filter((frame) => frame.type === 'Join').length;
+  // The host forwards only declared message types (Open Play CHG-0456), so
+  // sequence 4 belonged to another module and is legitimately never delivered.
+  const skippedCursor = '00000000-0000-0000-0000-00000000000f';
+  socket.receive({ type: 'DurableEvent', subscriptionId: subscription, streamId: 'arena-stream', sequence: '5', eventId: '00000000-0000-0000-0000-00000000000e', messageType: 'arena.drive.changed', schemaVersion: 1, cursor: skippedCursor, payload: { value: '5' } });
+  assert.deepEqual(events.map(({ value }) => value.value), [2n, 3n, 5n]);
+  assert.equal(events[2].meta.event.sequence, 5n);
+  assert.equal(joined.cursor, skippedCursor);
+  assert.equal(joined.state, 'live');
+  assert.equal(socket.sent.filter((frame) => frame.type === 'Join').length, joinCount);
+  // A sequence behind the delivered one is a replay and never re-delivered.
+  socket.receive({ type: 'DurableEvent', subscriptionId: subscription, streamId: 'arena-stream', sequence: '4', eventId: '00000000-0000-0000-0000-000000000010', messageType: 'arena.drive.changed', schemaVersion: 1, cursor, payload: { value: '4' } });
+  assert.deepEqual(events.map(({ value }) => value.value), [2n, 3n, 5n]);
+  assert.equal(joined.cursor, skippedCursor);
+  assert.equal(realtime.state.status, 'live');
+  // A different durable stream still cannot be stitched onto this cursor.
+  socket.receive({ type: 'DurableEvent', subscriptionId: subscription, streamId: 'other-stream', sequence: '6', eventId: '00000000-0000-0000-0000-000000000011', messageType: 'arena.drive.changed', schemaVersion: 1, cursor, payload: { value: '6' } });
   const resync = socket.sent.at(-1);
   assert.equal(resync.type, 'Join');
   assert.equal(Object.hasOwn(resync, 'cursor'), false);
@@ -1289,4 +1501,330 @@ test('native MessageEvent inherited data property is accepted', async () => {
   await connecting;
   assert.equal(realtime.state.status, 'ready');
   await realtime.close();
+});
+
+const driveSnapshot = (subscriptionId, revision, value = revision) => ({ type: 'Snapshot', subscriptionId, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision, payload: { value } });
+
+test('late frames for a left subscription are ignored for 30 s while unknown subscription ids still fail closed', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact({ event: true }));
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch, { clock }), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive(driveSnapshot(subscription, '1'));
+  await Promise.resolve();
+  const leaving = joined.leave();
+  const leaveFrame = socket.sent.at(-1);
+  assert.equal(leaveFrame.type, 'Leave');
+  socket.receive({ type: 'Left', requestId: leaveFrame.requestId, subscriptionId: subscription });
+  await leaving;
+  assert.equal(joined.state, 'stale');
+  socket.receive(driveSnapshot(subscription, '2'));
+  socket.receive({ type: 'Event', subscriptionId: subscription, messageType: 'arena.drive.changed', schemaVersion: 1, payload: { value: '3' } });
+  socket.receive({ type: 'DurableRecovery', subscriptionId: subscription, cursor, barrierSequence: '0', coveredEventIds: [] });
+  socket.receive({ type: 'DurableEvent', subscriptionId: subscription, streamId: 'arena-stream', sequence: '1', eventId: event1, messageType: 'arena.drive.changed', schemaVersion: 1, cursor, payload: { value: '4' } });
+  assert.equal(realtime.state.status, 'ready');
+  assert.equal(joined.state, 'stale');
+  clock.advance(30_001);
+  socket.receive(driveSnapshot(subscription, '5'));
+  assert.equal(realtime.state.status, 'upgradeRequired');
+  await realtime.close();
+
+  const unknownRealtime = new RealtimeClient({ ...realtimeOptions(current, fetch, { clock }), autoReconnect: false });
+  const unknownSocket = await openRealtime(unknownRealtime);
+  await joinRealtime(unknownRealtime, binding, unknownSocket);
+  unknownSocket.receive(driveSnapshot(subscription3, '1'));
+  assert.equal(unknownRealtime.state.status, 'upgradeRequired');
+  await unknownRealtime.close();
+});
+
+test('protocol failure marks every subscription stale and closes with a browser-valid 4002 code', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const first = await joinRealtime(realtime, binding, socket);
+  socket.receive(driveSnapshot(subscription, '1'));
+  const secondScene = '77777777-7777-4777-8777-777777777777';
+  const second = await joinRealtime(realtime, binding, socket, { sceneId: secondScene }, subscription2);
+  socket.receive(driveSnapshot(subscription2, '1'));
+  await Promise.resolve();
+  assert.equal(first.state, 'live');
+  assert.equal(second.state, 'live');
+  socket.receive({ type: 'NotAServerFrame' });
+  assert.equal(realtime.state.status, 'upgradeRequired');
+  assert.equal(first.state, 'stale');
+  assert.equal(second.state, 'stale');
+  assert.equal(socket.closeCode, 4002);
+  assert.equal(socket.closeReason, 'protocol');
+  assert.ok(browserCloseCode(socket.closeCode));
+  await assert.rejects(first.input.send({ x: 1 }), (error) => error instanceof CrxError && error.kind === ErrorKind.Disposed);
+  await realtime.close();
+});
+
+test('realtime never asks a browser socket to close with 1002 or 1011', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const unsupported = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const unsupportedSocket = await openRealtime(unsupported);
+  unsupportedSocket.receive({ type: 'Error', code: 'UnsupportedProtocol', retryable: false });
+  assert.equal(unsupported.state.status, 'upgradeRequired');
+  assert.equal(unsupportedSocket.closeCode, 4002);
+  await unsupported.close();
+
+  const broken = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const brokenSocket = await openRealtime(broken);
+  brokenSocket.onerror?.({});
+  assert.equal(brokenSocket.closeCode, 4011);
+  assert.ok(browserCloseCode(brokenSocket.closeCode));
+  await broken.close();
+});
+
+test('durable events declared under module signals are delivered', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact({ event: true }));
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  const horns = [];
+  joined.on(binding.modules.drive.signals.horn, (value, meta) => horns.push({ value, meta }));
+  socket.receive({ type: 'DurableRecovery', subscriptionId: subscription, cursor, barrierSequence: '0', coveredEventIds: [] });
+  socket.receive({ type: 'DurableEvent', subscriptionId: subscription, streamId: 'arena', sequence: '1', eventId: event1, messageType: 'arena.drive.horn', schemaVersion: 1, cursor, payload: 'beep' });
+  assert.equal(realtime.state.status, 'live');
+  assert.deepEqual(horns.map(({ value }) => value), ['beep']);
+  assert.equal(horns[0].meta.event.sequence, 1n);
+  await realtime.close();
+});
+
+test('the first input after a re-join restarts at inputSeq 1 because the host owns the sequence base', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive(driveSnapshot(subscription, '1'));
+  await Promise.resolve();
+  for (const expected of ['1', '2']) {
+    const input = joined.input.send({ x: Number(expected) });
+    const frame = socket.sent.at(-1);
+    assert.equal(frame.inputSeq, expected);
+    socket.receive({ type: 'Ack', requestId: frame.requestId, inputSeq: frame.inputSeq, status: RealtimeAckStatus.Applied, revision: expected });
+    await input;
+  }
+  const resuming = joined.resume();
+  const rejoin = socket.sent.at(-1);
+  assert.equal(rejoin.type, 'Join');
+  socket.receive({ type: 'Joined', requestId: rejoin.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: scene } });
+  await tick();
+  socket.receive(driveSnapshot(subscription2, '3'));
+  await resuming;
+  const input = joined.input.send({ x: 9 });
+  const frame = socket.sent.at(-1);
+  assert.equal(frame.type, 'Input');
+  assert.equal(frame.subscriptionId, subscription2);
+  assert.equal(frame.inputSeq, '1');
+  socket.receive({ type: 'Ack', requestId: frame.requestId, inputSeq: '1', status: RealtimeAckStatus.Applied, revision: '4' });
+  assert.deepEqual(await input, { status: RealtimeAckStatus.Applied, inputSeq: 1n, revision: 4n });
+  await realtime.close();
+});
+
+test('Ack revision null is absent while a null required counter still fails closed', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive(driveSnapshot(subscription, '1'));
+  await Promise.resolve();
+  const stale = joined.input.send({ x: 1 });
+  const staleFrame = socket.sent.at(-1);
+  socket.receive({ type: 'Ack', requestId: staleFrame.requestId, inputSeq: staleFrame.inputSeq, status: RealtimeAckStatus.Stale, revision: null });
+  assert.deepEqual(await stale, { status: RealtimeAckStatus.Stale, inputSeq: 1n, revision: null });
+  assert.equal(realtime.state.status, 'live');
+  const broken = joined.input.send({ x: 2 });
+  const brokenFrame = socket.sent.at(-1);
+  socket.receive({ type: 'Ack', requestId: brokenFrame.requestId, inputSeq: null, status: RealtimeAckStatus.Applied });
+  await assert.rejects(broken);
+  assert.equal(realtime.state.status, 'upgradeRequired');
+  await realtime.close();
+});
+
+const pluginRejection = { code: 'unprocessable', message: 'plugin command rejected', retryable: false, requestId: 'req-7f3a', reason: 'insufficient_balance' };
+
+test('plugin HTTP rejection exposes the safe envelope code and reason without the message', async () => {
+  const bodies = [
+    { response: () => jsonResponse(pluginRejection, 422), code: 'unprocessable', reason: 'insufficient_balance' },
+    { response: () => jsonResponse({ ...pluginRejection, reason: 'not safe metadata' }, 422), code: 'unprocessable', reason: null },
+    { response: () => jsonResponse({ ...pluginRejection, padding: 'x'.repeat(5000) }, 422), code: null, reason: null },
+    { response: () => new Response(JSON.stringify(pluginRejection), { status: 422, headers: { 'content-type': 'text/plain' } }), code: null, reason: null },
+    { response: () => new Response('{broken', { status: 422, headers: { 'content-type': 'application/json' } }), code: null, reason: null },
+  ];
+  for (const current of bodies) {
+    const fetch = async (url) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/auth/session') return jsonResponse({ environment_id: env, player_id: player, session_id: session });
+      if (path === '/v1/auth/csrf') return jsonResponse({ token: 'csrf' }, 200, { 'x-csrf-token': 'csrf' });
+      if (path === '/v1/arena/complete') return current.response();
+      throw new Error(`unexpected path: ${path}`);
+    };
+    const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+    await client.session.restore();
+    const handle = await client.plugin(commandBinding()).commands.complete.prepare({ x: 1 });
+    await assert.rejects(handle.send(), (error) => {
+      assert.ok(error instanceof CrxError);
+      assert.equal(error.kind, ErrorKind.Http);
+      assert.equal(error.status, 422);
+      assert.equal(error.code, current.code);
+      assert.equal(error.reason, current.reason);
+      assert.equal(error.toJSON().reason, current.reason);
+      assert.ok(!JSON.stringify(error).includes('plugin command rejected'));
+      return true;
+    });
+    await client.dispose();
+  }
+});
+
+test('realtime ticket rejection exposes the safe envelope code and reason', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ code: 'rate_limited', reason: 'too_many_tickets', message: 'slow down' }, 429);
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  await assert.rejects(realtime.connect(), (error) => {
+    assert.ok(error instanceof CrxError);
+    assert.equal(error.kind, ErrorKind.Http);
+    assert.equal(error.status, 429);
+    assert.equal(error.code, 'rate_limited');
+    assert.equal(error.reason, 'too_many_tickets');
+    return true;
+  });
+  await realtime.close();
+});
+
+test('session refresh retries exactly once with a fresh CSRF grant after a 403', async () => {
+  let expectedCsrf = 'csrf-fresh';
+  let refreshCalls = 0;
+  let csrfCalls = 0;
+  const fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/auth/session') return jsonResponse({ environment_id: env, player_id: player, session_id: session }, 200, { 'x-csrf-token': 'csrf-stale' });
+    if (path === '/v1/auth/csrf') { csrfCalls++; return jsonResponse({ token: expectedCsrf }, 200, { 'x-csrf-token': expectedCsrf }); }
+    if (path === '/v1/auth/refresh') {
+      refreshCalls++;
+      if (options.headers.get('x-csrf-token') !== expectedCsrf) return jsonResponse({ code: 'csrf_rejected' }, 403);
+      return jsonResponse(null, 204, { 'x-csrf-token': 'csrf-after-refresh' });
+    }
+    throw new Error(`unexpected path: ${path}`);
+  };
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+  await client.session.restore();
+  const state = await client.session.refresh();
+  assert.equal(state.status, 'authenticated');
+  assert.equal(refreshCalls, 2);
+  assert.equal(csrfCalls, 1);
+  await client.dispose();
+
+  // A second 403 is not a stale grant; refresh stays reauthRequired after one retry.
+  expectedCsrf = 'csrf-never-accepted';
+  refreshCalls = 0;
+  csrfCalls = 0;
+  const rejecting = createPlayerClient({
+    baseUrl: 'https://api.example.test',
+    environmentId: env,
+    fetch: async (url, options) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/auth/refresh') { refreshCalls++; return jsonResponse({ code: 'csrf_rejected' }, 403); }
+      return fetch(url, options);
+    },
+  });
+  await rejecting.session.restore();
+  await assert.rejects(rejecting.session.refresh(), (error) => error instanceof CrxError && error.kind === ErrorKind.Auth && error.status === 403);
+  assert.equal(rejecting.session.state.status, 'reauthRequired');
+  assert.equal(refreshCalls, 2);
+  assert.equal(csrfCalls, 1);
+  await rejecting.dispose();
+});
+
+class FakeBroadcastChannel {
+  static channels = [];
+  static posts = 0;
+  constructor(name) { this.name = name; this.closed = false; this.onmessage = null; FakeBroadcastChannel.channels.push(this); }
+  postMessage(data) {
+    if (this.closed) throw new Error('closed channel');
+    FakeBroadcastChannel.posts++;
+    for (const peer of FakeBroadcastChannel.channels) {
+      if (peer !== this && peer.name === this.name && !peer.closed) queueMicrotask(() => peer.onmessage?.({ data }));
+    }
+  }
+  close() { this.closed = true; }
+}
+
+test('csrf channel shares rotated tokens between same-origin clients so the other tab never sends a stale grant', async () => {
+  const original = globalThis.BroadcastChannel;
+  globalThis.BroadcastChannel = FakeBroadcastChannel;
+  FakeBroadcastChannel.channels = [];
+  FakeBroadcastChannel.posts = 0;
+  try {
+    let expectedCsrf = 'csrf-1';
+    let rotation = 1;
+    const forbidden = [];
+    const commandTokens = [];
+    let csrfCalls = 0;
+    const fetch = async (url, options) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/auth/session') return jsonResponse({ environment_id: env, player_id: player, session_id: session }, 200, { 'x-csrf-token': expectedCsrf });
+      if (path === '/v1/auth/csrf') { csrfCalls++; return jsonResponse({ token: expectedCsrf }, 200, { 'x-csrf-token': expectedCsrf }); }
+      if (path === '/v1/arena/complete') {
+        const token = options.headers.get('x-csrf-token');
+        commandTokens.push(token);
+        if (token !== expectedCsrf) { forbidden.push(token); return jsonResponse({ code: 'csrf_rejected' }, 403); }
+        expectedCsrf = `csrf-${++rotation}`;
+        return jsonResponse({ value: '1' }, 200, { 'x-csrf-token': expectedCsrf });
+      }
+      throw new Error(`unexpected path: ${path}`);
+    };
+    const options = { baseUrl: 'https://api.example.test', environmentId: env, fetch, csrf: { channel: true } };
+    const tabA = createPlayerClient(options);
+    const tabB = createPlayerClient(options);
+    assert.deepEqual(FakeBroadcastChannel.channels.map(({ name }) => name), [`crx-csrf:https://api.example.test:${env}`, `crx-csrf:https://api.example.test:${env}`]);
+    await tabA.session.restore();
+    await tabB.session.restore();
+    await tick();
+    const commandsA = tabA.plugin(commandBinding()).commands;
+    const commandsB = tabB.plugin(commandBinding()).commands;
+    await (await commandsA.complete.prepare({ x: 1 })).send();
+    await tick();
+    await (await commandsB.complete.prepare({ x: 2 })).send();
+    await tick();
+    await (await commandsA.complete.prepare({ x: 3 })).send();
+    assert.deepEqual(commandTokens, ['csrf-1', 'csrf-2', 'csrf-3']);
+    assert.deepEqual(forbidden, []);
+    assert.equal(csrfCalls, 0);
+    // Adopted tokens are not re-broadcast, so two tabs cannot ping-pong forever.
+    assert.ok(FakeBroadcastChannel.posts <= 6, `posts=${FakeBroadcastChannel.posts}`);
+    await tabA.dispose();
+    await tabB.dispose();
+    assert.ok(FakeBroadcastChannel.channels.every(({ closed }) => closed));
+
+    FakeBroadcastChannel.channels = [];
+    const named = createPlayerClient({ ...options, csrf: { channel: 'game-csrf' } });
+    const silent = createPlayerClient({ ...options, csrf: undefined });
+    assert.deepEqual(FakeBroadcastChannel.channels.map(({ name }) => name), ['game-csrf']);
+    await named.dispose();
+    await silent.dispose();
+    assert.throws(() => createPlayerClient({ ...options, csrf: { channel: '' } }), (error) => error instanceof CrxError && error.kind === ErrorKind.Configuration);
+  } finally {
+    globalThis.BroadcastChannel = original;
+  }
 });

@@ -1,44 +1,33 @@
 import type { RealtimeSubscription } from "@ferdiunal/open-play-ts/realtime";
 import {
-  ArenaBinding,
-  type Modules as ArenaModules,
-  type SchemaState as ArenaState,
-} from "../examples/arena.generated.js";
-import {
-  RouteRushBinding,
-  type Modules as RouteRushModules,
-  type SchemaState as RouteRushState,
-} from "../examples/route-rush.generated.js";
+  GenericFixtureBinding,
+  type Modules as FixtureModules,
+  type SchemaState as FixtureState,
+} from "./fixtures/generic-plugin/binding.generated.js";
 
-declare const arenaScene: RealtimeSubscription<ArenaModules["movement"]>;
-declare const routeRushScene: RealtimeSubscription<RouteRushModules["delivery"]>;
+declare const primaryScene: RealtimeSubscription<FixtureModules["primary"]>;
+declare const secondaryScene: RealtimeSubscription<FixtureModules["secondary"]>;
 
-void arenaScene.input.send(ArenaBinding.modules.movement.input, { delta: 32 });
-void routeRushScene.input.send(RouteRushBinding.modules.delivery.input, {
-  progressDeltaMm: 5_000,
-});
-const stopArena = arenaScene.on(ArenaBinding.modules.movement.state, (payload) => {
+void primaryScene.input.send(GenericFixtureBinding.modules.primary.input, { delta: 32 });
+void secondaryScene.input.send(GenericFixtureBinding.modules.secondary.input, { delta: -32 });
+const stopPrimary = primaryScene.on(GenericFixtureBinding.modules.primary.state, (payload) => {
   const exactPosition: bigint = payload.position;
   void exactPosition;
 });
-const stopRouteRush = routeRushScene.on(RouteRushBinding.modules.delivery.state, (payload) => {
-  const exactProgress: bigint = payload.progressMm;
-  const delivered: boolean = payload.delivered;
-  void exactProgress;
-  void delivered;
+const stopSecondary = secondaryScene.on(GenericFixtureBinding.modules.secondary.state, (payload) => {
+  const exactPosition: bigint = payload.position;
+  void exactPosition;
 });
-stopArena();
-stopRouteRush();
+stopPrimary();
+stopSecondary();
 
-const arenaState: ArenaState = { position: 1_000_000n };
-const routeRushState: RouteRushState = { delivered: false, progressMm: 100_000n };
-void arenaState;
-void routeRushState;
+const fixtureState: FixtureState = { position: 1_000_000n };
+void fixtureState;
 
-// @ts-expect-error RouteRush descriptor'ı Arena subscription'ına gönderilemez.
-void arenaScene.input.send(RouteRushBinding.modules.delivery.input, { delta: 1 });
-// @ts-expect-error Arena input alanı number'dır; string kabul etmez.
-void arenaScene.input.send({ delta: "1" });
-// @ts-expect-error int64 state alanı number değil bigint'tir.
-const lossyRouteRushState: RouteRushState = { delivered: false, progressMm: 1 };
-void lossyRouteRushState;
+// @ts-expect-error Secondary descriptor cannot be sent to the primary subscription.
+void primaryScene.input.send(GenericFixtureBinding.modules.secondary.input, { delta: 1 });
+// @ts-expect-error Input fields are numbers, not strings.
+void primaryScene.input.send({ delta: "1" });
+// @ts-expect-error int64 state fields are bigint, not number.
+const lossyFixtureState: FixtureState = { position: 1 };
+void lossyFixtureState;

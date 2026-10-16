@@ -6,8 +6,8 @@
  * `credentials: include` ile tüketir; token gövdesini public state'e taşımaz.
  * **Kapsam:** Email auth, session restore, CSRF rotation, refresh/logout
  * lifecycle'ı, scope generation fence'i ve `PluginBinding` için güvenli HTTP
- * executor. Guest bootstrap ve provider credential akışı backend kapısı gelene
- * kadar capability olarak açıkça reddedilir.
+ * executor. Guest bootstrap token'ı yalnız mutation gövdesinde üretilir; cookie
+ * session ve provider credential'ları public state'e taşınmaz.
  */
 
 import { canonicalJson, dataRecord, parseJson, type JsonValue } from "./json.js";
@@ -19,7 +19,7 @@ import {
   type PlayerId,
   type SessionId,
 } from "./ids.js";
-import { CrxError, ErrorKind } from "./error.js";
+import { CrxError, ErrorKind, readErrorEnvelope } from "./error.js";
 import {
   createBoundPlugin,
   createPublicBoundPlugin,
@@ -92,6 +92,17 @@ export interface PlayerCookieAuth {
   readonly mode: "cookie";
 }
 
+/** Sekmeler arası CSRF token paylaşımı ayarı. */
+export interface PlayerCsrfOptions {
+  /**
+   * `true` ise döndürülen her CSRF token'ı `crx-csrf:<origin>:<environmentId>`
+   * adlı `BroadcastChannel` ile aynı origin'deki diğer sekmelere yayınlanır ve
+   * onlardan gelen token benimsenir; string verilirse kanal adı odur. Token asla
+   * `localStorage`'a yazılmaz. `BroadcastChannel` yoksa sessizce devre dışıdır.
+   */
+  readonly channel?: boolean | string;
+}
+
 /** Oyuncu client kurulumu; immutable environment ve API kökü taşır. */
 export interface PlayerClientOptions {
   /** HTTPS API kökü; geliştirmede yalnız localhost/loopback HTTP kabul edilir. */
@@ -108,8 +119,10 @@ export interface PlayerClientOptions {
   readonly timeoutMs?: number;
   /** Başarılı plugin yanıtları için üst byte sınırı. */
   readonly maxResponseBytes?: number;
+  /** Aynı origin sekmeleri arasında strict CSRF token rotasyonunu eşitler (TD-42). */
+  readonly csrf?: PlayerCsrfOptions;
   /** Realtime transport ayarları; WebSocket factory/clock yalnız test edilebilirlik içindir. */
-  readonly realtime?: Omit<RealtimeClientOptions, "baseUrl" | "environmentId" | "fetch" | "getSession" | "getCsrfToken" | "onCsrfToken" | "onAuthFailure">;
+  readonly realtime?: Omit<RealtimeClientOptions, "baseUrl" | "environmentId" | "fetch" | "getSession" | "getCsrfToken" | "refreshCsrfToken" | "onCsrfToken" | "onAuthFailure">;
 }
 
 /** Doğrulanmış, public auth state; secret/token içermez. */
@@ -160,6 +173,16 @@ export interface SignInEmailInput {
   readonly password: string;
 }
 
+/** Guest oturumunu aynı PlayerId üzerinde kalıcı email kimliğine yükseltme isteği. */
+export interface UpgradeGuestInput {
+  /** Yeni email adresi; server normalize eder ve çakışmayı transaction'da reddeder. */
+  readonly email: string;
+  /** Ham parola; log/journal/error içine yazılmaz. */
+  readonly password: string;
+  /** Guest profilinde korunacak veya güncellenecek görünen ad. */
+  readonly displayName: string;
+}
+
 /** Public auth operation seçenekleri. */
 export interface SessionOperationOptions extends RequestOptions {}
 
@@ -183,10 +206,10 @@ export interface PlayerSession {
   signUpEmail(input: SignUpEmailInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /** Email + parola ile giriş yapar. */
   signInEmail(input: SignInEmailInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
-  /** B1 guest bootstrap gelene kadar explicit capability reddi. */
-  signInGuest(options?: SessionOperationOptions): Promise<never>;
-  /** B1 identity mapping gelene kadar explicit capability reddi. */
-  upgradeGuest(options?: SessionOperationOptions): Promise<never>;
+  /** CSPRNG guest bootstrap ile cookie session açar; ham token public state'e taşınmaz. */
+  signInGuest(options?: SessionOperationOptions): Promise<AuthenticatedSession>;
+  /** Guest'i aynı PlayerId üzerinde email kimliğine yükseltir. */
+  upgradeGuest(input: UpgradeGuestInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /** OAuth authorize başlangıcı; provider credential'ı SDK'ya aktarılmaz. */
   startOAuth(provider: string, callbackUrl: string, options?: SessionOperationOptions): Promise<OAuthStartResult>;
   /** Google authorize başlangıcı; generic provider string'ini caller'dan kaldırır. */
@@ -362,8 +385,8 @@ interface SessionControllerPort {
   restore(options: SessionOperationOptions): Promise<SessionState>;
   signUpEmail(input: SignUpEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
   signInEmail(input: SignInEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
-  signInGuest(options: SessionOperationOptions): Promise<never>;
-  upgradeGuest(options: SessionOperationOptions): Promise<never>;
+  signInGuest(options: SessionOperationOptions): Promise<AuthenticatedSession>;
+  upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
   startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions): Promise<OAuthStartResult>;
   startGoogleOAuth(callbackUrl: string, options: SessionOperationOptions): Promise<OAuthStartResult>;
   completeOAuth(input: { provider: string; code: string; state: string }, options: SessionOperationOptions): Promise<AuthenticatedSession>;
@@ -380,8 +403,8 @@ class SessionFacade implements PlayerSession {
   restore(options: SessionOperationOptions = {}): Promise<SessionState> { return this.#port.restore(options); }
   signUpEmail(input: SignUpEmailInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.signUpEmail(input, options); }
   signInEmail(input: SignInEmailInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.signInEmail(input, options); }
-  signInGuest(options: SessionOperationOptions = {}): Promise<never> { return this.#port.signInGuest(options); }
-  upgradeGuest(options: SessionOperationOptions = {}): Promise<never> { return this.#port.upgradeGuest(options); }
+  signInGuest(options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.signInGuest(options); }
+  upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.upgradeGuest(input, options); }
   startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> { return this.#port.startOAuth(provider, callbackUrl, options); }
   startGoogleOAuth(callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> { return this.#port.startGoogleOAuth(callbackUrl, options); }
   completeOAuth(input: { provider: string; code: string; state: string }, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.completeOAuth(input, options); }
@@ -408,6 +431,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   readonly #realtimeClient: RealtimeClient;
   readonly session: PlayerSession;
   #browserUnsubscribe: (() => void) | undefined;
+  #csrfChannel: CsrfChannelPort | undefined;
   #state: SessionState = { status: "signedOut" };
   #generation = 0n;
   #csrfToken: string | undefined;
@@ -436,6 +460,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     }
     this.#locks = this.#browser.locks;
     this.#browserUnsubscribe = this.#browser.subscribe((event) => this.#onCoordination(event));
+    this.#csrfChannel = openCsrfChannel(options.csrf, this.#origin, this.#environmentId, (token) => this.#adoptCsrfToken(token));
     const realtimeOptions: RealtimeClientOptions = {
       ...(options.realtime ?? {}),
       baseUrl: this.#root,
@@ -447,6 +472,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
         return { environmentId: state.environmentId, playerId: state.playerId, generation: state.generation };
       },
       getCsrfToken: async (): Promise<string | undefined> => this.#ensureCsrf(),
+      refreshCsrfToken: async (): Promise<string | undefined> => this.#refreshCsrfAfterForbidden(),
       onCsrfToken: (token: string): void => { this.#setCsrfToken(token); },
       onAuthFailure: (): void => { if (!this.#disposed) this.#setState({ status: "reauthRequired" }); },
     };
@@ -534,6 +560,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     this.#publicPlugins.clear();
     this.#browserUnsubscribe?.();
     this.#browserUnsubscribe = undefined;
+    try { this.#csrfChannel?.close(); } catch { /* channel close is best-effort local cleanup */ }
+    this.#csrfChannel = undefined;
     this.#setState({ status: "disposed" });
     if (this.#ownsBrowser) await this.#browser.dispose();
   }
@@ -578,14 +606,24 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     return this.#emailAuth("/v1/auth/sign-in/email", input, options);
   }
 
-  async signInGuest(_options: SessionOperationOptions = {}): Promise<never> {
+  async signInGuest(options: SessionOperationOptions = {}): Promise<AuthenticatedSession> {
     this.#assertAlive();
-    throw new CrxError(ErrorKind.CapabilityUnavailable, null, 0, { operation: "signInGuest" });
+    const bootstrapToken = createGuestBootstrapToken();
+    return this.#authenticateWithMutation(
+      "/v1/auth/sign-in/guest",
+      { bootstrap_token: bootstrapToken },
+      options,
+    );
   }
 
-  async upgradeGuest(_options: SessionOperationOptions = {}): Promise<never> {
+  async upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> {
     this.#assertAlive();
-    throw new CrxError(ErrorKind.CapabilityUnavailable, null, 0, { operation: "upgradeGuest" });
+    validateEmailInput(input);
+    return this.#authenticateWithMutation(
+      "/v1/auth/guest/upgrade/email",
+      { email: input.email, password: input.password, display_name: input.displayName },
+      options,
+    );
   }
 
   async startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> {
@@ -601,8 +639,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   /**
    * Google OAuth başlangıcını generic provider yüzeyine güvenli biçimde bağlar.
    *
-   * **Neden yazıldı:** RouteRush ve diğer oyunlar provider adını serbest metin
-   * olarak tekrar etmeden aynı OAuth sözleşmesini kullanabilmelidir.
+   * **Neden yazıldı:** Farklı consumer'lar provider adını serbest metin olarak
+   * tekrar etmeden aynı OAuth sözleşmesini kullanabilmelidir.
    * **Kullanım:** Backend'in döndürdüğü authorize URL'i browser'a yönlendirmeden
    * önce çağrılır; callback/session exchange bu SDK'nın dışında, backend'e aittir.
    *
@@ -742,12 +780,16 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   async #emailAuth(path: string, input: SignUpEmailInput | SignInEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession> {
     this.#assertAlive();
     validateEmailInput(input);
-    const owner = this.#generation;
-    const authAttempt = ++this.#authAttempt;
-    this.#setState({ status: "authenticating" });
     const body: JsonValue = "displayName" in input
       ? { email: input.email, password: input.password, display_name: input.displayName }
       : { email: input.email, password: input.password };
+    return this.#authenticateWithMutation(path, body, options);
+  }
+
+  async #authenticateWithMutation(path: string, body: JsonValue, options: SessionOperationOptions): Promise<AuthenticatedSession> {
+    const owner = this.#generation;
+    const authAttempt = ++this.#authAttempt;
+    this.#setState({ status: "authenticating" });
     try {
       await this.#mutation(path, body, options);
       this.#assertGeneration(owner);
@@ -849,14 +891,69 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   }
 
   #setCsrfToken(value: string): void {
-    this.#csrfToken = safeToken(value, 512);
+    const token = safeToken(value, 512);
+    const changed = token !== this.#csrfToken;
+    this.#csrfToken = token;
+    if (changed && this.#csrfChannel) {
+      try { this.#csrfChannel.postMessage(token); } catch { /* another tab will recover through the single 403 retry */ }
+    }
   }
 
-  async #mutation(path: string, body: JsonValue, options: RequestOptions, extraHeaders: Record<string, string> = {}, method = "POST"): Promise<HttpResult> {
+  /** Başka sekmenin döndürdüğü token'ı yeniden yayınlamadan benimser. */
+  #adoptCsrfToken(value: unknown): void {
+    if (this.#disposed || typeof value !== "string" || value.length > 512 || !SAFE_TOKEN.test(value)) return;
+    this.#csrfToken = value;
+  }
+
+  /**
+   * Response-loss sonrası sunucunun rotate ettiği CSRF grant'i yeniden eşitler.
+   *
+   * **Neden yazıldı:** Strict CSRF her başarılı mutation'da token'ı rotate eder.
+   * Mutation sunucuda commit olup yanıt yolda kaybolursa browser yeni cookie/header
+   * çiftini alamaz; sonraki aynı-key-safe plugin command eski token ile 403 alır.
+   * Tek kullanımlık olmayan bu GET yeni grant'i alır, command retry'i ise aynı
+   * idempotency key ile yapılır; business mutation körlemesine yeniden çalıştırılmaz.
+   */
+  async #refreshCsrfAfterForbidden(): Promise<string> {
     return this.#locks.runExclusive(originLockName(this.#origin), async () => {
+      this.#csrfToken = undefined;
+      return this.#issueCsrf();
+    });
+  }
+
+  /**
+   * CSRF korumalı tek mutation kanalı; 403'te taze grant ile tam bir kez yeniden dener.
+   *
+   * **Neden yazıldı:** Strict CSRF her başarılı mutation'da token'ı döndürür. Başka
+   * sekme veya yanıtı kaybolan bir mutation token'ı eskitmişse sunucu 403 döner ve
+   * isteği uygulamaz; auth refresh dahil her mutation tek bir taze-token denemesiyle
+   * kurtulur (TD-42/TD-43). İkinci 403 gerçek yetki reddidir ve çağırana iletilir.
+   *
+   * # Parametreler
+   * - `path: string` — API köküne göre göreli mutation yolu.
+   * - `body: JsonValue` — canonical JSON gövdesi.
+   * - `options: RequestOptions` — deadline ve iptal sinyali.
+   * - `extraHeaders: Record<string, string>` — plugin sözleşme/idempotency başlıkları.
+   * - `method: string` — HTTP metodu; varsayılan `POST`.
+   *
+   * # Dönüş
+   * - `HttpResult` — 2xx yanıtın durum, başlık ve gövdesi.
+   *
+   * # Hatalar
+   * - `CrxError` — ikinci 403 dahil `#request`'in ürettiği her hata.
+   */
+  async #mutation(path: string, body: JsonValue, options: RequestOptions, extraHeaders: Record<string, string> = {}, method = "POST"): Promise<HttpResult> {
+    const attempt = (): Promise<HttpResult> => this.#locks.runExclusive(originLockName(this.#origin), async () => {
       const token = this.#csrfToken ?? await this.#issueCsrf();
       return this.#request(path, method, body, options, token, extraHeaders);
     });
+    try {
+      return await attempt();
+    } catch (error: unknown) {
+      if (!(error instanceof CrxError) || error.status !== 403) throw error;
+      await this.#refreshCsrfAfterForbidden();
+      return attempt();
+    }
   }
 
   async #issueCsrf(): Promise<string> {
@@ -961,6 +1058,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       return this.#checkPluginStatus(operation, result);
     }
     if (credentials === "omit") throw new CrxError(ErrorKind.CapabilityUnavailable, null, 0, { operation: operation.name });
+    // `#mutation` owns the single stale-CSRF retry; the command carries an immutable
+    // idempotency key, so that retry is safe even after a lost committed response.
     const result = await this.#mutation(operation.path, payload, options, headers, operation.method);
     return this.#checkPluginStatus(operation, result);
   }
@@ -1040,8 +1139,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
         return { status: response.status, headers: response.headers, body: null };
       }
       if (response.status < 200 || response.status > 299) {
-        void response.body?.cancel().catch(() => undefined);
-        throw new CrxError(isAuthStatus(response.status) ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status);
+        const envelope = await readErrorEnvelope(response, requestSignal);
+        throw new CrxError(isAuthStatus(response.status) ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status, 0, envelope);
       }
       if (response.status === 204) {
         void response.body?.cancel().catch(() => undefined);
@@ -1084,11 +1183,22 @@ export function createPlayerClient(options: PlayerClientOptions): PlayerClient {
   return new PlayerClientImpl(options);
 }
 
-function validateEmailInput(input: SignUpEmailInput | SignInEmailInput): void {
+function validateEmailInput(input: SignUpEmailInput | SignInEmailInput | UpgradeGuestInput): void {
   if (!input || typeof input.email !== "string" || input.email.length < 3 || input.email.length > 320 || /[\u0000-\u001f\u007f]/.test(input.email) ||
       typeof input.password !== "string" || input.password.length < 1 || input.password.length > 1024 ||
       /[\u0000-\u001f\u007f]/.test(input.password)) throw contract();
   if ("displayName" in input && (typeof input.displayName !== "string" || input.displayName.length < 1 || input.displayName.length > 256 || /[\u0000-\u001f\u007f]/.test(input.displayName))) throw contract();
+}
+
+function createGuestBootstrapToken(): string {
+  const bytes = new Uint8Array(32);
+  try {
+    if (!globalThis.crypto || typeof globalThis.crypto.getRandomValues !== "function") throw new Error();
+    globalThis.crypto.getRandomValues(bytes);
+  } catch {
+    throw configuration();
+  }
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function decodeSession(value: JsonValue | null, environmentId: EnvironmentId): SessionWire {
@@ -1136,6 +1246,51 @@ function validPluginPath(path: unknown): path is string {
 function normalizePlayerError(error: unknown): CrxError {
   if (error instanceof CrxError) return error;
   return contract();
+}
+
+/** `BroadcastChannel`'ın SDK'nın kullandığı dar yüzeyi. */
+interface CsrfChannelPort {
+  postMessage(message: string): void;
+  close(): void;
+  onmessage: ((event: { readonly data: unknown }) => void) | null;
+}
+
+/**
+ * Ayar açıksa ve ortamda `BroadcastChannel` varsa CSRF kanalını açar.
+ *
+ * **Neden yazıldı:** Aynı origin'in sekmeleri aynı CSRF çerezini paylaşır; strict
+ * rotasyonda her sekme kendi bellek token'ını tutarsa diğerinin sonraki mutation'ı
+ * 403 alır (TD-42). Kanal adı origin + environment'a bağlıdır; token kalıcı
+ * depolamaya yazılmaz.
+ *
+ * # Parametreler
+ * - `options: PlayerCsrfOptions | undefined` — `channel` kapalı/yoksa kanal açılmaz.
+ * - `origin: string` — client'ın API origin'i.
+ * - `environmentId: EnvironmentId` — client'ın sabit environment'ı.
+ * - `adopt: (token: unknown) => void` — gelen token'ı doğrulayıp benimseyen geri çağrı.
+ *
+ * # Dönüş
+ * - `CsrfChannelPort | undefined` — açılmış kanal; kapalı ayar veya global yoksa `undefined`.
+ *
+ * # Hatalar
+ * - `CrxError(Configuration)` — `channel` geçersiz bir string veya tip ise.
+ */
+function openCsrfChannel(
+  options: PlayerCsrfOptions | undefined,
+  origin: string,
+  environmentId: EnvironmentId,
+  adopt: (token: unknown) => void,
+): CsrfChannelPort | undefined {
+  if (options === undefined) return undefined;
+  if (!options || typeof options !== "object") throw configuration();
+  const setting = options.channel;
+  if (setting === undefined || setting === false) return undefined;
+  if (setting !== true && (typeof setting !== "string" || setting.length < 1 || setting.length > 256 || /[\u0000-\u001f\u007f]/.test(setting))) throw configuration();
+  const Channel = (globalThis as { BroadcastChannel?: new (name: string) => CsrfChannelPort }).BroadcastChannel;
+  if (typeof Channel !== "function") return undefined;
+  const channel = new Channel(setting === true ? `crx-csrf:${origin}:${environmentId as string}` : setting);
+  channel.onmessage = (event) => { adopt(event?.data); };
+  return channel;
 }
 
 /** Player default'u için browser global'i okumayan process-local lock. */
