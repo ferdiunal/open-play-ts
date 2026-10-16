@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0367 (Open Play SPEC-0130 B / CHG-0466 display-name endpoint; player change-password endpoint)
 **Spec:** `docs/specs/SPEC-0367-session-display-name-and-password.md`
-**Commit:** pending
+**Commit:** `1a7afe7`
 
 `PlayerSession` gains `rename({ displayName })` (`POST /v1/auth/session/display-name`) and
 `changePassword({ currentPassword, newPassword })` (`POST /v1/auth/change-password`), so consumers stop

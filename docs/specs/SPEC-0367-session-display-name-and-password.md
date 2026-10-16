@@ -367,7 +367,7 @@ eski `refresh`/`restore` sonuçlarının `signedOut`'u ezmesini engeller (`Scope
   Bölüm `## [0.1.6]` ile satır başında başlamalı (CHG-0368 release workflow'u bu başlığı awk ile çıkarır).
 - [x] G11 — `MEMORY.md`: en üste CHG-0367 özeti (`→ CHG-0367`) + Kapsam dışı borç notları.
 - [x] G12 — Bu spec: görev/test/DoD kutuları ve Durum güncellenir.
-- [ ] G13 — Kalite kapıları (DoD) + commit; `**Commit:**` hash'i pin'lenir.
+- [x] G13 — Kalite kapıları (DoD) + commit; `**Commit:**` hash'i pin'lenir.
 
 ## Test planı
 
@@ -465,7 +465,7 @@ Parola sabitleri `'current-secret-1'`, `'next-secret-22'`; görünen adlar nötr
 - [x] `npm test` = 174 baseline + yeni testler, 0 fail; mevcut testler değiştirilmeden geçer.
 - [x] Sürüm `0.1.6`: `package.json` ve `package-lock.json` (2 yer); README release örneği `v0.1.6`.
 - [x] `src/index.ts` üç yeni tipi ihraç eder; README "Görünen ad ve parola" bölümü ve 403 istisnası yazılı.
-- [ ] `CHANGELOG.md` en üstte `## [0.1.6]` bölümü, `CHG-0367`, `**Commit:**` hash'i pin'li
+- [x] `CHANGELOG.md` en üstte `## [0.1.6]` bölümü, `CHG-0367`, `**Commit:**` hash'i pin'li
   (`git log --oneline` ile doğrulanabilir); `MEMORY.md` `→ CHG-0367` referanslı.
 - [x] Release kapısı (repo kökünde, RAM sınırlı):
 
