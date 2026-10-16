@@ -69,7 +69,7 @@ Local only (2026-10-16, Node 22.23.3, every command under
 #### [CHG-0369 follow-up] — 2026-10-16 — Apply the stage-end review findings
 
 **Spec:** `docs/specs/SPEC-0369-realtime-input-pipelining.md` ("Uygulama notları (CHG-0369 follow-up)")
-**Commit:** pending
+**Commit:** `9250559`
 
 The client input token bucket no longer freezes when the clock steps back. It used to keep its anchor at
 `max(bucket.at, now)`, so after the default `Date.now()` clock jumped back (e.g. an NTP correction) no token was
