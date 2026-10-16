@@ -2,8 +2,9 @@
 
 ## Durum
 
-uygulandı — 2026-10-16 (`CHG-0369`, commit `f925dd3`; yerel release kapısı yeşil). Push/tag/PR/yayın ana oturumdadır; hosted CI ve
-yayın kanıtı bu spec'in iddiası değildir.
+uygulandı — 2026-10-16 (`CHG-0369`, commit `f925dd3`; yerel release kapısı yeşil). Aşama sonu inceleme bulguları
+`CHG-0369 follow-up` ile uygulandı (yerel kapı yeşil, 233/233; aşağıda "Uygulama notları"). Push/tag/PR/yayın ana
+oturumdadır; hosted CI ve yayın kanıtı bu spec'in iddiası değildir.
 
 **Kaynak karar:** Open Play `docs/specs/SPEC-0146-realtime-input-pipelining.md` (kullanıcı onayı 2026-10-16, "Opsiyon 1 +
 SDK düzeltmeleri"). Bu spec, o kararın bu paketteki uygulamasıdır; tasarım gerekçesi, ölçüm ve sunucu tarafı orada tutulur.
@@ -74,11 +75,30 @@ olduğu gibi geçirir. Başka public yüzey değişmez.
   0 `Backpressure`; `maxPendingInputs: 1` ile ≤ 34 ACK (ölçülen 33, ~6,6/s — sahadaki 7,6/s ölçümüyle uyumlu).
 - [x] Mevcut "ResyncRequired triggers one automatic full resync and a second resync failure fences stale" testi değişmedi.
 
+## Uygulama notları (CHG-0369 follow-up)
+
+Aşama sonu incelemesinin iki bulgusu; her düzeltme önce kırmızı testle (yeni 3 test eski kaynakta 3/3 kırmızı).
+
+- **M1 — saat geri adımı:** `takeInputToken` çapayı `max(bucket.at, now)`'da tutuyordu; varsayılan `Date.now()` geri
+  atlarsa (NTP) saat eski çapaya yetişene kadar hiç dolum olmuyordu (5 dk geri = 5 dk `Backpressure`). Artık dolum
+  `max(0, now − at)` ve çapa her çağrıda `now`; geri adım dolum üretmez ama dondurmaz. `defaultClock` değişmedi.
+  Test: "client input token bucket re-anchors when the clock steps back and keeps refilling at the descriptor rate"
+  (boş bucket, saat 5 dk geri, 49 ms'de hâlâ ret, 50 ms'de bir input kabul, sonraki 50 ms'de bir tane daha).
+- **TD-84 — kapı sonrası yerel hata (kapandı):** Önceki "Bilinçli kapsam dışı / borç" maddesi artık geçerli değil.
+  Frame boyutu `Contract` ve fırlatan `#sendFrame` (tampon `Backpressure`, kapalı soket, `socket.send` hatası) frame
+  sokete verilmeden olur; `#sendInput` sırayı `rewindInputSequence(seq)` ile (yalnız `seq` hâlâ son verilen sıraysa;
+  senkron yolda hep öyledir) ve token'ı `refundInputToken()` ile geri verir. Codec `Contract`'ı sıra almadan önce
+  oluşur, yalnız token'ı geri verir. Sıra, session-epoch kontrolünden sonra alınır. Pending input map'i zaten
+  `#sendFrame` hatasında siliniyordu. Testler: "an oversize or unencodable strict input fails with Contract and gives
+  back its inputSeq and bucket token" (kapasite 1: iki `Contract` sonrası sonraki input `inputSeq` 1 ile gider, ek
+  `Join` yok), "a socket buffer Backpressure or send error after the gate gives back the inputSeq and the bucket token"
+  (tampon `Backpressure` ve `socket.send` hatası sonrası 29 ve 30 kabul, 31 bucket'tan ret).
+- **Mutation:** CHG-0369'un 16 mutantı yine öldü; 10 yeni mutantın 9'u öldü. Hayatta kalan (`rewindInputSequence`'ta
+  `#inputSeq === seq` korumasını kaldırmak) eşdeğerdir: senkron gönderim yolunda geri alınan sıra her zaman son sıradır.
+  Ayrıntı `CHANGELOG.md` `[CHG-0369 follow-up]`.
+
 ## Bilinçli kapsam dışı / borç
 
-- Gönderim kapısından **sonra** oluşan yerel hatalar (frame boyutu `Contract`, `#sendFrame` buffer `Backpressure`/soket
-  hatası) sıra numarasını zaten harcamış olur (P0'dan beri böyle); sonraki input'un `ResyncRequired` ACK'i D3 sayesinde
-  tek bir resync'e dönüşür. Bucket token'ı da bu durumda harcanmış sayılır (yalnız istemciyi daha muhafazakâr yapar).
 - ArenaRace istemcisi (Open Play SPEC-0146 D6/T5) ve sunucu sabitleme testleri (T4) ayrı işlerdir.
 
 ## Definition of Done

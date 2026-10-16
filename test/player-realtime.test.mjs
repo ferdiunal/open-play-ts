@@ -1958,6 +1958,65 @@ test('a 150 ms RTT link sustains a 20 Hz strict input loop with the default wind
   assert.equal(single.applied + single.backpressure, 100);
 });
 
+test('client input token bucket re-anchors when the clock steps back and keeps refilling at the descriptor rate', async () => {
+  const { clock, realtime, socket, joined } = await liveDrive({}, { inputLimits: { ratePerSecond: 20, burst: 40 } });
+  for (let x = 1; x <= 30; x++) await sendAndAck(socket, joined, x);
+  await assert.rejects(sendAndAck(socket, joined, 31), isBackpressure);
+  // Varsayılan saat `Date.now()`'dır; NTP düzeltmesi onu geri alabilir. Geri adım dolum üretmez ama dolumu da dondurmaz.
+  clock.time -= 5 * 60_000;
+  await assert.rejects(sendAndAck(socket, joined, 31), isBackpressure);
+  clock.advance(49);
+  await assert.rejects(sendAndAck(socket, joined, 31), isBackpressure);
+  clock.advance(1);
+  assert.equal((await sendAndAck(socket, joined, 31)).inputSeq, 31n);
+  await assert.rejects(sendAndAck(socket, joined, 32), isBackpressure);
+  clock.advance(50);
+  assert.equal((await sendAndAck(socket, joined, 32)).inputSeq, 32n);
+  assert.equal(inputFrames(socket).length, 32);
+  await realtime.close();
+});
+
+test('an oversize or unencodable strict input fails with Contract and gives back its inputSeq and bucket token', async () => {
+  const probe = await liveDrive();
+  await sendAndAck(probe.socket, probe.joined, 1);
+  const frameSize = JSON.stringify(inputFrames(probe.socket)[0]).length;
+  await probe.realtime.close();
+  // Kapasite max(1, 1 - ceil(1 / 2)) = 1 ve pencere 1: tek bir harcanmış token ya da sıra testi düşürür.
+  const { clock, realtime, socket, joined } = await liveDrive({}, { inputMaxBytes: frameSize + 3, inputLimits: { ratePerSecond: 1, burst: 1 } });
+  const isContract = (error) => error instanceof CrxError && error.kind === ErrorKind.Contract;
+  await assert.rejects(joined.input.send({ x: 4294967295 }), isContract);
+  await assert.rejects(joined.input.send({ x: -1 }), isContract);
+  assert.equal(inputFrames(socket).length, 0);
+  assert.equal((await sendAndAck(socket, joined, 2)).inputSeq, 1n);
+  await assert.rejects(sendAndAck(socket, joined, 3), isBackpressure);
+  clock.advance(1_000);
+  assert.equal((await sendAndAck(socket, joined, 3)).inputSeq, 2n);
+  assert.deepEqual(inputFrames(socket).map((frame) => frame.inputSeq), ['1', '2']);
+  assert.equal(joinCount(socket), 1);
+  assert.equal(joined.state, 'live');
+  await realtime.close();
+});
+
+test('a socket buffer Backpressure or send error after the gate gives back the inputSeq and the bucket token', async () => {
+  const { realtime, socket, joined } = await liveDrive({}, { inputLimits: { ratePerSecond: 20, burst: 40 } });
+  // Kapasite 30; 28 gönderimden sonra bucket'ta tam iki token kalır.
+  for (let x = 1; x <= 28; x++) assert.equal((await sendAndAck(socket, joined, x)).inputSeq, BigInt(x));
+  socket.bufferedAmount = MAX_REALTIME_BUFFER_BYTES;
+  await assert.rejects(joined.input.send({ x: 29 }), (error) => isBackpressure(error) && error.operation === 'input');
+  socket.bufferedAmount = 0;
+  socket.send = () => { throw new Error('socket send failed'); };
+  await assert.rejects(joined.input.send({ x: 29 }), (error) => error instanceof CrxError && error.kind === ErrorKind.Realtime);
+  delete socket.send;
+  assert.equal(inputFrames(socket).length, 28);
+  assert.equal((await sendAndAck(socket, joined, 29)).inputSeq, 29n);
+  assert.equal((await sendAndAck(socket, joined, 30)).inputSeq, 30n);
+  await assert.rejects(sendAndAck(socket, joined, 31), isBackpressure);
+  assert.deepEqual(inputFrames(socket).slice(-2).map((frame) => frame.inputSeq), ['29', '30']);
+  assert.equal(joinCount(socket), 1);
+  assert.equal(joined.state, 'live');
+  await realtime.close();
+});
+
 const pluginRejection = { code: 'unprocessable', message: 'plugin command rejected', retryable: false, requestId: 'req-7f3a', reason: 'insufficient_balance' };
 
 test('plugin HTTP rejection exposes the safe envelope code and reason without the message', async () => {

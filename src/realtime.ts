@@ -203,8 +203,9 @@ export interface RealtimeClientOptions {
    *
    * Tamsayı 1..8, varsayılan 4 (Open Play SPEC-0146 D1: 150 ms RTT'de 20 Hz için en az 3, jitter payıyla 4).
    * Etkin derinlik `min(maxPendingInputs, descriptor.burst ?? maxPendingInputs)`'tur. Pencere doluysa
-   * `input.send` sıra numarası harcamadan `Backpressure` ile reddeder. `1`, eski "ACK gelmeden ikinci
-   * input yok" davranışıdır. Aralık dışı veya tamsayı olmayan değer `Configuration` hatasıdır.
+   * `input.send` sıra numarası harcamadan `Backpressure` ile reddeder; soket tamponu dolu `Backpressure`,
+   * frame boyutu `Contract` ve soket gönderim hatası da sırayı ve bucket token'ını geri verir. `1`, eski
+   * "ACK gelmeden ikinci input yok" davranışıdır. Aralık dışı veya tamsayı olmayan değer `Configuration` hatasıdır.
    */
   readonly maxPendingInputs?: number;
 }
@@ -1683,17 +1684,23 @@ export class RealtimeClient implements RealtimeConnection {
       if (pending.subscription === subscription) pendingCount++;
     }
     if (pendingCount >= Math.min(this.#maxPendingInputs, burst ?? this.#maxPendingInputs)) return Promise.reject(backpressure("input"));
-    if (ratePerSecond !== undefined && burst !== undefined && !subscription.takeInputToken(ratePerSecond, burst, this.#clock.now())) {
+    const limited = ratePerSecond !== undefined && burst !== undefined;
+    if (limited && !subscription.takeInputToken(ratePerSecond, burst, this.#clock.now())) {
       return Promise.reject(backpressure("input"));
     }
+    // Open Play TD-84: kapıdan sonra, frame sokete verilmeden oluşan yerel hata token'ı ve sırayı geri verir;
+    // sunucu hiç görmediği bir sırayı beklemez, sonraki input boşluk (ResyncRequired → full resync) açmaz.
     const codec = descriptor.codec as PluginCodec;
     let encoded: JsonValue;
-    try { encoded = codec.encode(descriptor.schema, payload); } catch { return Promise.reject(contract()); }
+    try { encoded = codec.encode(descriptor.schema, payload); } catch {
+      if (limited) subscription.refundInputToken();
+      return Promise.reject(contract());
+    }
     const fingerprint = canonicalJson(encoded);
     const requestId = newRequestId();
-    const inputSeq = subscription.nextInputSequence();
     const sessionEpoch = this.#sessionEpoch;
     if (sessionEpoch === undefined) return Promise.reject(realtimeError(null, "input"));
+    const inputSeq = subscription.nextInputSequence();
     const frame: InternalFrame = {
       type: "Input",
       protocolVersion: REALTIME_PROTOCOL_VERSION,
@@ -1708,11 +1715,22 @@ export class RealtimeClient implements RealtimeConnection {
       payload: encoded,
     };
     const wire = stringifyJson(frame);
-    if (frameBytes(wire) > Math.min(MAX_REALTIME_INPUT_BYTES, descriptor.maxBytes ?? MAX_REALTIME_INPUT_BYTES)) return Promise.reject(contract());
+    if (frameBytes(wire) > Math.min(MAX_REALTIME_INPUT_BYTES, descriptor.maxBytes ?? MAX_REALTIME_INPUT_BYTES)) {
+      subscription.rewindInputSequence(inputSeq);
+      if (limited) subscription.refundInputToken();
+      return Promise.reject(contract());
+    }
     return new Promise<RealtimeInputResult>((resolve, reject) => {
       const pending: PendingInput = { requestId, subscription, inputSeq, sessionEpoch, inputEpoch: subscription.inputEpoch, fingerprint, frame: wire, resolve, reject };
       this.#pendingInputs.set(requestId, pending);
-      try { this.#sendFrame(frame, "input"); } catch (error: unknown) { this.#pendingInputs.delete(requestId); reject(error); }
+      // `#sendFrame` fırlattıysa `socket.send` ya hiç çağrılmadı (kapalı soket, tampon `Backpressure`) ya da
+      // kendisi fırlattı; frame sunucuya ulaşmadı.
+      try { this.#sendFrame(frame, "input"); } catch (error: unknown) {
+        this.#pendingInputs.delete(requestId);
+        subscription.rewindInputSequence(inputSeq);
+        if (limited) subscription.refundInputToken();
+        reject(error);
+      }
     });
   }
 
@@ -2156,6 +2174,19 @@ class RealtimeSubscriptionImpl {
   /** Internal input seq; caller seq'i değiştiremez. */
   nextInputSequence(): InputSeq { this.#inputSeq++; return asInputSeq(this.#inputSeq); }
   /**
+   * Sokete hiç verilmemiş bir input'un sıra numarasını geri alır (Open Play TD-84).
+   *
+   * **Neden yazıldı:** Gönderim kapısından sonraki yerel hata (frame boyutu `Contract`, `#sendFrame` tampon
+   * `Backpressure`/soket hatası) sırayı harcarsa sunucu o sırayı hiç görmez; sonraki input boşluk yüzünden
+   * `ResyncRequired` alır ve full resync açar.
+   * **Kullanım:** Yalnız `nextInputSequence()` ile aynı senkron gönderim yolunda, frame sokete verilmeden çağrılır.
+   *
+   * # Parametreler
+   * - `seq: InputSeq` — geri verilecek sıra; yalnız bu subscription'ın verdiği son sıraysa geri alınır, aksi
+   *   halde (araya başka sıra ya da `markJoined` sıfırlaması girdiyse) hiçbir şey değişmez
+   */
+  rewindInputSequence(seq: InputSeq): void { if (this.#inputSeq === seq) this.#inputSeq--; }
+  /**
    * Recovery döngüsü sayacı; `markRecovering` ve `markJoined` artırır (Open Play SPEC-0146 D3).
    * Pending input bu değeri gönderimde saklar; eşleşmeyen ResyncRequired yeni resync başlatmaz.
    */
@@ -2167,6 +2198,8 @@ class RealtimeSubscriptionImpl {
    * **Neden yazıldı:** Sunucu subscription başına `burst` kapasiteli, `ratePerSecond` dolumlu bir token
    * bucket uygular; pipelining ile dürüst istemci bu sınıra takılırsa ret sıra boşluğu ve resync üretir.
    * İstemci bucket'ı 0,5 s jitter payıyla daha sıkıdır. Timer kullanmaz; dolum enjekte saatle hesaplanır.
+   * Saat geri adım atarsa (varsayılan `Date.now()`, ör. NTP düzeltmesi) o adım dolum üretmez ve çapa `now`'a
+   * taşınır; dolum sonraki ilerlemeden itibaren hemen `ratePerSecond` ile sürer, geri adım kadar donmaz.
    *
    * # Parametreler
    * - `ratePerSecond: number` — descriptor'ın saniyedeki dolum hızı (pozitif tamsayı)
@@ -2179,11 +2212,22 @@ class RealtimeSubscriptionImpl {
   takeInputToken(ratePerSecond: number, burst: number, now: number): boolean {
     const capacity = Math.max(1, burst - Math.ceil(ratePerSecond / 2)) * 1_000;
     const bucket = this.#inputBucket;
-    const at = bucket === undefined ? now : Math.max(bucket.at, now);
-    const available = bucket === undefined ? capacity : Math.min(capacity, bucket.milliTokens + (at - bucket.at) * ratePerSecond);
+    const available = bucket === undefined ? capacity : Math.min(capacity, bucket.milliTokens + Math.max(0, now - bucket.at) * ratePerSecond);
     const granted = available >= 1_000;
-    this.#inputBucket = { milliTokens: granted ? available - 1_000 : available, at };
+    this.#inputBucket = { milliTokens: granted ? available - 1_000 : available, at: now };
     return granted;
+  }
+  /**
+   * Aynı gönderimde `takeInputToken` ile alınmış token'ı geri koyar (Open Play TD-84).
+   *
+   * **Neden yazıldı:** Token alındıktan sonra input yerel bir hatayla sokete hiç verilmezse (codec/frame boyutu
+   * `Contract`, `#sendFrame` tampon `Backpressure`/soket hatası) sunucu bucket'ı token harcamamıştır; istemci de
+   * harcamamalıdır. **Kullanım:** Yalnız token'ı alan senkron gönderim yolunda çağrılır; arada saat okunmadığı
+   * için sonuç kapasiteyi aşamaz. Bucket yoksa (`markJoined` sonrası dolu) hiçbir şey yapmaz.
+   */
+  refundInputToken(): void {
+    const bucket = this.#inputBucket;
+    if (bucket !== undefined) this.#inputBucket = { milliTokens: bucket.milliTokens + 1_000, at: bucket.at };
   }
   /** Internal signal seq; signal replay'ine dönüştürülmez. */
   nextSignalSequence(): InputSeq { this.#signalSeq++; return asInputSeq(this.#signalSeq); }

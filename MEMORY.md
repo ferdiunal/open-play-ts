@@ -6,9 +6,10 @@
   `inputEpoch` so one sequence gap starts exactly one full resync. Local gates green (230/230). Not pushed, tagged or
   published; ArenaRace consumer (SPEC-0146 D6/T5) is a separate change. `CHG-0368` was already the publish-workflow
   entry, hence 0369. → CHG-0369
-  - Debt (SDK, since P0): a local failure after the send gate (frame-size `Contract`, `#sendFrame` buffer
-    `Backpressure`/socket error) has already consumed the `inputSeq` (and a bucket token); the next input's
-    `ResyncRequired` ACK turns it into one resync.
+  - Review follow-up (2026-10-16): the client bucket re-anchors when the clock steps back instead of freezing
+    (M1); a local failure after the send gate (frame-size `Contract`, `#sendFrame` buffer `Backpressure`/socket
+    error) gives back its `inputSeq` and bucket token, codec `Contract` its token — the P0 debt (Open Play TD-84)
+    is fixed. Local gates green (233/233). → CHG-0369 follow-up
 
 - **CHG-0367 / SPEC-0367 (2026-10-16):** 0.1.6 ready locally on `feat/session-display-name-password`:
   `session.rename({ displayName })` and `session.changePassword({ currentPassword, newPassword })` over

@@ -66,6 +66,72 @@ Local only (2026-10-16, Node 22.23.3, every command under
   consumed before the gate → 2; bucket ignored → 1; window `>` instead of `>=` → 4; refill ignores time → 2; default
   window 1 → 7; maximum 7 → 1; burst / rate metadata checks dropped → 1 each.
 
+#### [CHG-0369 follow-up] — 2026-10-16 — Apply the stage-end review findings
+
+**Spec:** `docs/specs/SPEC-0369-realtime-input-pipelining.md` ("Uygulama notları (CHG-0369 follow-up)")
+**Commit:** pending
+
+The client input token bucket no longer freezes when the clock steps back. It used to keep its anchor at
+`max(bucket.at, now)`, so after the default `Date.now()` clock jumped back (e.g. an NTP correction) no token was
+refilled until the clock caught up with the old anchor — five minutes back meant five minutes of `Backpressure`
+(review M1). Now a step back refills nothing, the anchor always moves to `now`, and refilling resumes at
+`ratePerSecond` from the next tick. `defaultClock` is unchanged. A local failure after the send gate, before the
+frame reaches the socket, no longer consumes an `inputSeq` or a bucket token (review LOW, Open Play TD-84): the
+frame-size `Contract` and a throwing `#sendFrame` (socket-buffer `Backpressure`, closed socket, `socket.send`
+error) give the sequence back through the new `rewindInputSequence(seq)` (it rewinds only while `seq` is still the
+subscription's latest, which always holds on this synchronous path) and refund the token through
+`refundInputToken()`. The next input reuses the sequence, so the server sees no gap and no `ResyncRequired` → full
+resync follows. A codec `Contract` (it fails before any sequence is taken) now refunds its token too. The pending
+input map is unchanged: it was already cleared when `#sendFrame` throws. README and JSDoc now say that every
+`Backpressure` of `input.send` (window, bucket, socket buffer) and these local `Contract`/send errors leave the
+sequence and the token untouched, and the SPEC-0369 debt note is closed.
+
+**Anlatı:** Aşama sonu incelemesinin iki bulgusunu önce kırmızı testle düzelttim: geri giden saatte bucket'ın donması
+(M1) ve gönderim kapısından sonraki yerel hatanın sıra ile token harcaması (TD-84). Sıra yalnız hâlâ son verilen sıraysa
+geri alınır, token aynı senkron gönderim içinde geri konur; ikisi de frame sokete hiç verilmediğinde olur. Varsayılan
+saati (`Date.now()`) bilerek değiştirmedim; monoton saat isteyen consumer `clock` enjekte etmeye devam eder. Push, tag ve
+yayın yapılmadı.
+
+### Affected files
+
+- `src/realtime.ts` — `takeInputToken` re-anchors on every call and refills `max(0, now − at)`; `#sendInput` takes
+  the sequence after the session-epoch check and, on the frame-size `Contract` or a `#sendFrame` throw, calls
+  `rewindInputSequence` and `refundInputToken` (codec `Contract`: token only); new subscription methods
+  `rewindInputSequence(seq)` and `refundInputToken()`; JSDoc of `maxPendingInputs` and `takeInputToken`.
+- `test/player-realtime.test.mjs` — 3 new tests: "client input token bucket re-anchors when the clock steps back and
+  keeps refilling at the descriptor rate", "an oversize or unencodable strict input fails with Contract and gives back
+  its inputSeq and bucket token", "a socket buffer Backpressure or send error after the gate gives back the inputSeq
+  and the bucket token".
+- `README.md`, `docs/specs/SPEC-0369-realtime-input-pipelining.md`, `MEMORY.md` — contract wording, follow-up notes,
+  debt closed.
+
+### Verification
+
+Local only (2026-10-16, Node 22.23.3, every command under
+`systemd-run --user --scope --quiet -p MemoryMax=1500M -p MemorySwapMax=256M env NODE_OPTIONS=--max-old-space-size=384`,
+browser gates `MemoryMax=3G`):
+
+- Red first: the 3 new tests against the pre-follow-up source (`0487bd4`) fail 3/3 — the step-back test gets
+  `Backpressure` 50 ms after the clock moved forward again, the oversize test gets `Backpressure` instead of the codec
+  `Contract` (the oversize input had spent the only token), the socket test gets `Backpressure` on input 29 (both
+  failed sends had spent a token and a sequence).
+- `npm run build` — PASS
+- `npm run typecheck` — PASS
+- `npm test` — 233/233 (230 + 3 new); realtime file 70/70
+- `npm run test:browser` — 33 Chromium assertions
+- `npm run test:browser:generic:owned` — 2 profiles, 2 owned gateways, 6 assertions/profile
+- `npm run check:bundle` — PASS: `dist/player.js` 99,265 B minified / 27,810 B gzip (gzip budget 102,400; was
+  98,977 / 27,729), `dist/realtime.js` 47,945 / 14,019 (was 47,656 / 13,952)
+- `git diff --check` — clean
+- Mutation checks on `dist/realtime.js` (restored afterwards; realtime test file): the 16 CHG-0369 mutants are all
+  killed again (refill-ignores-time now also by the step-back and oversize tests). 10 new ones, 9 killed: anchor
+  kept at `max(at, now)` (the old freeze) → step-back test; negative refill on a step back → step-back test; no
+  rewind / no refund on the frame-size `Contract` → oversize test (1 each); no rewind / no refund after a
+  `#sendFrame` throw → socket test (1 each); no refund on the codec `Contract` → oversize test; refund of two tokens
+  → socket test; `rewindInputSequence` a no-op → oversize and socket tests. Surviving: dropping the
+  `#inputSeq === seq` guard in `rewindInputSequence` (equivalent: on the synchronous send path the rewound sequence is
+  always the latest; the guard only fences a future asynchronous caller).
+
 ## [0.1.6] — 2026-10-16
 
 **Change ID:** CHG-0367 (Open Play SPEC-0130 B / CHG-0466 display-name endpoint; player change-password endpoint)
