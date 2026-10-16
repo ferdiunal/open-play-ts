@@ -5,6 +5,15 @@
   `#mutation` with an opt-in `MutationPolicy` (in-lock scope check, in-lock 204 → `signedOut`, no retry of
   a CSRF-accepted 403). Local gates green (205/205). Not pushed, tagged or published; PR and `v0.1.6` tag
   belong to the main session. → CHG-0367
+  - Review follow-up (2026-10-16): 401 marks `reauthRequired` only for the same session generation;
+    `MutationPolicy.beforeSend` + `sent` flag, so an unsent POST (lock-queue cancel, CSRF grant failure)
+    is no longer `UnknownOutcome`; docs/tests aligned. Local gates green (218/218). → CHG-0367 follow-up
+  - Debt (SDK): `timeoutMs` is per HTTP request, not a total deadline, and the lock wait and in-lock CSRF
+    grant ignore the caller signal (documented for rename/changePassword; `completeOAuth` JSDoc still says
+    "toplam deadline"). A token-less 403 followed by a failed CSRF re-grant still reports `UnknownOutcome`.
+  - Debt (Open Play test, to report): no test asserts that handler/extractor error responses carry
+    `x-csrf-token` and CSRF rejects do not (change-password wrong-password 403, rename 401/400 vs stale
+    token 403); the SDK's "rotated token = handler refusal" rule depends on it. → CHG-0367 follow-up
   - Debt (SDK): sign-in/sign-up/`upgradeGuest` still retry every 403, so a wrong-password sign-in sends the
     credentials twice; apply `retryOnlyCsrfRejected` there. `#authenticateWithMutation` passes
     `operation: path` (contains `/`, nulled by `safeMetadata`); `CrxError.attempts` is always 0 for

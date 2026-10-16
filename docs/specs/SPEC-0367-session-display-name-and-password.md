@@ -2,8 +2,9 @@
 
 ## Durum
 
-uygulandı — 2026-10-16 (`CHG-0367`; yerel release kapısı yeşil, 205/205). Push/tag/PR ana oturumdadır;
-hosted CI ve yayın kanıtı bu spec'in iddiası değildir. Spec'ten sapmalar aşağıda "Uygulama notları"ndadır.
+uygulandı — 2026-10-16 (`CHG-0367`; yerel release kapısı yeşil, 205/205). İnceleme bulguları
+`CHG-0367 follow-up` ile uygulandı (yerel kapı yeşil, 218/218). Push/tag/PR ana oturumdadır; hosted CI ve
+yayın kanıtı bu spec'in iddiası değildir. Spec'ten sapmalar aşağıda "Uygulama notları"ndadır.
 
 Kullanıcı kararı (2026-10-16): "Görünen ad + şifre ekle". Branch `feat/session-display-name-password`
 (`main` = `418cffa` = `origin/main` üzerinden). Bu spec'i `CHG-0367` kapatır; spec, kod, test ve
@@ -283,24 +284,26 @@ Hiçbir hata sunucu metnini veya girdiyi taşımaz.
 | --- | --- |
 | Client dispose edilmiş | `Disposed` |
 | Girdi taşıma sınırı dışında / tip yanlış | `Contract`, `status: null` |
-| `options.signal` zaten abort | `Cancelled` |
+| `options.signal` zaten abort ya da origin lock beklenirken abort edildi (lock alınınca, gönderimden önce) | `Cancelled` |
 | State `authenticated` değil (`signedOut`, `refreshing`, `reauthRequired` …) | `Auth`, `status: null` |
 | Lock içinde kapsam değişti (Invariant 3) | `ScopeChanged` |
+| POST'tan önceki `GET /v1/auth/csrf` başarısız | o isteğin hatası (`Network`/`Timeout`/`Http`), `UnknownOutcome` değil |
 
 ### `rename`
 
 | Sunucu / taşıma sonucu | SDK sonucu | State |
 | --- | --- | --- |
 | 200 `{displayName}` | `RenameResult` (sunucunun normalize adı) | değişmez |
-| 200 ama kapsam yanıt gelene kadar değişti | `ScopeChanged` (ad sunucuda uygulanmış olabilir) | değişmez |
+| 200 ama yanıt geldiğinde state aynı oyuncu için `authenticated` değil (başka oyuncu ya da aynı oyuncunun uçuştaki `refresh`/`restore`'u) | `ScopeChanged` (ad sunucuda uygulanmış olabilir; aynı adla tekrar no-op) | değişmez |
 | 200 gövde bozuk / JSON değil / ad geçersiz | `Contract` | değişmez |
+| 200 dışında 2xx (201, 204 …) | `Contract` + `status` | değişmez |
 | 403 rotated token yok (CSRF/origin) → tek retry → 2xx | retry sonucu | — |
 | 403 rotated token yok, iki kez | `Auth` 403 (2 POST, 1 ek `GET /csrf`) | değişmez |
 | 403 rotated token var (oyuncu yok/aktif değil) | `Auth` 403, retry yok | değişmez |
-| 401 | `Auth` 401 | `reauthRequired` (aynı oyuncu için hâlâ `authenticated` ise) |
+| 401 | `Auth` 401 | `reauthRequired` (isteği gönderen session — aynı oyuncu ve generation — hâlâ `authenticated` ise) |
 | 400 (ad kuralı), 422, 415, 429 (10/saat) | `Http` + status | değişmez |
 | 5xx | `Http` + status (tekrar çağrı güvenli: aynı ad no-op) | değişmez |
-| Ağ hatası, timeout, uçuşta iptal | `UnknownOutcome`, `deliveryState: "uncertain"`, SDK yeniden göndermez | değişmez |
+| POST gönderildikten sonra ağ hatası, timeout, iptal | `UnknownOutcome`, `deliveryState: "uncertain"`, SDK yeniden göndermez | değişmez |
 
 ### `changePassword`
 
@@ -311,13 +314,15 @@ Hiçbir hata sunucu metnini veya girdiyi taşımaz.
 | 403 rotated token yok → tek retry → sonuç | retry sonucu bu tabloya göre eşlenir | — |
 | 403 rotated token yok, iki kez | `Auth` 403, `reason: null` | değişmez |
 | 400 (yeni parola politikası; eski parola doğruydu, hiçbir şey değişmedi) | `Http` 400 | değişmez |
-| 401 | `Auth` 401 | `reauthRequired` (aynı oyuncu için hâlâ `authenticated` ise) |
+| 401 | `Auth` 401 | `reauthRequired` (isteği gönderen session — aynı oyuncu ve generation — hâlâ `authenticated` ise) |
 | 422 / 415 / diğer 4xx | `Http` + status | değişmez |
-| 5xx, ağ hatası, timeout, uçuşta iptal, 204 olmayan 2xx, okunamayan 2xx | `UnknownOutcome`, `status` korunur, `deliveryState: "uncertain"` | `reauthRequired` (aynı oyuncu için hâlâ `authenticated` ise) |
+| POST gönderildikten sonra 5xx, ağ hatası, timeout, iptal, 204 olmayan 2xx, okunamayan 2xx | `UnknownOutcome`, `status` korunur, `deliveryState: "uncertain"` | `reauthRequired` (aynı oyuncu için hâlâ `authenticated` ise; uçuşta `restore()` ile kurulmuş daha yeni session dahil, çünkü sunucu oyuncunun tüm session'larını düşürmüş olabilir) |
 
-**Not:** `UnknownOutcome` bilinçli olarak muhafazakârdır: kilit beklerken iptal veya
-`GET /v1/auth/csrf` hatası gibi parolanın gönderilmediği durumlar da bu sınıfa düşebilir. Doğru
-durum `restore()` ile ucuzca öğrenilir; ölü session'ı `authenticated` göstermekten iyidir.
+**Not (CHG-0367 follow-up):** "Gönderildi" kesin işaretlenir: `MutationPolicy.beforeSend` origin lock
+içinde, token elde edildikten sonra ve `#request`'ten hemen önce çalışır; arada `await` yoktur.
+Kilit beklerken iptal (`Cancelled`) veya `GET /v1/auth/csrf` hatası parola gönderilmeden biter;
+`UnknownOutcome` üretmez ve state'e dokunmaz. Kalan muhafazakâr durum: token'sız 403 sonrası CSRF
+yenileme isteği başarısız olursa ilk POST'un CSRF reddi kesin olduğu halde sonuç `UnknownOutcome` kalır.
 
 **Wrong-password `kind` kararı:** `ErrorKind.Auth` "oyuncu oturumu yeniden doğrulama istiyor"
 demektir (`src/error.ts:11`). Rotated token'lı 403'te CSRF ve session kabul edilmiştir (aksi halde
@@ -329,7 +334,7 @@ genel `kind === Auth → giriş ekranı` mantığı tetiklenmez.
 | Başlangıç | İşlem / sonuç | Bitiş | generation | Listener |
 | --- | --- | --- | --- | --- |
 | `authenticated(G)` | `rename` başarı / 400 / 403 / 422 / 429 / 5xx / belirsiz | `authenticated(G)` (aynı nesne) | G | çağrılmaz |
-| `authenticated(G)` | `rename` 401 | `reauthRequired` | G | 1 kez |
+| `authenticated(G)` | `rename` 401 | `reauthRequired` (state hâlâ `authenticated(G)` ise) | G | 1 kez |
 | `authenticated(G)` | `changePassword` 204 | `signedOut` | G+1 (+ `scopeInvalidated(G)` yayını) | 1 kez |
 | `authenticated(G)` | `changePassword` yanlış parola / 400 / 4xx / CSRF reddi | `authenticated(G)` | G | çağrılmaz |
 | `authenticated(G)` | `changePassword` 401 veya belirsiz | `reauthRequired` | G | 1 kez |
@@ -338,8 +343,11 @@ genel `kind === Auth → giriş ekranı` mantığı tetiklenmez.
 
 Başka bir akış state'i uçuş sırasında değiştirdiyse (ör. `refresh()` `refreshing` yaptı, başka sekme
 `scopeInvalidated` yayınladı) yalnız 204 başarısı state'i `signedOut` yapar (sunucu o oyuncunun tüm
-session'larını düşürmüştür ve cookie'leri silmiştir); 401/belirsiz yolları yalnız state hâlâ aynı
-oyuncu için `authenticated` ise `reauthRequired` yazar. 204 sonrası `#authAttempt` artışı uçuştaki
+session'larını düşürmüştür ve cookie'leri silmiştir). 401 yolu yalnız isteği gönderen session hâlâ
+güncelse (aynı oyuncu ve generation) `reauthRequired` yazar; lock almayan bir `restore()` uçuşta aynı
+oyuncu için yeni session kurduysa eski isteğin 401'i onu düşürmez. Belirsiz parola yolu aynı oyuncunun
+herhangi bir `authenticated` state'ini `reauthRequired` yapar (sunucu tüm session'ları düşürmüş
+olabilir); başka oyuncunun veya `refreshing`/`authenticating` gibi geçiş state'lerinin üstüne yazmaz. 204 sonrası `#authAttempt` artışı uçuştaki
 eski `refresh`/`restore` sonuçlarının `signedOut`'u ezmesini engeller (`ScopeChanged` ile biterler).
 
 ## Görev listesi
@@ -506,6 +514,33 @@ Parola sabitleri `'current-secret-1'`, `'next-secret-22'`; görünen adlar nötr
   `test:browser:generic:owned` 2 profil × 6 assertion, `check:bundle` `dist/player.js` 98 071 B / 27 412 B
   gzip, `git diff --check` temiz. Ayrıntı ve mutation kontrolleri `CHANGELOG.md` `[0.1.6]`.
 
+## Uygulama notları (CHG-0367 follow-up)
+
+Branch incelemesinin kritik/önemli bulguları ve basit/doğru küçük bulguları; her düzeltme önce kırmızı testle.
+
+- **401 generation fence'i:** `#markReauthRequired(owner, sameSession = true)` isteği gönderen session'ı
+  (oyuncu + generation) karşılaştırır. Lock almayan `restore()` uçuşta aynı oyuncu için yeni session
+  kurduysa eski isteğin 401'i onu düşürmez (R13, P13; önce kırmızı). Belirsiz parola yolları
+  (`sameSession = false`) aynı oyuncunun daha yeni session'ını da `reauthRequired` yapar, başka oyuncuya
+  ve geçiş state'lerine dokunmaz (P14 — 5xx ve 204 olmayan 2xx; P15 — uçuştaki `refresh`).
+- **Gönderim anı kesin:** `MutationPolicy.beforeSend` origin lock içinde token elde edildikten sonra ve
+  `#request`'ten hemen önce çalışır; arada `await` yoktur. İki metot `sent` bayrağını her denemenin
+  `beforeAttempt`'inde sıfırlar, `beforeSend`'de (caller sinyali iptal değilse) işaretler. POST hiç
+  gönderilmediyse hata olduğu gibi döner ve state değişmez: kilit beklerken iptal `Cancelled`
+  (R18, P16), CSRF grant hatası o isteğin hatası (R20, P17), token'sız 403 sonrası yeniden grant
+  sırasında iptal `Cancelled` (R19). Hepsi önce `unknown_outcome` ile kırmızıydı.
+- **Dokümantasyon:** `rename` yanıtından sonraki `ScopeChanged` aynı oyuncunun uçuştaki
+  `refresh`/`restore`'unu da kapsar (R17 bunu sabitler); `timeoutMs` her HTTP isteğine ayrı uygulanır,
+  lock bekleyişi ve CSRF grant isteği caller sinyaliyle kesilmez (JSDoc ve README düzeltildi; toplam
+  deadline uygulanmadı).
+- **Kapsam testleri:** P1 `scopeInvalidated` yayınını (kayıtlı browser adapter) ve realtime soketinin
+  4001 ile kapanmasını; R10 201/204 → `Contract` + `status`; R14 timeout, R15 gönderim sonrası caller
+  iptali → `UnknownOutcome`; R16 uçuşta `dispose()` → `Disposed`. Mutation kontrolleri `CHANGELOG.md`
+  `[CHG-0367 follow-up]`; hayatta kalan tek mutant (`#markReauthRequired`'da `status` kontrolünü
+  kaldırmak) eşdeğerdir, çünkü yalnız `authenticated` varyantı `playerId` taşır.
+- **Kalan muhafazakâr durum:** token'sız 403 sonrası CSRF yenileme isteği başarısız olursa sonuç
+  `UnknownOutcome` kalır (ilk POST'un CSRF reddi kesin olsa da).
+
 ## Bilinçli kapsam dışı ve bulunan borçlar
 
 - **Session'da görünen ad:** `AuthenticatedSession` bugün görünen ad taşımaz ve `GET /v1/auth/session`
@@ -525,6 +560,12 @@ Parola sabitleri `'current-secret-1'`, `'next-secret-22'`; görünen adlar nötr
 - **Open Play tarafı (bildirilecek, burada düzeltilmez):** change-password OpenAPI'si 401/422 ve
   request body şemasını belgelemez (`lib.rs:2249-2254`); `find_credential_for_player(player_id)`
   environment kapsamı almaz (`player_auth.rs:1003-1008`, AGENTS §6.6 kalıbı).
+- **Open Play tarafı, test borcu (CHG-0367 follow-up):** "rotated `x-csrf-token` taşıyan 403 = handler
+  reddi" sınıflandırması `csrf_guard`'ın (`crates/crx-adapter-http/src/origin_check.rs`) başlığı
+  `next.run()` sonrasında her yanıta eklemesine dayanır. `origin/main` (`f1babd8`) testlerinde bunu hata
+  yanıtları için sabitleyen bir assertion yoktur (`plugin_http.rs` yalnız 200'ü, `auth_parity.rs` yalnız
+  204'ü doğrular). Öneri: change-password yanlış parola 403'ü ile rename 401/400'ün boş olmayan
+  `x-csrf-token` taşıdığını, bayat token 403'ünün taşımadığını doğrulayan regresyon testi.
 - **Consumer geçişi:** ArenaRace'in ham fetch yollarını 0.1.6'ya taşıması ayrı repo işidir.
   Eşleme önerisi: `rename` başarı → `{ status: 'ok', displayName }`; `Http` 400 veya yerel `Contract`
   → `invalid` (kendi metniyle); `changePassword` `reason === 'current_password_rejected'` →

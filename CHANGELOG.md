@@ -62,6 +62,51 @@ Local only (2026-10-16, Node 24.21.0, every command under `systemd-run --user --
 - `git diff --check` — clean
 - Mutation checks on `dist/player.js` (restored afterwards): no pre-attempt scope check → C4 fails; no post-grant re-check → C5; no opt-in no-retry → R4, P2, P10, S2; no rotated-token marking → R4, P2, P4, P10, S2; no `afterResponse` → C1, C2, C3, P1, P3, S2; CSRF token kept after success → P1.
 
+#### [CHG-0367 follow-up] — 2026-10-16 — Apply the branch review findings
+
+**Spec:** `docs/specs/SPEC-0367-session-display-name-and-password.md` ("Uygulama notları (CHG-0367 follow-up)")
+**Commit:** pending
+
+A 401 from `rename` or `changePassword` now marks `reauthRequired` only while the session that sent the
+request is still current (same player **and** generation). Before, a 401 for a request sent under an older
+session downgraded a session that a lock-free `restore()` had established for the same player while the
+request was in flight (review scenario X7, now R13/P13). The uncertain change-password paths (5xx, response
+loss, non-204 2xx) still mark any `authenticated` state of the same player, since the server may have
+revoked that newer session too (P14), and never touch another player or a transitional state such as an
+in-flight `refresh` (P14, P15). `MutationPolicy` gains `beforeSend`, which runs in the origin lock after the
+CSRF token is in hand and right before `#request` (no `await` until `fetch`). Both methods use it to record
+whether the POST was actually dispatched. A cancel while waiting for the origin lock now ends with
+`Cancelled`, and a failed CSRF grant fetch ends with that request's own error. Neither is `UnknownOutcome`
+any more, and `changePassword` no longer forces `reauthRequired` when the password provably never left
+(X2/X3, now R18–R20, P16, P17). JSDoc, README and the spec now say what the code does: `ScopeChanged` after a
+`rename` response also covers the same player's in-flight `refresh`/`restore` (X1, R17), and `timeoutMs`
+applies to each HTTP request (lock wait and CSRF grant are not cut by the caller signal). New tests also pin
+the `scopeInvalidated` publish and the realtime close on a 204 (P1), a rename timeout, a caller abort after
+dispatch and dispose in flight (R14–R16), and the non-200 2xx `Contract` with status (R10). Deliberately not
+done: the remaining conservative case (a token-less 403 followed by a failed CSRF re-grant still reports
+`UnknownOutcome`), a total deadline across the lock/grant/POST requests, and the Open Play regression test
+for `x-csrf-token` on handler error responses (cross-repo debt, recorded in MEMORY). No push, tag or publish.
+
+### Affected files
+
+- `src/player.ts` — `#markReauthRequired(owner, sameSession = true)` with the generation guard; `MutationPolicy.beforeSend` called in `#mutation`; `sent` tracking and the "never dispatched" short-circuit in `#rename`/`#changePassword`; JSDoc of both methods.
+- `test/player-session-account.test.mjs` — 13 new tests (R13–R20, P13–P17); P1 (recording browser adapter + connected realtime socket), R10 (201/204) and P14 (500 and 200 replies) extended.
+- `README.md`, `docs/specs/SPEC-0367-session-display-name-and-password.md`, `MEMORY.md` — contract wording, error/state tables, follow-up notes and debts.
+
+### Verification
+
+Local only (2026-10-16, Node 24.21.0, every command under `systemd-run --user --scope -p MemoryMax=4G`):
+
+- Red first: the 44-test file built against the pre-follow-up source (`f52aa76`) fails exactly 7: R13 and P13 (X7, `reauthRequired` instead of the restored session) and R18, R19, R20, P16, P17 (X2/X3, `unknown_outcome`). R14–R17, P14, P15 and the P1/R10 extensions pin behaviour that already held and were checked by mutation instead.
+- `npm run build` — PASS
+- `npm run typecheck` — PASS
+- `npm test` — 218/218 (205 + 13 new)
+- `npm run test:browser` — 33 Chromium assertions
+- `npm run test:browser:generic:owned` — 2 profiles, 2 owned gateways, 6 assertions/profile
+- `npm run check:bundle` — PASS: `dist/player.js` 98,282 B minified / 27,487 B gzip (gzip budget 102,400; was 98,071 / 27,412), `dist/realtime.js` 46,958 / 13,673
+- `git diff --check` — clean
+- Mutation checks on `dist/player.js` (restored afterwards; account test file): no `scopeInvalidated` publish in `#endAllSessions` → P1; no realtime invalidate there → P1; no generation guard → R13, P13; no player guard → P14; `sameSession` true on either uncertain path → P14; any 2xx accepted by rename → R10; `Cancelled`/`Timeout` not transport loss → R15/R14; no disposed check in the rename catch → R16; `sent` ignored → R18–R20 / P16–P17; no `beforeSend` call → 12 tests; no abort check in `beforeSend` → R18, R19 / P16; no per-attempt `sent` reset → R19. Surviving: dropping the `status !== "authenticated"` check in `#markReauthRequired` (equivalent: only the `authenticated` variant carries `playerId`).
+
 ## [0.1.5] — 2026-10-09
 
 **Change ID:** CHG-0364 (Open Play SPEC-0128 S1–S5; closes the SDK half of TD-24, TD-27, TD-33, TD-41, TD-42, TD-43)

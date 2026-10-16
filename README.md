@@ -230,20 +230,26 @@ try {
 
 - **`rename`:** Session state nesnesi, generation, plugin binding'leri ve realtime değişmez; SDK adı
   saklamaz. Aynı ad sunucuda no-op'tur, tekrar çağrı güvenlidir. 400 (ad kuralı), 422, 429 (saatte 10
-  değişiklik) ve 5xx `Http` + `status`; 401 `Auth` ve state `reauthRequired`; yanıt kaybı
-  `UnknownOutcome` (`deliveryState: 'uncertain'`, SDK tekrar göndermez). Yanıt gelene kadar oturum
-  başka oyuncuya geçtiyse `ScopeChanged`.
+  değişiklik) ve 5xx `Http` + `status`; 401 `Auth` ve state `reauthRequired` (isteği gönderen session
+  hâlâ güncelse); POST gönderildikten sonra yanıt kaybı, timeout veya iptal `UnknownOutcome`
+  (`deliveryState: 'uncertain'`, SDK tekrar göndermez); 200 dışındaki 2xx `Contract`. Yanıt geldiğinde
+  state artık aynı oyuncu için `authenticated` değilse (başka oyuncu ya da aynı oyuncunun uçuştaki
+  `refresh`/`restore`'u) `ScopeChanged`; ad sunucuda kaydedilmiş olabilir, aynı adla tekrar no-op'tur.
 - **`changePassword`:** Başarı (204) `logout` ile aynı geçiştir: generation +1, eski scope'un plugin
   binding'leri ve realtime'ı fence'lenir, CSRF token'ı temizlenir, `{ status: 'signedOut' }` döner.
   Mevcut parola reddi (veya guest/OAuth-only hesap) `Http` 403 + `reason: 'current_password_rejected'`
-  olur ve state değişmez; yeni parola politikası (8..128) `Http` 400'dür. 401 `Auth` + `reauthRequired`.
-  5xx, yanıt kaybı, timeout, uçuşta iptal veya 204 olmayan 2xx `UnknownOutcome` + `reauthRequired`
+  olur ve state değişmez; yeni parola politikası (8..128) `Http` 400'dür. 401 `Auth` + `reauthRequired`
+  (isteği gönderen session hâlâ güncelse). POST gönderildikten sonra 5xx, yanıt kaybı, timeout, iptal
+  veya 204 olmayan 2xx `UnknownOutcome` + `reauthRequired` (aynı oyuncu hâlâ `authenticated` ise)
   olur; parola değişmiş ve oturumlar düşmüş olabilir, gerçek durumu `restore()` belirler. Kör tekrar
   veya otomatik session probe'u yoktur.
 - **Ortak:** Girdi taşıma sınırı dışındaysa (ad 1..256, parola 1..1024 UTF-16 birimi, C0/DEL yok)
-  `Contract`; state `authenticated` değilse `Auth` (`status: null`); önceden iptal edilmiş sinyal
-  `Cancelled` — üçünde de istek gönderilmez. Her hata `operation` (`rename` / `change_password`)
-  taşır. Uç hata gövdeleri JSON zarfı olmadığı için `code` `null`'dır ve sunucu metni dışarı verilmez.
+  `Contract`; state `authenticated` değilse `Auth` (`status: null`); önceden ya da origin lock
+  beklenirken iptal edilmiş sinyal `Cancelled` — bunlarda istek gönderilmez ve state değişmez. POST'tan
+  önceki CSRF grant isteği başarısız olursa o isteğin hatası (`Network`/`Timeout`/`Http`) olduğu gibi
+  döner; ad/parola gönderilmemiştir. `timeoutMs` her HTTP isteğine ayrı uygulanır (toplam deadline
+  değildir); lock bekleyişi ve CSRF grant isteği caller sinyaliyle kesilmez. Her hata `operation`
+  (`rename` / `change_password`) taşır. Uç hata gövdeleri JSON zarfı olmadığı için `code` `null`'dır ve sunucu metni dışarı verilmez.
   Parolalar yalnız `POST /v1/auth/change-password` gövdesine yazılır; state, listener, journal,
   `BroadcastChannel` veya hata nesnesine girmez.
 

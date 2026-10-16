@@ -381,6 +381,12 @@ interface MutationPolicy {
    */
   readonly beforeAttempt?: () => void;
   /**
+   * Origin lock içinde, CSRF token'ı elde edildikten ve son `beforeAttempt`'ten sonra, isteği
+   * `#request`'e vermeden hemen önce çalışır; atarsa istek gönderilmez. Bu nokta ile `fetch` arasında
+   * `await` yoktur, bu yüzden çağıran "istek gönderildi mi" bilgisini burada kesin olarak işaretler.
+   */
+  readonly beforeSend?: () => void;
+  /**
    * Origin lock içinde, 2xx yanıt alındıktan hemen sonra ve lock bırakılmadan çalışır. Bir state
    * geçişi burada yapılırsa sıradaki mutation'ın `beforeAttempt` kontrolü onu görür.
    */
@@ -736,20 +742,28 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    *
    * # Parametreler
    * - `input: RenameInput` — ham görünen ad (1..256 UTF-16 birimi, C0/DEL yok); asıl kural sunucudadır.
-   * - `options: SessionOperationOptions` — toplam deadline ve caller iptali.
+   * - `options: SessionOperationOptions` — her HTTP isteği için ayrı deadline (`timeoutMs`) ve caller
+   *   iptali; lock bekleyişi ve CSRF grant isteği caller sinyaliyle kesilmez (bekleyişte gelen iptal,
+   *   lock alınınca istek gönderilmeden `Cancelled` olur).
    *
    * # Dönüş
    * - `RenameResult` — sunucunun döndürdüğü normalize görünen ad.
    *
    * # Hatalar
    * Her hata `operation: "rename"` taşır; ham sunucu metni ve girdi taşınmaz.
-   * - `CrxError(Contract)` — girdi taşıma sınırı dışındaysa (istek yok) veya 200 gövdesi bozuksa.
-   * - `CrxError(Cancelled)` — sinyal çağrıdan önce iptal edilmişse (istek yok).
-   * - `CrxError(Auth)` — state `authenticated` değilse (`status: null`), 401 (state `reauthRequired`)
-   *   veya 403.
-   * - `CrxError(ScopeChanged)` — istek öncesinde ya da yanıt geldiğinde oturum başka oyuncuya geçmişse.
+   * - `CrxError(Contract)` — girdi taşıma sınırı dışındaysa (istek yok), 200 gövdesi bozuksa veya
+   *   yanıt 200 dışında bir 2xx ise (`status` ile).
+   * - `CrxError(Cancelled)` — sinyal çağrıdan önce ya da origin lock beklenirken iptal edilmişse (istek yok).
+   * - `CrxError(Auth)` — state `authenticated` değilse (`status: null`), 401 (isteği gönderen session hâlâ
+   *   güncelse state `reauthRequired`) veya 403.
+   * - `CrxError(ScopeChanged)` — istek öncesinde oturum başka oyuncuya geçmişse (istek yok) ya da yanıt
+   *   geldiğinde state artık aynı oyuncu için `authenticated` değilse (başka oyuncu ya da aynı oyuncunun
+   *   uçuştaki `refresh`/`restore`'u); ikinci durumda ad sunucuda kaydedilmiş olabilir, aynı adla tekrar no-op'tur.
    * - `CrxError(Http)` — 400 (ad kuralı), 422, 429 (saatlik sınır), 5xx ve diğer HTTP retleri.
-   * - `CrxError(UnknownOutcome)` — yanıt kaybı/timeout/uçuşta iptal; `deliveryState: "uncertain"`.
+   * - `CrxError(UnknownOutcome)` — POST gönderildikten sonra yanıt kaybı/timeout/iptal;
+   *   `deliveryState: "uncertain"`.
+   * - POST gönderilmeden CSRF grant isteği başarısız olursa o isteğin hatası (`Network`/`Timeout`/`Http`)
+   *   olduğu gibi döner; ad gönderilmemiştir, state değişmez.
    * - `CrxError(Disposed)` — client kapalıysa veya uçuşta kapatıldıysa.
    */
   async rename(input: RenameInput, options: SessionOperationOptions = {}): Promise<RenameResult> {
@@ -777,7 +791,9 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * # Parametreler
    * - `input: ChangePasswordInput` — mevcut ve yeni parola (her biri 1..1024, C0/DEL yok);
    *   yeni parola politikası (8..128) sunucudadır.
-   * - `options: SessionOperationOptions` — toplam deadline ve caller iptali.
+   * - `options: SessionOperationOptions` — her HTTP isteği için ayrı deadline (`timeoutMs`) ve caller
+   *   iptali; lock bekleyişi ve CSRF grant isteği caller sinyaliyle kesilmez (bekleyişte gelen iptal,
+   *   lock alınınca istek gönderilmeden `Cancelled` olur).
    *
    * # Dönüş
    * - `SessionState` — her zaman `{ status: "signedOut" }`.
@@ -785,15 +801,19 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * # Hatalar
    * Her hata `operation: "change_password"` taşır; parola ve ham sunucu metni taşınmaz.
    * - `CrxError(Contract)` — girdi taşıma sınırı dışındaysa (istek yok).
-   * - `CrxError(Cancelled)` — sinyal çağrıdan önce iptal edilmişse (istek yok).
+   * - `CrxError(Cancelled)` — sinyal çağrıdan önce ya da origin lock beklenirken iptal edilmişse
+   *   (istek yok, state değişmez).
    * - `CrxError(Http, 403, reason: "current_password_rejected")` — CSRF katmanı isteği kabul etti,
    *   sunucu mevcut parolayı veya credential hesabını reddetti; parola bir kez gönderildi, state değişmez.
    * - `CrxError(Http)` — 400 (yeni parola politikası) ve diğer 4xx; state değişmez.
-   * - `CrxError(Auth)` — state `authenticated` değilse (`status: null`), 401 (state `reauthRequired`)
-   *   veya iki kez CSRF reddi (403, `reason: null`).
+   * - `CrxError(Auth)` — state `authenticated` değilse (`status: null`), 401 (isteği gönderen session
+   *   hâlâ güncelse state `reauthRequired`) veya iki kez CSRF reddi (403, `reason: null`).
    * - `CrxError(ScopeChanged)` — istek gönderilmeden önce oturum başka oyuncuya geçmişse.
-   * - `CrxError(UnknownOutcome)` — 5xx, yanıt kaybı/timeout/uçuşta iptal, 204 olmayan veya
-   *   okunamayan 2xx; `deliveryState: "uncertain"`, state `reauthRequired`.
+   * - `CrxError(UnknownOutcome)` — POST gönderildikten sonra 5xx, yanıt kaybı/timeout/iptal, 204 olmayan
+   *   veya okunamayan 2xx; `deliveryState: "uncertain"`, state aynı oyuncu için hâlâ `authenticated` ise
+   *   `reauthRequired` (sunucu oyuncunun tüm session'larını düşürmüş olabilir).
+   * - POST gönderilmeden CSRF grant isteği başarısız olursa o isteğin hatası (`Network`/`Timeout`/`Http`)
+   *   olduğu gibi döner; parola gönderilmemiştir, state değişmez.
    * - `CrxError(Disposed)` — client kapalıysa veya uçuşta kapatıldıysa (state `disposed` kalır).
    */
   async changePassword(input: ChangePasswordInput, options: SessionOperationOptions = {}): Promise<SessionState> {
@@ -963,16 +983,24 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     if (options?.signal?.aborted) throw new CrxError(ErrorKind.Cancelled);
     const owner = this.#requireAuthenticated();
     const guard = (): void => this.#assertSamePlayer(owner.playerId);
+    // True only once the current attempt's POST is handed to `#request`, which reaches `fetch` without awaiting.
+    let sent = false;
     let result: HttpResult;
     try {
       result = await this.#mutation(RENAME_PATH, { displayName }, options, {}, "POST", {
-        beforeAttempt: guard,
+        beforeAttempt: () => { sent = false; guard(); },
+        beforeSend: () => {
+          if (options?.signal?.aborted) throw new CrxError(ErrorKind.Cancelled);
+          sent = true;
+        },
         retryOnlyCsrfRejected: true,
       });
     } catch (error: unknown) {
       if (this.#disposed) throw disposed();
       const safe = normalizePlayerError(error);
-      if (safe.kind === ErrorKind.Auth && safe.status === 401) this.#markReauthRequired(owner.playerId);
+      // Nothing left the client (cancelled in the lock queue, CSRF grant failed, scope moved): no outcome to doubt.
+      if (!sent) throw safe;
+      if (safe.kind === ErrorKind.Auth && safe.status === 401) this.#markReauthRequired(owner);
       // The name may already be stored; the SDK never resends it on its own.
       if (isTransportLoss(safe)) throw new CrxError(ErrorKind.UnknownOutcome, safe.status, safe.attempts, { deliveryState: "uncertain" });
       throw safe;
@@ -993,6 +1021,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     if (options?.signal?.aborted) throw new CrxError(ErrorKind.Cancelled);
     const owner = this.#requireAuthenticated();
     let ended: SessionState | undefined;
+    // True only once the current attempt's POST is handed to `#request`, which reaches `fetch` without awaiting.
+    let sent = false;
     let result: HttpResult;
     try {
       result = await this.#mutation(
@@ -1002,7 +1032,11 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
         {},
         "POST",
         {
-          beforeAttempt: () => this.#assertSamePlayer(owner.playerId),
+          beforeAttempt: () => { sent = false; this.#assertSamePlayer(owner.playerId); },
+          beforeSend: () => {
+            if (options?.signal?.aborted) throw new CrxError(ErrorKind.Cancelled);
+            sent = true;
+          },
           // Every session of this player is gone once the server answers 204. Publish that
           // before the origin lock is released so no queued mutation runs on the dead session.
           afterResponse: (response) => { if (response.status === 204 && !this.#disposed) ended = this.#endAllSessions(); },
@@ -1013,23 +1047,26 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       if (this.#disposed) throw disposed();
       const safe = normalizePlayerError(error);
       if (safe.kind === ErrorKind.ScopeChanged || safe.kind === ErrorKind.Disposed) throw safe;
+      // Nothing left the client (cancelled in the lock queue or the CSRF grant failed): the password is unchanged.
+      if (!sent) throw safe;
       if (safe.status === 403 && csrfAcceptedFailures.has(safe)) {
         // CSRF accepted the request and the session is valid (otherwise 401): the
         // handler refused the current password or the account has no credential.
         throw new CrxError(ErrorKind.Http, 403, safe.attempts, { reason: CURRENT_PASSWORD_REJECTED });
       }
       if (safe.status !== null && safe.status >= 400 && safe.status <= 499) {
-        if (safe.status === 401) this.#markReauthRequired(owner.playerId);
+        if (safe.status === 401) this.#markReauthRequired(owner);
         throw safe;
       }
       // 5xx, transport loss or an unreadable reply: the password and the session
-      // revocation may have committed (they are separate server calls).
-      this.#markReauthRequired(owner.playerId);
+      // revocation may have committed (they are separate server calls), so a newer
+      // session of the same player may be gone as well.
+      this.#markReauthRequired(owner, false);
       throw new CrxError(ErrorKind.UnknownOutcome, safe.status, safe.attempts, { deliveryState: "uncertain" });
     }
     if (this.#disposed) throw disposed();
     if (result.status !== 204 || ended === undefined) {
-      this.#markReauthRequired(owner.playerId);
+      this.#markReauthRequired(owner, false);
       throw new CrxError(ErrorKind.UnknownOutcome, result.status, 0, { deliveryState: "uncertain" });
     }
     return ended;
@@ -1149,10 +1186,22 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     if (state.status !== "authenticated" || state.playerId !== playerId) throw scopeChanged();
   }
 
-  /** State hâlâ aynı oyuncu için `authenticated` ise `reauthRequired` yapar; başka akışın state'ini ezmez. */
-  #markReauthRequired(playerId: PlayerId): void {
+  /**
+   * İsteği gönderen session hâlâ `authenticated` ise `reauthRequired` yapar; başka akışın state'ini ezmez.
+   *
+   * **Neden yazıldı:** `restore()` origin lock almaz; uçuştaki eski bir isteğin 401'i, yanıt gelmeden
+   * kurulan yeni session'ı düşürmemelidir. Diğer session akışlarındaki generation fence'inin karşılığıdır.
+   *
+   * # Parametreler
+   * - `owner: AuthenticatedSession` — çağrı anında yakalanan session (oyuncu ve generation).
+   * - `sameSession: boolean` — `true` (varsayılan): yalnız aynı generation işaretlenir (401 yalnız o
+   *   session'ı geçersiz kılar). `false`: aynı oyuncunun uçuşta kurulmuş daha yeni session'ı da işaretlenir
+   *   (belirsiz parola sonucunda sunucu oyuncunun tüm session'larını düşürmüş olabilir).
+   */
+  #markReauthRequired(owner: AuthenticatedSession, sameSession = true): void {
     const state = this.#state;
-    if (this.#disposed || state.status !== "authenticated" || state.playerId !== playerId) return;
+    if (this.#disposed || state.status !== "authenticated" || state.playerId !== owner.playerId) return;
+    if (sameSession && state.generation !== owner.generation) return;
     this.#setState({ status: "reauthRequired" });
   }
 
@@ -1235,15 +1284,16 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * - `options: RequestOptions` — deadline ve iptal sinyali.
    * - `extraHeaders: Record<string, string>` — plugin sözleşme/idempotency başlıkları.
    * - `method: string` — HTTP metodu; varsayılan `POST`.
-   * - `policy: MutationPolicy` — çağrı başına opt-in politika (lock içi kapsam kontrolü, lock
-   *   bırakılmadan yapılan başarı geçişi ve CSRF katmanınca kabul edilmiş 403'ü yeniden denememe);
-   *   boş nesne mevcut davranıştır.
+   * - `policy: MutationPolicy` — çağrı başına opt-in politika (lock içi kapsam kontrolü, gönderim
+   *   anının işaretlenmesi, lock bırakılmadan yapılan başarı geçişi ve CSRF katmanınca kabul edilmiş
+   *   403'ü yeniden denememe); boş nesne mevcut davranıştır.
    *
    * # Dönüş
    * - `HttpResult` — 2xx yanıtın durum, başlık ve gövdesi.
    *
    * # Hatalar
-   * - `CrxError` — ikinci 403 dahil `#request`'in ve `policy.beforeAttempt`'in ürettiği her hata.
+   * - `CrxError` — ikinci 403 dahil `#request`'in, `policy.beforeAttempt`'in ve `policy.beforeSend`'in
+   *   ürettiği her hata.
    */
   async #mutation(
     path: string,
@@ -1261,6 +1311,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
         // The grant fetch awaited inside the lock; a lock-free `restore()` may have moved the scope.
         policy.beforeAttempt?.();
       }
+      policy.beforeSend?.();
       const result = await this.#request(path, method, body, options, token, extraHeaders);
       policy.afterResponse?.(result);
       return result;

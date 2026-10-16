@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPlayerClient, createPluginBinding } from '../dist/player.js';
+import { createBrowserAdapter } from '../dist/browser.js';
 import { CrxError, ErrorKind } from '../dist/error.js';
 
 const env = '00000000-0000-0000-0000-000000000001';
@@ -131,6 +132,53 @@ function assertNoPasswordLeak(host, client, errors = [], states = []) {
     assert.equal(surface.includes(CURRENT), false, 'current password leaked');
     assert.equal(surface.includes(NEXT), false, 'new password leaked');
   }
+}
+
+/** Route body that never answers and fails like `fetch` once its request signal aborts. */
+function hangUntilAborted(entry) {
+  return new Promise((_resolve, reject) => {
+    entry.options.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true });
+  });
+}
+
+/** Minimal browser WebSocket double; `closeCode` records the SDK's close call. */
+class FakeWebSocket {
+  static instances = [];
+  constructor(url, protocols) {
+    this.url = url;
+    this.protocols = protocols;
+    this.readyState = 0;
+    this.bufferedAmount = 0;
+    this.sent = [];
+    FakeWebSocket.instances.push(this);
+  }
+  send(data) { this.sent.push(JSON.parse(data)); }
+  open() { this.readyState = 1; this.onopen?.({}); }
+  receive(frame) { this.onmessage?.({ data: JSON.stringify(frame) }); }
+  close(code = 1000, reason = '') {
+    this.closeCode = code;
+    this.closeReason = reason;
+    this.readyState = 3;
+    this.onclose?.({ code, reason });
+  }
+}
+
+const realtimeOptions = { webSocket: (url, protocols) => new FakeWebSocket(url, protocols), autoReconnect: false, heartbeatMs: 60_000 };
+
+/** Connects the client's realtime socket through the fake ticket route and a `Ready` frame. */
+async function connectRealtime(client) {
+  FakeWebSocket.instances.length = 0;
+  const connecting = client.realtime.connect();
+  await until(() => FakeWebSocket.instances.length === 1, 'realtime socket');
+  const socket = FakeWebSocket.instances[0];
+  socket.open();
+  assert.equal(socket.sent[0]?.type, 'Authenticate');
+  socket.receive({
+    type: 'Ready', protocolVersion: 1, connectionId: '00000000-0000-0000-0000-000000000004',
+    playerId: player, sessionEpoch: '7', authorityGeneration: '3',
+  });
+  await connecting;
+  return socket;
 }
 
 function neutralBinding() {
@@ -341,22 +389,26 @@ test('R9 rename response loss is an uncertain outcome and is never resent', asyn
   await client.dispose();
 });
 
-test('R10 rename rejects a malformed 200 body as a contract failure', async () => {
+test('R10 rename rejects a malformed 200 body or a non-200 success as a contract failure', async () => {
   const bodies = [
-    () => jsonResponse({ displayName: 5 }),
-    () => jsonResponse({}),
-    () => jsonResponse({ displayName: '' }),
-    () => new Response('Nova', { status: 200, headers: { 'content-type': 'text/plain' } }),
+    [() => jsonResponse({ displayName: 5 }), null],
+    [() => jsonResponse({}), null],
+    [() => jsonResponse({ displayName: '' }), null],
+    [() => new Response('Nova', { status: 200, headers: { 'content-type': 'text/plain' } }), null],
+    [() => jsonResponse({ displayName: 'Nova' }, 201, { 'x-csrf-token': 'rotated-1' }), 201],
+    [() => jsonResponse(null, 204, { 'x-csrf-token': 'rotated-1' }), 204],
   ];
-  for (const respond of bodies) {
+  for (const [respond, status] of bodies) {
     const host = fakeHost({ [RENAME]: respond });
     const client = await signedIn(host);
     const before = client.session.state;
 
     const error = await rejection(client.session.rename({ displayName: 'Nova' }));
 
-    assert.equal(error.kind, ErrorKind.Contract);
+    assert.equal(error.kind, ErrorKind.Contract, String(status));
+    assert.equal(error.status, status);
     assert.equal(error.operation, 'rename');
+    assert.equal(host.count(RENAME), 1);
     assert.strictEqual(client.session.state, before);
     await client.dispose();
   }
@@ -396,6 +448,180 @@ test('R12 rename with an already aborted signal is cancelled before any request'
   await client.dispose();
 });
 
+test('R13 a 401 for a session that a same-player restore replaced in flight keeps the restored session', async () => {
+  const held = deferred();
+  const host = fakeHost({ [RENAME]: () => held.promise });
+  const client = await signedIn(host);
+
+  const renaming = rejection(client.session.rename({ displayName: 'Nova' }));
+  await until(() => host.count(RENAME) === 1, 'rename POST');
+  host.session = { environment_id: env, player_id: player, session_id: otherSession };
+  const restored = await client.session.restore();
+  assert.equal(restored.generation, 2n);
+  const states = listen(client);
+  held.resolve(textResponse('unauthorized', 401, 'rotated-1'));
+
+  const error = await renaming;
+  assert.equal(error.kind, ErrorKind.Auth);
+  assert.equal(error.status, 401);
+  assert.equal(error.operation, 'rename');
+  assert.strictEqual(client.session.state, restored);
+  assert.deepEqual(states, []);
+  await client.dispose();
+});
+
+test('R14 a rename that times out after dispatch is an uncertain outcome and is not resent', async () => {
+  const host = fakeHost({ [RENAME]: hangUntilAborted });
+  const client = await signedIn(host);
+  const before = client.session.state;
+  const states = listen(client);
+
+  const error = await rejection(client.session.rename({ displayName: 'Nova' }, { timeoutMs: 20 }));
+
+  assert.equal(error.kind, ErrorKind.UnknownOutcome);
+  assert.equal(error.deliveryState, 'uncertain');
+  assert.equal(error.operation, 'rename');
+  assert.equal(host.count(RENAME), 1);
+  assert.strictEqual(client.session.state, before);
+  assert.deepEqual(states, []);
+  await client.dispose();
+});
+
+test('R15 a caller abort after dispatch is an uncertain outcome and is not resent', async () => {
+  const host = fakeHost({ [RENAME]: hangUntilAborted });
+  const client = await signedIn(host);
+  const before = client.session.state;
+  const abort = new AbortController();
+
+  const renaming = rejection(client.session.rename({ displayName: 'Nova' }, { signal: abort.signal }));
+  await until(() => host.count(RENAME) === 1, 'rename POST');
+  abort.abort();
+
+  const error = await renaming;
+  assert.equal(error.kind, ErrorKind.UnknownOutcome);
+  assert.equal(error.deliveryState, 'uncertain');
+  assert.equal(error.operation, 'rename');
+  assert.equal(host.count(RENAME), 1);
+  assert.strictEqual(client.session.state, before);
+  await client.dispose();
+});
+
+test('R16 dispose while rename is in flight wins over the result', async () => {
+  for (const settle of ['abort', 'late-200']) {
+    const held = deferred();
+    const host = fakeHost({
+      [RENAME]: (entry) => {
+        if (settle === 'abort') entry.options.signal.addEventListener('abort', () => held.reject(new DOMException('aborted', 'AbortError')), { once: true });
+        return held.promise;
+      },
+    });
+    const client = await signedIn(host);
+    const renaming = rejection(client.session.rename({ displayName: 'Nova' }));
+    await until(() => host.count(RENAME) === 1, 'rename POST');
+
+    await client.dispose();
+    if (settle === 'late-200') held.resolve(jsonResponse({ displayName: 'Nova' }, 200, { 'x-csrf-token': 'rotated-1' }));
+
+    const error = await renaming;
+    assert.equal(error.kind, ErrorKind.Disposed, settle);
+    assert.equal(error.operation, 'rename');
+    assert.equal(client.session.state.status, 'disposed');
+    assert.equal(host.count(RENAME), 1);
+  }
+});
+
+test('R17 a rename answered while the same player refreshes ends with ScopeChanged; the refresh still settles', async () => {
+  const held = deferred();
+  const host = fakeHost({
+    [RENAME]: () => held.promise,
+    '/v1/auth/refresh': () => jsonResponse(null, 204, { 'x-csrf-token': 'rotated-2' }),
+  });
+  const client = await signedIn(host);
+
+  const renaming = rejection(client.session.rename({ displayName: 'Nova' }));
+  await until(() => host.count(RENAME) === 1, 'rename POST');
+  const refreshing = client.session.refresh();
+  assert.equal(client.session.state.status, 'refreshing');
+  held.resolve(jsonResponse({ displayName: 'Nova' }, 200, { 'x-csrf-token': 'rotated-1' }));
+
+  const error = await renaming;
+  assert.equal(error.kind, ErrorKind.ScopeChanged);
+  assert.equal(error.operation, 'rename');
+  const refreshed = await refreshing;
+  assert.equal(refreshed.status, 'authenticated');
+  assert.equal(refreshed.playerId, player);
+  assert.equal(host.count(RENAME), 1);
+  await client.dispose();
+});
+
+test('R18 a rename cancelled while it waits for the origin lock is Cancelled and never sent', async () => {
+  const held = deferred();
+  let renames = 0;
+  const host = fakeHost({
+    [RENAME]: () => (++renames === 1 ? held.promise : jsonResponse({ displayName: 'Late' }, 200, { 'x-csrf-token': 'rotated-2' })),
+  });
+  const client = await signedIn(host);
+  const before = client.session.state;
+  const states = listen(client);
+
+  const first = client.session.rename({ displayName: 'Nova' });
+  await until(() => host.count(RENAME) === 1, 'first rename POST');
+  const abort = new AbortController();
+  const second = rejection(client.session.rename({ displayName: 'Late' }, { signal: abort.signal }));
+  abort.abort();
+  held.resolve(jsonResponse({ displayName: 'Nova' }, 200, { 'x-csrf-token': 'rotated-1' }));
+
+  assert.deepEqual(await first, { displayName: 'Nova' });
+  const error = await second;
+  assert.equal(error.kind, ErrorKind.Cancelled);
+  assert.equal(error.deliveryState, null);
+  assert.equal(error.operation, 'rename');
+  assert.equal(host.count(RENAME), 1);
+  assert.strictEqual(client.session.state, before);
+  assert.deepEqual(states, []);
+  await client.dispose();
+});
+
+test('R19 a cancel during the CSRF re-grant after a CSRF-rejected POST is Cancelled, not uncertain', async () => {
+  const regrant = deferred();
+  let grants = 0;
+  const host = fakeHost({
+    [CSRF]: () => (++grants === 1 ? jsonResponse({ token: 'grant-1' }, 200, { 'x-csrf-token': 'grant-1' }) : regrant.promise),
+    [RENAME]: () => textResponse('permission denied', 403),
+  });
+  const client = await signedIn(host);
+  const before = client.session.state;
+  const abort = new AbortController();
+
+  const renaming = rejection(client.session.rename({ displayName: 'Nova' }, { signal: abort.signal }));
+  await until(() => host.count(CSRF) === 2, 'CSRF re-grant');
+  abort.abort();
+  regrant.resolve(jsonResponse({ token: 'grant-2' }, 200, { 'x-csrf-token': 'grant-2' }));
+
+  const error = await renaming;
+  assert.equal(error.kind, ErrorKind.Cancelled);
+  assert.equal(error.deliveryState, null);
+  assert.equal(host.count(RENAME), 1, 'the CSRF layer refused the only POST that was sent');
+  assert.strictEqual(client.session.state, before);
+  await client.dispose();
+});
+
+test('R20 a failed CSRF grant fetch surfaces as is: the rename was never sent', async () => {
+  const host = fakeHost({ [CSRF]: () => { throw new Error('connection reset'); } });
+  const client = await signedIn(host);
+  const before = client.session.state;
+
+  const error = await rejection(client.session.rename({ displayName: 'Nova' }));
+
+  assert.equal(error.kind, ErrorKind.Network);
+  assert.equal(error.deliveryState, null);
+  assert.equal(error.operation, 'rename');
+  assert.equal(host.count(CSRF), 1);
+  assert.equal(host.count(RENAME), 0);
+  assert.strictEqual(client.session.state, before);
+  await client.dispose();
+});
+
 // ─── Change password ───────────────────────────────────────────────────────
 
 test('P1 changePassword maps the wire body, ends every session and fences the old scope', async () => {
@@ -403,10 +629,17 @@ test('P1 changePassword maps the wire body, ends every session and fences the ol
     [PASSWORD]: () => jsonResponse(null, 204, { 'x-csrf-token': 'rotated-1' }),
     '/v1/auth/sign-in/email': () => jsonResponse({ player: { id: player } }, 200, { 'x-csrf-token': 'rotated-2' }),
     '/v1/example/profile': () => jsonResponse({ ok: true }),
+    '/v1/realtime/tickets': () => jsonResponse({ ticket: 'one-use-ticket' }),
   });
-  const client = await signedIn(host);
+  const adapter = createBrowserAdapter({ journal: 'memory', navigator: {}, BroadcastChannel: null });
+  const published = [];
+  const browser = { ...adapter, publish(event) { published.push(event); adapter.publish(event); } };
+  const client = await signedIn(host, { browser, realtime: realtimeOptions });
   const plugin = client.plugin(neutralBinding());
+  const socket = await connectRealtime(client);
+  assert.equal(client.realtime.state.status, 'ready');
   const generation = client.generation;
+  published.length = 0;
   const states = listen(client);
 
   const result = await client.session.changePassword({ currentPassword: CURRENT, newPassword: NEXT });
@@ -415,6 +648,9 @@ test('P1 changePassword maps the wire body, ends every session and fences the ol
   assert.equal(client.session.state.status, 'signedOut');
   assert.deepEqual(states.map(({ status }) => status), ['signedOut']);
   assert.equal(client.generation, generation + 1n);
+  assert.deepEqual(published, [{ type: 'scopeInvalidated', generation }], 'other tabs fence the old scope');
+  assert.equal(socket.closeCode, 4001, 'the realtime socket of the dead session is closed');
+  assert.equal(client.realtime.state.status, 'idle');
   const post = host.last(PASSWORD);
   assert.equal(post.method, 'POST');
   assert.equal(post.headers.get('x-csrf-token'), 'grant-1');
@@ -430,6 +666,7 @@ test('P1 changePassword maps the wire body, ends every session and fences the ol
   assert.equal(host.last('/v1/auth/sign-in/email').headers.get('x-csrf-token'), 'grant-2');
   assertNoPasswordLeak({ requests: host.requests.filter((entry) => entry.path !== '/v1/auth/sign-in/email') }, client, [fenced], states);
   await client.dispose();
+  await adapter.dispose();
 });
 
 test('P2 a CSRF-accepted 403 is a rejected current password: sent once, session kept', async () => {
@@ -678,6 +915,143 @@ test('P12 dispose while changePassword is in flight wins over the result', async
     assert.equal(client.session.state.status, 'disposed');
     assertNoPasswordLeak(host, client, [error]);
   }
+});
+
+test('P13 a 401 for a session that a same-player restore replaced in flight keeps the restored session', async () => {
+  const held = deferred();
+  const host = fakeHost({ [PASSWORD]: () => held.promise });
+  const client = await signedIn(host);
+
+  const changing = rejection(client.session.changePassword({ currentPassword: CURRENT, newPassword: NEXT }));
+  await until(() => host.count(PASSWORD) === 1, 'change-password POST');
+  host.session = { environment_id: env, player_id: player, session_id: otherSession };
+  const restored = await client.session.restore();
+  assert.equal(restored.generation, 2n);
+  const states = listen(client);
+  held.resolve(textResponse('unauthorized', 401, 'rotated-1'));
+
+  const error = await changing;
+  assert.equal(error.kind, ErrorKind.Auth);
+  assert.equal(error.status, 401);
+  assert.equal(error.operation, 'change_password');
+  assert.strictEqual(client.session.state, restored);
+  assert.deepEqual(states, []);
+  assertNoPasswordLeak(host, client, [error], states);
+  await client.dispose();
+});
+
+test('P14 an uncertain change-password result marks only sessions of the same player', async () => {
+  // Another player restored meanwhile: untouched. The same player restored meanwhile: the
+  // server may have revoked that newer session too, so it must be re-checked. Both for a 5xx
+  // (catch path) and for an unexpected 2xx (success path).
+  const replies = [
+    [() => textResponse('internal error', 500, 'rotated-1'), 500],
+    [() => jsonResponse({ ok: true }, 200, { 'x-csrf-token': 'rotated-1' }), 200],
+  ];
+  const cases = replies.flatMap((reply) => [[otherPlayer, 'authenticated', ...reply], [player, 'reauthRequired', ...reply]]);
+  for (const [restoredPlayer, expected, reply, status] of cases) {
+    const held = deferred();
+    const host = fakeHost({ [PASSWORD]: () => held.promise });
+    const client = await signedIn(host);
+
+    const changing = rejection(client.session.changePassword({ currentPassword: CURRENT, newPassword: NEXT }));
+    await until(() => host.count(PASSWORD) === 1, 'change-password POST');
+    host.session = { environment_id: env, player_id: restoredPlayer, session_id: otherSession };
+    const restored = await client.session.restore();
+    const states = listen(client);
+    held.resolve(reply());
+
+    const error = await changing;
+    assert.equal(error.kind, ErrorKind.UnknownOutcome, `${restoredPlayer} ${status}`);
+    assert.equal(error.status, status);
+    assert.equal(error.deliveryState, 'uncertain');
+    assert.equal(error.operation, 'change_password');
+    assert.equal(client.session.state.status, expected, `${restoredPlayer} ${status}`);
+    if (expected === 'authenticated') {
+      assert.strictEqual(client.session.state, restored);
+      assert.deepEqual(states, []);
+    } else {
+      assert.deepEqual(states.map(({ status }) => status), ['reauthRequired']);
+    }
+    assertNoPasswordLeak(host, client, [error], states);
+    await client.dispose();
+  }
+});
+
+test('P15 an uncertain change-password result leaves an in-flight refresh to settle the state', async () => {
+  const held = deferred();
+  const host = fakeHost({
+    [PASSWORD]: () => held.promise,
+    '/v1/auth/refresh': () => jsonResponse(null, 204, { 'x-csrf-token': 'rotated-2' }),
+  });
+  const client = await signedIn(host);
+  const states = listen(client);
+
+  const changing = rejection(client.session.changePassword({ currentPassword: CURRENT, newPassword: NEXT }));
+  await until(() => host.count(PASSWORD) === 1, 'change-password POST');
+  const refreshing = client.session.refresh();
+  assert.equal(client.session.state.status, 'refreshing');
+  held.resolve(textResponse('internal error', 500, 'rotated-1'));
+
+  const error = await changing;
+  assert.equal(error.kind, ErrorKind.UnknownOutcome);
+  assert.equal(error.operation, 'change_password');
+  const refreshed = await refreshing;
+  assert.equal(refreshed.status, 'authenticated');
+  assert.equal(refreshed.playerId, player);
+  assert.deepEqual(states.map(({ status }) => status), ['refreshing', 'authenticated']);
+  assert.equal(host.count('/v1/auth/refresh'), 1);
+  assertNoPasswordLeak(host, client, [error], states);
+  await client.dispose();
+});
+
+test('P16 a changePassword cancelled while it waits for the origin lock is Cancelled, unsent, session kept', async () => {
+  const held = deferred();
+  const host = fakeHost({
+    [RENAME]: () => held.promise,
+    [PASSWORD]: () => jsonResponse(null, 204, { 'x-csrf-token': 'rotated-2' }),
+  });
+  const client = await signedIn(host);
+  const before = client.session.state;
+  const states = listen(client);
+
+  const renaming = client.session.rename({ displayName: 'Nova' });
+  await until(() => host.count(RENAME) === 1, 'rename POST');
+  const abort = new AbortController();
+  const changing = rejection(client.session.changePassword({ currentPassword: CURRENT, newPassword: NEXT }, { signal: abort.signal }));
+  abort.abort();
+  held.resolve(jsonResponse({ displayName: 'Nova' }, 200, { 'x-csrf-token': 'rotated-1' }));
+
+  assert.deepEqual(await renaming, { displayName: 'Nova' });
+  const error = await changing;
+  assert.equal(error.kind, ErrorKind.Cancelled);
+  assert.equal(error.deliveryState, null);
+  assert.equal(error.operation, 'change_password');
+  assert.equal(host.count(PASSWORD), 0);
+  assert.strictEqual(client.session.state, before);
+  assert.deepEqual(states, []);
+  assertNoPasswordLeak(host, client, [error], states);
+  await client.dispose();
+});
+
+test('P17 a failed CSRF grant fetch surfaces as is: the password was never sent, session kept', async () => {
+  const host = fakeHost({ [CSRF]: () => textResponse('internal error', 500) });
+  const client = await signedIn(host);
+  const before = client.session.state;
+  const states = listen(client);
+
+  const error = await rejection(client.session.changePassword({ currentPassword: CURRENT, newPassword: NEXT }));
+
+  assert.equal(error.kind, ErrorKind.Http);
+  assert.equal(error.status, 500);
+  assert.equal(error.deliveryState, null);
+  assert.equal(error.operation, 'change_password');
+  assert.equal(host.count(CSRF), 1);
+  assert.equal(host.count(PASSWORD), 0);
+  assert.strictEqual(client.session.state, before);
+  assert.deepEqual(states, []);
+  assertNoPasswordLeak(host, client, [error], states);
+  await client.dispose();
 });
 
 // ─── Origin lock ordering ──────────────────────────────────────────────────
