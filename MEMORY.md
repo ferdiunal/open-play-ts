@@ -1,5 +1,16 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0369 / SPEC-0369 (2026-10-16):** 0.1.7 ready locally on `feat/realtime-input-pipelining` (Open Play
+  SPEC-0146 T2): strict input pipelining — `RealtimeClientOptions.maxPendingInputs` (1..8, default 4, capped by
+  descriptor `burst`), client token bucket from descriptor `ratePerSecond`/`burst`, refusals before `inputSeq`, and
+  `inputEpoch` so one sequence gap starts exactly one full resync. Local gates green (230/230). Not pushed, tagged or
+  published; ArenaRace consumer (SPEC-0146 D6/T5) is a separate change. `CHG-0368` was already the publish-workflow
+  entry, hence 0369. → CHG-0369
+  - Review follow-up (2026-10-16): the client bucket re-anchors when the clock steps back instead of freezing
+    (M1); a local failure after the send gate (frame-size `Contract`, `#sendFrame` buffer `Backpressure`/socket
+    error) gives back its `inputSeq` and bucket token, codec `Contract` its token — the P0 debt (Open Play TD-84)
+    is fixed. Local gates green (233/233). → CHG-0369 follow-up
+
 - **CHG-0367 / SPEC-0367 (2026-10-16):** 0.1.6 ready locally on `feat/session-display-name-password`:
   `session.rename({ displayName })` and `session.changePassword({ currentPassword, newPassword })` over
   `#mutation` with an opt-in `MutationPolicy` (in-lock scope check, in-lock 204 → `signedOut`, no retry of
@@ -50,4 +61,4 @@
   typecheck, Node test, Chromium browser runtime test, bundle verification and publish.
 - RouteRush still consumes its pinned `@open-play/sdk` vendor tarball. Consumer
   migration is intentionally a separate compatibility change.
-- Son iş: `SPEC-0367` session display name + password change → `CHG-0367` (branch `feat/session-display-name-password`).
+- Son iş: `SPEC-0369` realtime strict input pipelining → `CHG-0369` (branch `feat/realtime-input-pipelining`).

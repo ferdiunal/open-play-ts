@@ -20,10 +20,10 @@ const event2 = '00000000-0000-0000-0000-00000000000c';
 const event3 = '00000000-0000-0000-0000-00000000000d';
 const hash = 'a'.repeat(64);
 
-function artifact({ includeState = true, inputMaxBytes = 4096, event = false } = {}) {
+function artifact({ includeState = true, inputMaxBytes = 4096, event = false, inputLimits = {} } = {}) {
   const drive = {
     moduleId: 'arena.drive',
-    input: { messageType: 'arena.drive.input', schema: 'Input', schemaVersion: 1, delivery: 'strict_input', maxBytes: inputMaxBytes },
+    input: { messageType: 'arena.drive.input', schema: 'Input', schemaVersion: 1, delivery: 'strict_input', maxBytes: inputMaxBytes, ...inputLimits },
     ...(includeState ? { state: { messageType: 'arena.drive.state', schema: 'State', schemaVersion: 1, delivery: 'latest_state', maxBytes: 65536 } } : {}),
     events: event ? { changed: { messageType: 'arena.drive.changed', schema: 'State', schemaVersion: 1, delivery: 'latest_state', maxBytes: 4096 } } : (!includeState ? { changed: { messageType: 'arena.drive.changed', schema: 'State', schemaVersion: 1, delivery: 'best_effort_signal', maxBytes: 4096 } } : {}),
     signals: { horn: { messageType: 'arena.drive.horn', schema: 'Text', schemaVersion: 1, delivery: 'best_effort_signal', maxBytes: 4096 } },
@@ -1658,6 +1658,362 @@ test('Ack revision null is absent while a null required counter still fails clos
   socket.receive({ type: 'Ack', requestId: brokenFrame.requestId, inputSeq: null, status: RealtimeAckStatus.Applied });
   await assert.rejects(broken);
   assert.equal(realtime.state.status, 'upgradeRequired');
+  await realtime.close();
+});
+
+// Open Play SPEC-0146: strict input pipelining (pencere, istemci token bucket'ı, epoch'lu resync).
+const isBackpressure = (error) => error instanceof CrxError && error.kind === ErrorKind.Backpressure;
+const inputFrames = (socket) => socket.sent.filter((frame) => frame.type === 'Input');
+const joinCount = (socket) => socket.sent.filter((frame) => frame.type === 'Join').length;
+const inputAck = (frame, status = RealtimeAckStatus.Applied, revision = frame.inputSeq) => ({
+  type: 'Ack', requestId: frame.requestId, inputSeq: frame.inputSeq, status, ...(revision === null ? {} : { revision }),
+});
+
+async function liveDrive(extra = {}, artifactOptions = {}) {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact(artifactOptions));
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false, clock, ...extra });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  socket.receive(driveSnapshot(subscription, '1'));
+  await Promise.resolve();
+  assert.equal(joined.state, 'live');
+  return { clock, realtime, socket, joined };
+}
+
+/** Input'u yollar ve frame gerçekten yazıldıysa hemen Applied ACK'ler; pencereyi testten çıkarır. */
+function sendAndAck(socket, joined, x) {
+  const before = inputFrames(socket).length;
+  const result = joined.input.send({ x });
+  const frames = inputFrames(socket);
+  if (frames.length > before) socket.receive(inputAck(frames.at(-1)));
+  return result;
+}
+
+async function completeResync(socket, joined, subscriptionId, revision = '1') {
+  const resync = socket.sent.filter((frame) => frame.type === 'Join').at(-1);
+  assert.equal(Object.hasOwn(resync, 'cursor'), false);
+  socket.receive({ type: 'Joined', requestId: resync.requestId, subscriptionId, target: { kind: 'Scene', sceneId: scene } });
+  await tick();
+  assert.equal(joined.state, 'recovering');
+  socket.receive(driveSnapshot(subscriptionId, revision));
+  await Promise.resolve();
+  assert.equal(joined.state, 'live');
+}
+
+test('pipelining keeps four strict inputs in flight and rejects the fifth with Backpressure without consuming an inputSeq', async () => {
+  const { realtime, socket, joined } = await liveDrive();
+  const inFlight = [1, 2, 3, 4].map((x) => joined.input.send({ x }));
+  const frames = inputFrames(socket);
+  assert.deepEqual(frames.map((frame) => frame.inputSeq), ['1', '2', '3', '4']);
+  const refused = [joined.input.send({ x: 5 }), joined.input.send({ x: 5 })];
+  assert.equal(inputFrames(socket).length, 4);
+  for (const attempt of refused) await assert.rejects(attempt, isBackpressure);
+  socket.receive(inputAck(frames[0]));
+  assert.equal((await inFlight[0]).inputSeq, 1n);
+  const fifth = joined.input.send({ x: 5 });
+  const fifthFrame = inputFrames(socket).at(-1);
+  assert.equal(fifthFrame.inputSeq, '5');
+  for (const frame of [...frames.slice(1), fifthFrame]) socket.receive(inputAck(frame));
+  assert.deepEqual((await Promise.all([...inFlight, fifth])).map((result) => result.inputSeq), [1n, 2n, 3n, 4n, 5n]);
+  assert.equal(joined.state, 'live');
+  await realtime.close();
+});
+
+test('pipelined ACKs arriving in order resolve the matching inputs with their own sequence and revision', async () => {
+  const { realtime, socket, joined } = await liveDrive();
+  const sends = [11, 12, 13, 14].map((x) => joined.input.send({ x }));
+  const frames = inputFrames(socket);
+  assert.deepEqual(frames.map((frame) => frame.payload), [{ x: 11 }, { x: 12 }, { x: 13 }, { x: 14 }]);
+  frames.forEach((frame, index) => socket.receive(inputAck(frame, RealtimeAckStatus.Applied, String(20 + index))));
+  assert.deepEqual(await Promise.all(sends), [1n, 2n, 3n, 4n].map((inputSeq, index) => ({ status: RealtimeAckStatus.Applied, inputSeq, revision: BigInt(20 + index) })));
+  assert.equal(joined.state, 'live');
+  assert.equal(joinCount(socket), 1);
+  await realtime.close();
+});
+
+test('an input rejected mid-pipeline turns the gap ACKs into exactly one full resync and never fences stale', async () => {
+  const { realtime, socket, joined } = await liveDrive();
+  const sends = [1, 2, 3, 4].map((x) => joined.input.send({ x }));
+  const frames = inputFrames(socket);
+  socket.receive(inputAck(frames[0], RealtimeAckStatus.Applied, '2'));
+  // Sunucu RateLimited → CapacityExceeded; CAS öncesi ret, tek başına resync tetiklemez (D4).
+  socket.receive({ type: 'Error', requestId: frames[1].requestId, code: 'CapacityExceeded', retryable: true });
+  await assert.rejects(sends[1], isBackpressure);
+  assert.equal(joined.state, 'live');
+  assert.equal(joinCount(socket), 1);
+  socket.receive(inputAck(frames[2], RealtimeAckStatus.ResyncRequired, null));
+  assert.equal(joined.state, 'recovering');
+  assert.equal(joinCount(socket), 2);
+  socket.receive(inputAck(frames[3], RealtimeAckStatus.ResyncRequired, null));
+  assert.equal(joined.state, 'recovering');
+  assert.equal(joinCount(socket), 2);
+  assert.deepEqual((await Promise.all([sends[0], sends[2], sends[3]])).map((result) => result.status),
+    [RealtimeAckStatus.Applied, RealtimeAckStatus.ResyncRequired, RealtimeAckStatus.ResyncRequired]);
+  await completeResync(socket, joined, subscription2);
+  assert.equal(joinCount(socket), 2);
+  const next = joined.input.send({ x: 5 });
+  const nextFrame = inputFrames(socket).at(-1);
+  assert.equal(nextFrame.subscriptionId, subscription2);
+  assert.equal(nextFrame.inputSeq, '1');
+  socket.receive(inputAck(nextFrame));
+  assert.equal((await next).status, RealtimeAckStatus.Applied);
+  assert.equal(joined.state, 'live');
+  await realtime.close();
+});
+
+test('three ResyncRequired ACKs for one sequence gap start exactly one resync Join', async () => {
+  const { realtime, socket, joined } = await liveDrive();
+  const sends = [1, 2, 3, 4].map((x) => joined.input.send({ x }));
+  const frames = inputFrames(socket);
+  socket.receive(inputAck(frames[0]));
+  for (const frame of frames.slice(1)) socket.receive(inputAck(frame, RealtimeAckStatus.ResyncRequired, null));
+  assert.deepEqual((await Promise.all(sends)).map((result) => result.status),
+    [RealtimeAckStatus.Applied, RealtimeAckStatus.ResyncRequired, RealtimeAckStatus.ResyncRequired, RealtimeAckStatus.ResyncRequired]);
+  assert.equal(joined.state, 'recovering');
+  assert.equal(joinCount(socket), 2);
+  await completeResync(socket, joined, subscription2);
+  assert.equal(joinCount(socket), 2);
+  await realtime.close();
+});
+
+test('a correlated ResyncRequired Error for an input sent before the resync does not start a second resync', async () => {
+  const { realtime, socket, joined } = await liveDrive();
+  const sends = [1, 2, 3].map((x) => joined.input.send({ x }));
+  const frames = inputFrames(socket);
+  socket.receive(inputAck(frames[0], RealtimeAckStatus.ResyncRequired, null));
+  assert.equal(joinCount(socket), 2);
+  socket.receive({ type: 'Error', requestId: frames[1].requestId, code: 'ResyncRequired', retryable: false });
+  await assert.rejects(sends[1], (error) => error instanceof CrxError && error.kind === ErrorKind.Realtime);
+  assert.equal(joined.state, 'recovering');
+  assert.equal(joinCount(socket), 2);
+  socket.receive(inputAck(frames[2], RealtimeAckStatus.ResyncRequired, null));
+  assert.equal((await sends[2]).status, RealtimeAckStatus.ResyncRequired);
+  assert.equal(joinCount(socket), 2);
+  await completeResync(socket, joined, subscription2);
+  await realtime.close();
+});
+
+test('a ResyncRequired ACK for an input sent before a re-join does not resync the re-joined subscription', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact({ includeState: false }));
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false, clock: new FakeClock() });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  assert.equal(joined.state, 'live');
+  // State'siz modül rejoin sırasında `live` kalır; Joined'dan önce eski subscription'a input gidebilir.
+  const resuming = joined.resume();
+  const rejoin = socket.sent.at(-1);
+  assert.equal(rejoin.type, 'Join');
+  const early = joined.input.send({ x: 1 });
+  const earlyFrame = inputFrames(socket).at(-1);
+  assert.equal(earlyFrame.subscriptionId, subscription);
+  socket.receive({ type: 'Joined', requestId: rejoin.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: scene } });
+  await resuming;
+  socket.receive(inputAck(earlyFrame, RealtimeAckStatus.ResyncRequired, null));
+  assert.equal((await early).status, RealtimeAckStatus.ResyncRequired);
+  assert.equal(joinCount(socket), 2);
+  assert.equal(joined.state, 'live');
+  await realtime.close();
+});
+
+test('client input token bucket follows descriptor rate and burst on the injected clock and refills on join', async () => {
+  const { clock, realtime, socket, joined } = await liveDrive({}, { inputLimits: { ratePerSecond: 20, burst: 40 } });
+  // Kapasite = max(1, 40 - ceil(20 / 2)) = 30; dolum 20 token/s = 50 ms'de bir token.
+  for (let x = 1; x <= 30; x++) assert.equal((await sendAndAck(socket, joined, x)).inputSeq, BigInt(x));
+  await assert.rejects(sendAndAck(socket, joined, 31), isBackpressure);
+  clock.advance(49);
+  await assert.rejects(sendAndAck(socket, joined, 31), isBackpressure);
+  assert.equal(inputFrames(socket).length, 30);
+  clock.advance(1);
+  assert.equal((await sendAndAck(socket, joined, 31)).inputSeq, 31n);
+  await assert.rejects(sendAndAck(socket, joined, 32), isBackpressure);
+
+  const resuming = joined.resume();
+  const rejoin = socket.sent.at(-1);
+  assert.equal(rejoin.type, 'Join');
+  socket.receive({ type: 'Joined', requestId: rejoin.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: scene } });
+  await tick();
+  socket.receive(driveSnapshot(subscription2, '2'));
+  await resuming;
+  assert.equal(joined.state, 'live');
+  for (let x = 1; x <= 30; x++) assert.equal((await sendAndAck(socket, joined, x)).inputSeq, BigInt(x));
+  await assert.rejects(sendAndAck(socket, joined, 31), isBackpressure);
+  await realtime.close();
+});
+
+test('a descriptor without rate metadata has no client bucket and only the pipelining window applies', async () => {
+  const { realtime, socket, joined } = await liveDrive();
+  for (let x = 1; x <= 100; x++) assert.equal((await sendAndAck(socket, joined, x)).inputSeq, BigInt(x));
+  await realtime.close();
+});
+
+test('maxPendingInputs accepts integers 1..8, rejects other values, and 1 restores one unresolved input', async () => {
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  for (const maxPendingInputs of [0, 9, 1.5, -1, Number.NaN, '4']) {
+    assert.throws(() => new RealtimeClient({ ...realtimeOptions(current, fetch), maxPendingInputs }),
+      (error) => error instanceof CrxError && error.kind === ErrorKind.Configuration);
+  }
+  for (const maxPendingInputs of [1, 8]) new RealtimeClient({ ...realtimeOptions(current, fetch), maxPendingInputs }).dispose();
+
+  const { realtime, socket, joined } = await liveDrive({ maxPendingInputs: 1 });
+  const first = joined.input.send({ x: 1 });
+  const refused = joined.input.send({ x: 2 });
+  assert.equal(inputFrames(socket).length, 1);
+  await assert.rejects(refused, isBackpressure);
+  socket.receive(inputAck(inputFrames(socket)[0]));
+  await first;
+  const second = joined.input.send({ x: 2 });
+  const secondFrame = inputFrames(socket).at(-1);
+  assert.equal(secondFrame.inputSeq, '2');
+  socket.receive(inputAck(secondFrame));
+  await second;
+  await realtime.close();
+
+  const wide = await liveDrive({ maxPendingInputs: 8 });
+  const eight = Array.from({ length: 8 }, (_, index) => wide.joined.input.send({ x: index }));
+  const ninth = wide.joined.input.send({ x: 8 });
+  assert.equal(inputFrames(wide.socket).length, 8);
+  await assert.rejects(ninth, isBackpressure);
+  for (const frame of inputFrames(wide.socket)) wide.socket.receive(inputAck(frame));
+  assert.equal((await Promise.all(eight)).length, 8);
+  await wide.realtime.close();
+});
+
+test('the descriptor burst caps the effective pipelining window', async () => {
+  const { realtime, socket, joined } = await liveDrive({}, { inputLimits: { burst: 2 } });
+  const sends = [1, 2].map((x) => joined.input.send({ x }));
+  const third = joined.input.send({ x: 3 });
+  assert.deepEqual(inputFrames(socket).map((frame) => frame.inputSeq), ['1', '2']);
+  await assert.rejects(third, isBackpressure);
+  for (const frame of inputFrames(socket)) socket.receive(inputAck(frame));
+  await Promise.all(sends);
+  await realtime.close();
+});
+
+test('malformed input rate metadata on a hand-built module fails closed with Contract and sends nothing', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const drive = createPluginBinding(artifact()).modules.drive;
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false, clock: new FakeClock() });
+  const socket = await openRealtime(realtime);
+  const malformed = [{ burst: 0 }, { burst: '40' }, { ratePerSecond: 0, burst: 40 }, { ratePerSecond: 1.5, burst: 40 }, { ratePerSecond: Number.NaN, burst: 40 }];
+  for (const [index, limits] of malformed.entries()) {
+    const module = { ...drive, input: { ...drive.input, ...limits } };
+    const joining = realtime.join(module, { sceneId: scene });
+    const joinFrame = socket.sent.at(-1);
+    const subscriptionId = `00000000-0000-0000-0000-0000000001${String(index).padStart(2, '0')}`;
+    socket.receive({ type: 'Joined', requestId: joinFrame.requestId, subscriptionId, target: { kind: 'Scene', sceneId: scene } });
+    const joined = await joining;
+    socket.receive(driveSnapshot(subscriptionId, '1'));
+    await Promise.resolve();
+    assert.equal(joined.state, 'live');
+    const refused = joined.input.send({ x: 1 });
+    assert.equal(inputFrames(socket).length, 0);
+    await assert.rejects(refused, (error) => error instanceof CrxError && error.kind === ErrorKind.Contract);
+  }
+  await realtime.close();
+});
+
+test('a 150 ms RTT link sustains a 20 Hz strict input loop with the default window but not with a window of one', async () => {
+  const simulate = async (extra) => {
+    const { clock, realtime, socket, joined } = await liveDrive(extra, { inputLimits: { ratePerSecond: 20, burst: 40 } });
+    const outcomes = [];
+    let acked = 0;
+    for (let step = 0; step < 100; step++) {
+      if (step > 0) clock.advance(50);
+      const before = inputFrames(socket).length;
+      const sending = joined.input.send({ x: step });
+      const frames = inputFrames(socket);
+      if (frames.length > before) {
+        const frame = frames.at(-1);
+        clock.setTimeout(() => { acked++; socket.receive(inputAck(frame)); }, 150);
+      }
+      outcomes.push(sending.then((result) => result.status, (error) => (isBackpressure(error) ? 'backpressure' : error)));
+    }
+    clock.advance(50);
+    const ackedWithinFiveSeconds = acked;
+    clock.advance(150);
+    const results = await Promise.all(outcomes);
+    await realtime.close();
+    return {
+      ackedWithinFiveSeconds,
+      applied: results.filter((status) => status === RealtimeAckStatus.Applied).length,
+      backpressure: results.filter((status) => status === 'backpressure').length,
+    };
+  };
+  const pipelined = await simulate({});
+  assert.ok(pipelined.ackedWithinFiveSeconds >= 95, `pipelined ${pipelined.ackedWithinFiveSeconds} ACK / 5 s`);
+  assert.equal(pipelined.applied, 100);
+  assert.equal(pipelined.backpressure, 0);
+  const single = await simulate({ maxPendingInputs: 1 });
+  assert.ok(single.ackedWithinFiveSeconds <= 34, `single ${single.ackedWithinFiveSeconds} ACK / 5 s`);
+  assert.equal(single.applied + single.backpressure, 100);
+});
+
+test('client input token bucket re-anchors when the clock steps back and keeps refilling at the descriptor rate', async () => {
+  const { clock, realtime, socket, joined } = await liveDrive({}, { inputLimits: { ratePerSecond: 20, burst: 40 } });
+  for (let x = 1; x <= 30; x++) await sendAndAck(socket, joined, x);
+  await assert.rejects(sendAndAck(socket, joined, 31), isBackpressure);
+  // Varsayılan saat `Date.now()`'dır; NTP düzeltmesi onu geri alabilir. Geri adım dolum üretmez ama dolumu da dondurmaz.
+  clock.time -= 5 * 60_000;
+  await assert.rejects(sendAndAck(socket, joined, 31), isBackpressure);
+  clock.advance(49);
+  await assert.rejects(sendAndAck(socket, joined, 31), isBackpressure);
+  clock.advance(1);
+  assert.equal((await sendAndAck(socket, joined, 31)).inputSeq, 31n);
+  await assert.rejects(sendAndAck(socket, joined, 32), isBackpressure);
+  clock.advance(50);
+  assert.equal((await sendAndAck(socket, joined, 32)).inputSeq, 32n);
+  assert.equal(inputFrames(socket).length, 32);
+  await realtime.close();
+});
+
+test('an oversize or unencodable strict input fails with Contract and gives back its inputSeq and bucket token', async () => {
+  const probe = await liveDrive();
+  await sendAndAck(probe.socket, probe.joined, 1);
+  const frameSize = JSON.stringify(inputFrames(probe.socket)[0]).length;
+  await probe.realtime.close();
+  // Kapasite max(1, 1 - ceil(1 / 2)) = 1 ve pencere 1: tek bir harcanmış token ya da sıra testi düşürür.
+  const { clock, realtime, socket, joined } = await liveDrive({}, { inputMaxBytes: frameSize + 3, inputLimits: { ratePerSecond: 1, burst: 1 } });
+  const isContract = (error) => error instanceof CrxError && error.kind === ErrorKind.Contract;
+  await assert.rejects(joined.input.send({ x: 4294967295 }), isContract);
+  await assert.rejects(joined.input.send({ x: -1 }), isContract);
+  assert.equal(inputFrames(socket).length, 0);
+  assert.equal((await sendAndAck(socket, joined, 2)).inputSeq, 1n);
+  await assert.rejects(sendAndAck(socket, joined, 3), isBackpressure);
+  clock.advance(1_000);
+  assert.equal((await sendAndAck(socket, joined, 3)).inputSeq, 2n);
+  assert.deepEqual(inputFrames(socket).map((frame) => frame.inputSeq), ['1', '2']);
+  assert.equal(joinCount(socket), 1);
+  assert.equal(joined.state, 'live');
+  await realtime.close();
+});
+
+test('a socket buffer Backpressure or send error after the gate gives back the inputSeq and the bucket token', async () => {
+  const { realtime, socket, joined } = await liveDrive({}, { inputLimits: { ratePerSecond: 20, burst: 40 } });
+  // Kapasite 30; 28 gönderimden sonra bucket'ta tam iki token kalır.
+  for (let x = 1; x <= 28; x++) assert.equal((await sendAndAck(socket, joined, x)).inputSeq, BigInt(x));
+  socket.bufferedAmount = MAX_REALTIME_BUFFER_BYTES;
+  await assert.rejects(joined.input.send({ x: 29 }), (error) => isBackpressure(error) && error.operation === 'input');
+  socket.bufferedAmount = 0;
+  socket.send = () => { throw new Error('socket send failed'); };
+  await assert.rejects(joined.input.send({ x: 29 }), (error) => error instanceof CrxError && error.kind === ErrorKind.Realtime);
+  delete socket.send;
+  assert.equal(inputFrames(socket).length, 28);
+  assert.equal((await sendAndAck(socket, joined, 29)).inputSeq, 29n);
+  assert.equal((await sendAndAck(socket, joined, 30)).inputSeq, 30n);
+  await assert.rejects(sendAndAck(socket, joined, 31), isBackpressure);
+  assert.deepEqual(inputFrames(socket).slice(-2).map((frame) => frame.inputSeq), ['29', '30']);
+  assert.equal(joinCount(socket), 1);
+  assert.equal(joined.state, 'live');
   await realtime.close();
 });
 
