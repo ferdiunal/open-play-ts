@@ -89,6 +89,30 @@ to commit.
 
 ## [Unreleased]
 
+#### [CHG-0368] — 2026-10-16 — The publish workflow creates the GitHub Release
+
+**Commit:** `<pin>`
+
+`publish.yml` published the package on a `v*.*.*` tag but never created a GitHub Release: v0.1.1 and v0.1.2 were
+released by hand and v0.1.5 had none until 2026-10-16, so the Releases page still called v0.1.2 "Latest". The workflow
+now extracts the tag's `## [X.Y.Z]` section from `CHANGELOG.md` before publishing (a version without a CHANGELOG
+section stops before `npm publish`), appends a compare link to the previous tag, and creates the Release as Latest
+after a successful publish. The step is idempotent on re-runs. `contents` permission is now `write` for the Release;
+checkout fetches full history so `git describe` finds the previous tag.
+
+### Affected files
+
+- `.github/workflows/publish.yml`
+- `CHANGELOG.md`
+
+### Verification
+
+- YAML parsed (PyYAML); step order: verify tag → extract notes → build/typecheck/tests/browser gates/bundle → publish →
+  release.
+- The extract step's script ran locally against this CHANGELOG with `GITHUB_REF_NAME=v0.1.5`: 58 note lines plus
+  `compare/v0.1.2...v0.1.5`; with an unknown version it exits 1 with the missing-section message.
+- First real run: the v0.1.6 tag.
+
 ### Completed locally
 
 #### [CHG-0363] — 2026-10-03 — Close the generic SDK fixture boundary
