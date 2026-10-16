@@ -91,7 +91,7 @@ to commit.
 
 #### [CHG-0368] — 2026-10-16 — The publish workflow creates the GitHub Release
 
-**Commit:** `<pin>`
+**Commit:** `01db4fc`
 
 `publish.yml` published the package on a `v*.*.*` tag but never created a GitHub Release: v0.1.1 and v0.1.2 were
 released by hand and v0.1.5 had none until 2026-10-16, so the Releases page still called v0.1.2 "Latest". The workflow
