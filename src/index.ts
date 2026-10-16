@@ -24,10 +24,13 @@ export type {
 export { createPlayerClient } from "./player.js";
 export type {
   AuthenticatedSession,
+  ChangePasswordInput,
   OAuthStartResult,
   PlayerClient,
   PlayerClientOptions,
   PlayerSession,
+  RenameInput,
+  RenameResult,
   UpgradeGuestInput,
   SessionOperationOptions,
   SessionState,

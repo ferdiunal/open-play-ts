@@ -1,6 +1,6 @@
 # Open Play TypeScript SDK — v0 + SPEC-0054
 
-**Durum:** SPEC-0015'in v0 REST yüzeyi korunuyor; SPEC-0054 S1–S5 çekirdeği (player cookie/session, guest bootstrap/upgrade, plugin codegen ve typed binding, command journal, browser adapter, authenticated generic realtime), generic public-query/`GameClient` composition yüzeyi ve backend'den bağımsız paket kalite kapıları uygulandı. Google OAuth authorize başlangıcı ve callback/session completion typed olarak hazırdır; provider doğrulaması, state/nonce/PKCE ve gerçek session kanıtı backend'e aittir. Ürün consumer geçişi, parity ve gerçek izole backend/browser kanıtı bu paketin release kapısı değildir; bu nedenle P0 spec kapanışı iddia edilmez. Paket `@ferdiunal/open-play-ts` adıyla GitHub Packages'a tag tabanlı Actions akışıyla yayımlanır. C#/Unity uygulanmadı ve açık backlog olarak kalır.
+**Durum:** SPEC-0015'in v0 REST yüzeyi korunuyor; SPEC-0054 S1–S5 çekirdeği (player cookie/session, guest bootstrap/upgrade, oturum sahibinin görünen ad ve parola değişimi, plugin codegen ve typed binding, command journal, browser adapter, authenticated generic realtime), generic public-query/`GameClient` composition yüzeyi ve backend'den bağımsız paket kalite kapıları uygulandı. Google OAuth authorize başlangıcı ve callback/session completion typed olarak hazırdır; provider doğrulaması, state/nonce/PKCE ve gerçek session kanıtı backend'e aittir. Ürün consumer geçişi, parity ve gerçek izole backend/browser kanıtı bu paketin release kapısı değildir; bu nedenle P0 spec kapanışı iddia edilmez. Paket `@ferdiunal/open-play-ts` adıyla GitHub Packages'a tag tabanlı Actions akışıyla yayımlanır. C#/Unity uygulanmadı ve açık backlog olarak kalır.
 
 ## Gereksinimler ve yerel geliştirme
 
@@ -82,7 +82,7 @@ try {
 
 ## Oyuncu, plugin ve realtime örneği
 
-Oyuncu façade'ı cookie jar'ını kullanır; session/refresh/token gövdesi public state'e veya journal'a girmez. IndexedDB açık bir tercihtir; SSR/Node tarafında `journal: 'memory'` seçimi yapılmalıdır. Her oyuncu mutation'ı (auth `refresh` dahil) 403 aldığında tek bir taze CSRF grant'iyle bir kez yeniden denenir; ikinci 403 çağırana (refresh için `reauthRequired`) iletilir.
+Oyuncu façade'ı cookie jar'ını kullanır; session/refresh/token gövdesi public state'e veya journal'a girmez. IndexedDB açık bir tercihtir; SSR/Node tarafında `journal: 'memory'` seçimi yapılmalıdır. Her oyuncu mutation'ı (auth `refresh` dahil) 403 aldığında tek bir taze CSRF grant'iyle bir kez yeniden denenir; ikinci 403 çağırana (refresh için `reauthRequired`) iletilir. İstisna: `session.rename` ve `session.changePassword` yalnız rotated `x-csrf-token` taşımayan 403'ü (CSRF/origin reddi) yeniden dener; rotated token taşıyan 403 isteğin CSRF katmanından geçtiğini ve reddin uçtan geldiğini gösterir, bu yüzden parola ikinci kez gönderilmez (aşağıda "Görünen ad ve parola").
 
 ```ts
 import { CrxError, ErrorKind } from '@ferdiunal/open-play-ts';
@@ -203,6 +203,50 @@ renderAuthenticatedPlayer(session.playerId);
 
 `completeOAuth({ provider, code, state })` aynı generic yüzeydir. SDK callback yanıt gövdesini auth state'e yükseltmez; yalnız cookie ile doğrulanmış `/v1/auth/session` sonucunu yayınlar. Callback yanıtı kaybolursa code/state yeniden gönderilmez, en fazla bir session probe yapılır ve kesinleşmeyen sonuç `UnknownOutcome` olur. Replay/state/nonce/PKCE doğrulaması, cookie session restore ve guest→registered mapping B1 backend sözleşmesidir; backend kanıtı gelmeden consumer readiness `not_ready` kalır.
 
+### Görünen ad ve parola
+
+Oturum sahibinin görünen adı ve parolası, diğer mutation'larla aynı origin lock, CSRF token'ı ve
+hata sınırından geçer; uygulama bu uçları ayrıca ham `fetch` ile çağırmamalıdır (strict CSRF
+token'ını SDK'dan habersiz eskitir).
+
+```ts
+import { CrxError, ErrorKind } from '@ferdiunal/open-play-ts';
+
+// Ham ad gönderilir; NFC, kırpma, boşluk tekleme ve 2..24 karakter kuralı sunucudadır.
+const { displayName } = await client.session.rename({ displayName: input.value });
+renderDisplayName(displayName); // yalnız sunucunun döndürdüğü normalize adı gösterin
+
+try {
+  await client.session.changePassword({ currentPassword, newPassword });
+  // Sunucu bu oyuncunun TÜM oturumlarını düşürür; state artık `signedOut`.
+  showSignInForm();
+} catch (error) {
+  if (error instanceof CrxError && error.reason === 'current_password_rejected') showWrongCurrentPassword();
+  else if (error instanceof CrxError && error.kind === ErrorKind.Http && error.status === 400) showPasswordPolicy();
+  else if (error instanceof CrxError && error.kind === ErrorKind.UnknownOutcome) await client.session.restore();
+  else throw error;
+}
+```
+
+- **`rename`:** Session state nesnesi, generation, plugin binding'leri ve realtime değişmez; SDK adı
+  saklamaz. Aynı ad sunucuda no-op'tur, tekrar çağrı güvenlidir. 400 (ad kuralı), 422, 429 (saatte 10
+  değişiklik) ve 5xx `Http` + `status`; 401 `Auth` ve state `reauthRequired`; yanıt kaybı
+  `UnknownOutcome` (`deliveryState: 'uncertain'`, SDK tekrar göndermez). Yanıt gelene kadar oturum
+  başka oyuncuya geçtiyse `ScopeChanged`.
+- **`changePassword`:** Başarı (204) `logout` ile aynı geçiştir: generation +1, eski scope'un plugin
+  binding'leri ve realtime'ı fence'lenir, CSRF token'ı temizlenir, `{ status: 'signedOut' }` döner.
+  Mevcut parola reddi (veya guest/OAuth-only hesap) `Http` 403 + `reason: 'current_password_rejected'`
+  olur ve state değişmez; yeni parola politikası (8..128) `Http` 400'dür. 401 `Auth` + `reauthRequired`.
+  5xx, yanıt kaybı, timeout, uçuşta iptal veya 204 olmayan 2xx `UnknownOutcome` + `reauthRequired`
+  olur; parola değişmiş ve oturumlar düşmüş olabilir, gerçek durumu `restore()` belirler. Kör tekrar
+  veya otomatik session probe'u yoktur.
+- **Ortak:** Girdi taşıma sınırı dışındaysa (ad 1..256, parola 1..1024 UTF-16 birimi, C0/DEL yok)
+  `Contract`; state `authenticated` değilse `Auth` (`status: null`); önceden iptal edilmiş sinyal
+  `Cancelled` — üçünde de istek gönderilmez. Her hata `operation` (`rename` / `change_password`)
+  taşır. Uç hata gövdeleri JSON zarfı olmadığı için `code` `null`'dır ve sunucu metni dışarı verilmez.
+  Parolalar yalnız `POST /v1/auth/change-password` gövdesine yazılır; state, listener, journal,
+  `BroadcastChannel` veya hata nesnesine girmez.
+
 ### Node ve SSR
 
 SDK import'ları SSR'de DOM veya global cookie jar açmaz. Request-local client kullanın; browser adapter gerekiyorsa memory journal'ı açıkça seçin ve aynı instance'ı istekler arasında paylaşmayın:
@@ -318,5 +362,5 @@ Generated model/operation/schema/API/pin dosyaları `src/generated` içindedir, 
 Paket sürümü `package.json` içindeki semantik sürümdür. Release tag'i aynı sürümün başına `v` eklenmiş biçimde oluşturulur; Actions tag'i doğrular, build/typecheck/test/bundle kapılarını çalıştırır ve `GITHUB_TOKEN` ile GitHub Packages'a yayımlar.
 
 ```bash
-gh release create v0.1.5 --repo ferdiunal/open-play-ts --target main --generate-notes
+gh release create v0.1.6 --repo ferdiunal/open-play-ts --target main --generate-notes
 ```
