@@ -198,6 +198,15 @@ export interface RealtimeClientOptions {
   readonly maxFrameBytes?: number;
   /** Pending subscriptions için açık kapasite. */
   readonly maxSubscriptions?: number;
+  /**
+   * Subscription başına ACK beklemeden uçuşta tutulabilecek strict input sayısı (pipelining penceresi).
+   *
+   * Tamsayı 1..8, varsayılan 4 (Open Play SPEC-0146 D1: 150 ms RTT'de 20 Hz için en az 3, jitter payıyla 4).
+   * Etkin derinlik `min(maxPendingInputs, descriptor.burst ?? maxPendingInputs)`'tur. Pencere doluysa
+   * `input.send` sıra numarası harcamadan `Backpressure` ile reddeder. `1`, eski "ACK gelmeden ikinci
+   * input yok" davranışıdır. Aralık dışı veya tamsayı olmayan değer `Configuration` hatasıdır.
+   */
+  readonly maxPendingInputs?: number;
 }
 
 /** Host target'ının typed, Redis/topic bağımsız biçimi. */
@@ -440,6 +449,8 @@ interface PendingInput {
   readonly subscription: RealtimeSubscriptionImpl;
   readonly inputSeq: InputSeq;
   readonly sessionEpoch: SessionEpoch;
+  /** Gönderim anındaki subscription input epoch'u; eski epoch'un ResyncRequired'ı yeni resync açmaz. */
+  readonly inputEpoch: number;
   readonly fingerprint: string;
   readonly frame: string;
   readonly resolve: (result: RealtimeInputResult) => void;
@@ -498,8 +509,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MESSAGE = /^[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)*$/;
 const SAFE_TICKET = /^[\x21-\x7e]{1,4096}$/;
 const MAX_I64 = (1n << 63n) - 1n;
-/** P0 strict stream sözleşmesi: ACK gelmeden ikinci input kuyruğa alınmaz. */
-const MAX_REALTIME_PENDING_INPUTS_PER_SUBSCRIPTION = 1;
+/**
+ * Strict stream pipelining penceresinin varsayılanı (Open Play SPEC-0146 D1). Sunucu bir bağlantının
+ * frame'lerini sırayla işler ve Lua strict kontrolü `inputSeq == son + 1` ister; ACK beklemeden
+ * gönderilen input'lar bu yüzden sırayla uygulanır. P0'daki "ACK gelmeden ikinci input yok" kuralı
+ * yüksek RTT'de input hızını `1/RTT`'ye düşürüyordu.
+ */
+const DEFAULT_REALTIME_PENDING_INPUTS = 4;
+/** `maxPendingInputs` için kabul edilen üst sınır. */
+const MAX_REALTIME_PENDING_INPUTS = 8;
 /** Geç sonuç correlation'larının bellekte kalabileceği bounded kapasite. */
 const MAX_COMMAND_TOMBSTONES = 256;
 /** Abort/disconnect sonrası geç CommandResult'ı güvenle yutma penceresi. */
@@ -862,6 +880,7 @@ export class RealtimeClient implements RealtimeConnection {
   readonly #commandTimeoutMs: number;
   readonly #maxFrameBytes: number;
   readonly #maxSubscriptions: number;
+  readonly #maxPendingInputs: number;
   readonly #subscriptionOwner: RealtimeSubscriptionOwner;
   readonly #subscriptions = new Set<RealtimeSubscriptionImpl>();
   readonly #pendingJoins = new Map<string, PendingJoin>();
@@ -940,6 +959,7 @@ export class RealtimeClient implements RealtimeConnection {
     this.#commandTimeoutMs = bounded(options.commandTimeoutMs, 15_000, 1, 120_000);
     this.#maxFrameBytes = bounded(options.maxFrameBytes, MAX_REALTIME_FRAME_BYTES, 1, MAX_REALTIME_FRAME_BYTES);
     this.#maxSubscriptions = bounded(options.maxSubscriptions, 64, 1, 256);
+    this.#maxPendingInputs = bounded(options.maxPendingInputs, DEFAULT_REALTIME_PENDING_INPUTS, 1, MAX_REALTIME_PENDING_INPUTS);
     void this.#origin;
   }
 
@@ -1362,7 +1382,11 @@ export class RealtimeClient implements RealtimeConnection {
     const revision = optionalRevision === null ? null : asRevision(optionalRevision);
     this.#pendingInputs.delete(requestId);
     pending.resolve({ status, inputSeq: sequence, revision });
-    if (status === RealtimeAckStatus.ResyncRequired) this.#requestFullResync(pending.subscription);
+    // SPEC-0146 D3: aynı sıra boşluğunun pipeline'daki diğer ResyncRequired ACK'leri, resync başlatıldıktan
+    // (epoch arttıktan) sonra gelir; yalnız sonucu kapatılır, ikinci resync aboneliği stale yapardı.
+    if (status === RealtimeAckStatus.ResyncRequired && pending.inputEpoch === pending.subscription.inputEpoch) {
+      this.#requestFullResync(pending.subscription);
+    }
   }
 
   #releaseCompletedJoinFlight(subscription: RealtimeSubscriptionImpl): void {
@@ -1426,6 +1450,7 @@ export class RealtimeClient implements RealtimeConnection {
     const retriedJoins = new Set<RealtimeSubscriptionImpl>();
     const resyncTargets = new Set<RealtimeSubscriptionImpl>();
     const exhaustedResync = new Set<RealtimeSubscriptionImpl>();
+    let resyncInputCorrelated = false;
     if (requestId) {
       const join = this.#pendingJoins.get(requestId);
       if (join) {
@@ -1467,7 +1492,12 @@ export class RealtimeClient implements RealtimeConnection {
       if (input) {
         this.#pendingInputs.delete(requestId);
         input.reject(error);
-        if (code === RealtimeErrorCode.ResyncRequired) resyncTargets.add(input.subscription);
+        // SPEC-0146 D3: önceki epoch'ta gönderilmiş input'un hatası yeni resync açmaz; korelasyonlu
+        // olduğu için aşağıdaki "bütün subscription'lar" geri dönüşüne de düşmez.
+        if (code === RealtimeErrorCode.ResyncRequired) {
+          resyncInputCorrelated = true;
+          if (input.inputEpoch === input.subscription.inputEpoch) resyncTargets.add(input.subscription);
+        }
       }
       const command = this.#pendingCommands.get(requestId);
       if (command) {
@@ -1493,7 +1523,7 @@ export class RealtimeClient implements RealtimeConnection {
     } else if (code === RealtimeErrorCode.PayloadTooLarge || code === RealtimeErrorCode.CapacityExceeded) {
       this.#setState({ status: this.#state.status, attempt: this.#reconnectAttempt, error: backpressure("realtime") });
     } else if (code === RealtimeErrorCode.ResyncRequired) {
-      const targets = resyncTargets.size > 0 ? resyncTargets : new Set(this.#subscriptions);
+      const targets = resyncTargets.size > 0 || resyncInputCorrelated ? resyncTargets : new Set(this.#subscriptions);
       for (const subscription of targets) {
         if (retriedJoins.has(subscription) || subscription.state === "stale" || exhaustedResync.has(subscription)) continue;
         this.#requestFullResync(subscription);
@@ -1643,11 +1673,19 @@ export class RealtimeClient implements RealtimeConnection {
       || this.#state.status !== "ready" && this.#state.status !== "recovering" && this.#state.status !== "live"
       || this.#sessionEpoch === undefined
     ) return Promise.reject(realtimeError(null, "input"));
+    const { ratePerSecond, burst } = descriptor;
+    if (ratePerSecond !== undefined && (!Number.isSafeInteger(ratePerSecond) || ratePerSecond < 1) ||
+        burst !== undefined && (!Number.isSafeInteger(burst) || burst < 1)) return Promise.reject(contract());
+    // SPEC-0146 D1/D2: pencere ve istemci hız sınırı sıra numarası harcanmadan uygulanır; reddedilen
+    // gönderim sunucu tarafında sıra boşluğu (ResyncRequired) üretmez.
     let pendingCount = 0;
     for (const pending of this.#pendingInputs.values()) {
       if (pending.subscription === subscription) pendingCount++;
     }
-    if (pendingCount >= MAX_REALTIME_PENDING_INPUTS_PER_SUBSCRIPTION) return Promise.reject(backpressure("input"));
+    if (pendingCount >= Math.min(this.#maxPendingInputs, burst ?? this.#maxPendingInputs)) return Promise.reject(backpressure("input"));
+    if (ratePerSecond !== undefined && burst !== undefined && !subscription.takeInputToken(ratePerSecond, burst, this.#clock.now())) {
+      return Promise.reject(backpressure("input"));
+    }
     const codec = descriptor.codec as PluginCodec;
     let encoded: JsonValue;
     try { encoded = codec.encode(descriptor.schema, payload); } catch { return Promise.reject(contract()); }
@@ -1672,7 +1710,7 @@ export class RealtimeClient implements RealtimeConnection {
     const wire = stringifyJson(frame);
     if (frameBytes(wire) > Math.min(MAX_REALTIME_INPUT_BYTES, descriptor.maxBytes ?? MAX_REALTIME_INPUT_BYTES)) return Promise.reject(contract());
     return new Promise<RealtimeInputResult>((resolve, reject) => {
-      const pending: PendingInput = { requestId, subscription, inputSeq, sessionEpoch, fingerprint, frame: wire, resolve, reject };
+      const pending: PendingInput = { requestId, subscription, inputSeq, sessionEpoch, inputEpoch: subscription.inputEpoch, fingerprint, frame: wire, resolve, reject };
       this.#pendingInputs.set(requestId, pending);
       try { this.#sendFrame(frame, "input"); } catch (error: unknown) { this.#pendingInputs.delete(requestId); reject(error); }
     });
@@ -2034,6 +2072,9 @@ class RealtimeSubscriptionImpl {
   #recoveryBarrier: bigint | null = null;
   #inputSeq = 0n;
   #signalSeq = 0n;
+  #inputEpoch = 0;
+  /** İstemci input token bucket'ı (binde bir token birimi); `undefined` = join sonrası dolu. */
+  #inputBucket: { readonly milliTokens: number; readonly at: number } | undefined;
   #flushScheduled = false;
   #leaving = false;
   #fullResyncAttempted = false;
@@ -2114,6 +2155,36 @@ class RealtimeSubscriptionImpl {
 
   /** Internal input seq; caller seq'i değiştiremez. */
   nextInputSequence(): InputSeq { this.#inputSeq++; return asInputSeq(this.#inputSeq); }
+  /**
+   * Recovery döngüsü sayacı; `markRecovering` ve `markJoined` artırır (Open Play SPEC-0146 D3).
+   * Pending input bu değeri gönderimde saklar; eşleşmeyen ResyncRequired yeni resync başlatmaz.
+   */
+  get inputEpoch(): number { return this.#inputEpoch; }
+
+  /**
+   * İstemci tarafı strict input hız sınırından bir token harcar (Open Play SPEC-0146 D2).
+   *
+   * **Neden yazıldı:** Sunucu subscription başına `burst` kapasiteli, `ratePerSecond` dolumlu bir token
+   * bucket uygular; pipelining ile dürüst istemci bu sınıra takılırsa ret sıra boşluğu ve resync üretir.
+   * İstemci bucket'ı 0,5 s jitter payıyla daha sıkıdır. Timer kullanmaz; dolum enjekte saatle hesaplanır.
+   *
+   * # Parametreler
+   * - `ratePerSecond: number` — descriptor'ın saniyedeki dolum hızı (pozitif tamsayı)
+   * - `burst: number` — descriptor'ın sunucu burst'ü; kapasite `max(1, burst − ceil(ratePerSecond / 2))`
+   * - `now: number` — enjekte `RealtimeClock.now()` milisaniyesi
+   *
+   * # Dönüş
+   * - `boolean` — token harcandıysa `true`; bucket boşsa `false` ve hiçbir şey harcanmaz
+   */
+  takeInputToken(ratePerSecond: number, burst: number, now: number): boolean {
+    const capacity = Math.max(1, burst - Math.ceil(ratePerSecond / 2)) * 1_000;
+    const bucket = this.#inputBucket;
+    const at = bucket === undefined ? now : Math.max(bucket.at, now);
+    const available = bucket === undefined ? capacity : Math.min(capacity, bucket.milliTokens + (at - bucket.at) * ratePerSecond);
+    const granted = available >= 1_000;
+    this.#inputBucket = { milliTokens: granted ? available - 1_000 : available, at };
+    return granted;
+  }
   /** Internal signal seq; signal replay'ine dönüştürülmez. */
   nextSignalSequence(): InputSeq { this.#signalSeq++; return asInputSeq(this.#signalSeq); }
   /** Reconnect'te host-issued id'i günceller. */
@@ -2135,6 +2206,7 @@ class RealtimeSubscriptionImpl {
 
   /** Socket loss: snapshot barrier yeniden kurulmalı. */
   markRecovering(preserveCursor = true): void {
+    this.#inputEpoch++;
     if (this.#state !== "stale") {
       this.#settleRecovery(realtimeError(null, "recovery"));
       this.#awaitingDurableRecovery = this.#durableRecoveryObserved;
@@ -2161,6 +2233,9 @@ class RealtimeSubscriptionImpl {
     if (!fullResync) this.#fullResyncAttempted = false;
     this.#inputSeq = 0n;
     this.#signalSeq = 0n;
+    // Yeni sunucu subscription'ı dolu bucket ve sıfır sırayla başlar; eski epoch'un ACK'leri resync açmaz.
+    this.#inputEpoch++;
+    this.#inputBucket = undefined;
     if (fullResync) {
       this.#snapshot = null;
       this.#snapshotsByResource.clear();

@@ -130,6 +130,8 @@ await browser.dispose();
 
 `scene.resume()` aynı subscription'ı tekrar bağlar; reconnect sırasında ticket yenilenir, cursor/epoch ve full snapshot bariyeri SDK tarafından yönetilir. Leave edilen subscription'a 30 sn içinde gelen geç frame sessizce düşer; bilinmeyen subscription id'si ve protokol ihlali tüm subscription'ları `stale` yapıp soketi `4002` ile kapatır. Durable event sırası tekdüze olmalıdır ama ardışık olmak zorunda değildir (host yalnız modülün ilan ettiği tipleri iletir). Latest state microtask içinde coalesce edilebilir; strict input replay edilmez, signal best-effort'tur. `example`, `primary`, `id` ve `moduleId` burada yalnızca nötr örneklerdir; gerçek adlar consumer'ın generated plugin artifact'ından gelir.
 
+**Strict input pipelining (Open Play SPEC-0146).** Subscription başına ACK beklemeden en çok `maxPendingInputs` strict input uçuşta olabilir (`createPlayerClient({ realtime: { maxPendingInputs } })` veya `RealtimeClientOptions`; tamsayı 1..8, varsayılan 4, aralık dışı değer `Configuration` hatası). Etkin derinlik `min(maxPendingInputs, descriptor.burst)`'tür. Input descriptor'ı `ratePerSecond` ve `burst` taşıyorsa SDK subscription başına bir istemci token bucket'ı uygular: kapasite `max(1, burst − ceil(ratePerSecond / 2))` (sunucunun bucket'ından 0,5 s daha sıkı), dolum `ratePerSecond` token/s, (yeniden) join'de dolu, zaman enjekte `clock`'tan. Pencere doluysa ya da token yoksa `input.send` sıra numarası harcamadan `Backpressure` ile reddeder; bu desync değildir, consumer o tick'i atlar. Uçuştaki bir input sunucuda CAS öncesi reddedilirse (ör. `CapacityExceeded`) yalnız o input reddedilir; sonraki input'ların `ResyncRequired` ACK'leri tek bir full resync'e dönüşür, aynı boşluğun diğer ACK/hataları sonucuyla kapanır ve ikinci resync açmaz. Resync'in kendisi başarısız olursa subscription yine `stale` olur. `maxPendingInputs: 1` eski "ACK gelmeden ikinci input yok" davranışıdır.
+
 `CommandHandle.lookup()` sonucu oyun-bağımsız bir `committed | pending | rejected | notFound | expired` discriminated union'dır. `committed` response schema ile decode edilir; `pending`, `rejected` ve `expired` aynı command'ı tekrar göndermez. `notFound`, backend B3 sözleşmesi exact-key replay'e izin veriyorsa yalnız aynı idempotency key ile `resume()` kapısını açar. Gerçek result endpoint'i descriptor'ın `resultPath` alanından generated binding ile gelir; SDK consumer endpoint'i uydurmaz.
 
 ### Oyun-bağımsız `GameClient` ve public query
@@ -368,5 +370,5 @@ Generated model/operation/schema/API/pin dosyaları `src/generated` içindedir, 
 Paket sürümü `package.json` içindeki semantik sürümdür. Release tag'i aynı sürümün başına `v` eklenmiş biçimde oluşturulur; Actions tag'i doğrular, build/typecheck/test/bundle kapılarını çalıştırır ve `GITHUB_TOKEN` ile GitHub Packages'a yayımlar.
 
 ```bash
-gh release create v0.1.6 --repo ferdiunal/open-play-ts --target main --generate-notes
+gh release create v0.1.7 --repo ferdiunal/open-play-ts --target main --generate-notes
 ```

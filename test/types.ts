@@ -111,6 +111,8 @@ declare const realtimeOptions: RealtimeClientOptions;
 declare const realtimeConnection: RealtimeConnection;
 declare const realtimeSubscription: RealtimeSubscription;
 void realtimeOptions;
+const pipelinedInputs: number | undefined = realtimeOptions.maxPendingInputs;
+void pipelinedInputs;
 void realtimeConnection;
 void realtimeSubscription;
 

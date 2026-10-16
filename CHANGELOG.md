@@ -1,5 +1,71 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.7] — 2026-10-16
+
+**Change ID:** CHG-0369 (Open Play SPEC-0146 D1–D4, task T2: realtime strict input pipelining)
+**Spec:** `docs/specs/SPEC-0369-realtime-input-pipelining.md`
+**Commit:** pending
+
+Strict realtime input is no longer limited to one unresolved input per subscription. `RealtimeClientOptions` gains
+`maxPendingInputs` (integer 1..8, default 4; anything else is `Configuration`, validated like the other options and
+passed through `createPlayerClient({ realtime })`). The effective window is `min(maxPendingInputs, descriptor.burst)`.
+When the input descriptor carries both `ratePerSecond` and `burst`, each subscription also keeps a client token bucket
+(capacity `max(1, burst − ceil(ratePerSecond / 2))`, refill `ratePerSecond`/s, full after every join, timed by the
+injected `RealtimeClock.now()`, no timers), so an honest client stays under the server's per-subscription bucket. A full
+window or an empty bucket rejects `input.send` with `Backpressure` (`operation: "input"`) **before** an `inputSeq` is
+consumed, so a refused send never opens a sequence gap. Malformed rate metadata on a hand-built module fails closed
+with `Contract`. Each subscription now counts recovery cycles (`inputEpoch`, bumped by `markRecovering` and
+`markJoined`) and every pending input records the epoch it was sent in; a `ResyncRequired` ACK, or a correlated
+`ResyncRequired` Error, only requests a full resync when its epoch is current. The first ACK of a sequence gap starts
+the single resync; the other in-flight inputs of the same gap settle with their own result and no longer fence the
+subscription `stale`. A correlated input error from an older epoch also no longer falls back to resyncing every
+subscription. A pre-CAS rejection (Error frame, e.g. the server's `RateLimited` → `CapacityExceeded`) still rejects
+only that input. The one-resync-per-recovery-cycle rule and "a failed resync fences stale" are unchanged.
+
+**Anlatı:** Yüksek gecikmede sürüş, SDK ACK gelmeden ikinci input'u göndermediği için gerçek zamanın çok gerisinde
+akıyordu (150 ms RTT'de ~7,6 input/s). Artık abonelik başına dört input ACK beklemeden uçuşta olabilir; istemci kendi hız
+sınırını sunucununkinden sıkı tutar ve pencere/bucket reddi sıra numarası harcamaz. Pipeline'daki tek bir ret, aynı
+boşluğun ACK'lerini tek bir full resync'e çevirir ve aboneliği öldürmez. Sunucu, wire formatı, `exactKeys` doğrulaması ve
+ArenaRace tarafı bilerek değiştirilmedi; gönderim kapısından sonraki yerel hataların sıra harcaması (P0'dan beri) borç
+olarak kaldı.
+
+### Affected files
+
+- `src/realtime.ts` — `maxPendingInputs` option and validation; window + bucket gate ahead of `nextInputSequence()`;
+  rate-metadata check; `PendingInput.inputEpoch`; epoch guard in `#handleAck` and the `#handleErrorFrame` input branch
+  (plus no all-subscriptions fallback for a correlated stale-epoch input); `inputEpoch`, `takeInputToken` and the
+  bucket reset on the subscription.
+- `test/player-realtime.test.mjs` — 12 new tests (window, pipelined ACK order, mid-pipeline rejection, three gap ACKs,
+  correlated `ResyncRequired` Error, pre-rejoin ACK, client bucket, no-metadata path, option validation, burst cap,
+  malformed metadata, 150 ms RTT simulation); `artifact()` accepts `inputLimits`.
+- `test/types.ts` — typed `maxPendingInputs` read.
+- `README.md` — "Strict input pipelining" paragraph; release example `v0.1.7`.
+- `package.json`, `package-lock.json` — 0.1.7 (root version fields only).
+- `docs/specs/SPEC-0369-realtime-input-pipelining.md`, `MEMORY.md` — spec and memory entry.
+
+### Verification
+
+Local only (2026-10-16, Node 22.23.3, every command under
+`systemd-run --user --scope -p MemoryMax=1500M -p MemorySwapMax=256M`, browser gates `MemoryMax=3G`):
+
+- Red first: the 12 new tests against the 0.1.6 source fail 11; the no-metadata test is a regression guard that passes
+  before and after. The 150 ms simulation measures 33 ACKs / 5 s with the old window (≈ 6.6/s) and 98 with the new one.
+- `npm run build` — PASS
+- `npm run typecheck` — PASS
+- `npm test` — 230/230 (218 + 12 new); "ResyncRequired triggers one automatic full resync and a second resync failure
+  fences stale" unchanged and green
+- `npm run test:browser` — 33 Chromium assertions
+- `npm run test:browser:generic:owned` — 2 profiles, 2 owned gateways, 6 assertions/profile (fixture inputs carry
+  `ratePerSecond: 20`, `burst: 40`)
+- `npm run check:bundle` — PASS: `dist/player.js` 98,977 B minified / 27,729 B gzip (gzip budget 102,400; was
+  98,282 / 27,487), `dist/realtime.js` 47,656 / 13,952 (was 46,958 / 13,673)
+- `git diff --check` — clean
+- Mutation checks on `dist/realtime.js` (restored afterwards; realtime test file, 16/16 killed): no ACK epoch guard →
+  4 tests; no Error-branch epoch guard → 1; all-subscriptions fallback restored → 1; no bucket reset on join → 1;
+  capacity = burst → 1; no burst cap → 1; no `markRecovering` epoch bump → 3; no `markJoined` epoch bump → 1; sequence
+  consumed before the gate → 2; bucket ignored → 1; window `>` instead of `>=` → 4; refill ignores time → 2; default
+  window 1 → 7; maximum 7 → 1; burst / rate metadata checks dropped → 1 each.
+
 ## [0.1.6] — 2026-10-16
 
 **Change ID:** CHG-0367 (Open Play SPEC-0130 B / CHG-0466 display-name endpoint; player change-password endpoint)
