@@ -8,7 +8,7 @@ import {
   type RenameResult,
   type SessionState,
 } from '../src/index.js';
-import type { PlayerClient } from '../src/player.js';
+import type { AuthenticatedSession, PlayerClient, PlayerClientOptions } from '../src/player.js';
 import type { BoundCommandMap, BoundQueryMap, PluginCommandDefinition, PluginQueryDefinition, PublicBoundQueryMap } from '../src/plugin.js';
 import type { CommandLookupResult, PluginCommandAttempt, PluginLogicalCommandExecutor, PluginRequestExecutor } from '../src/plugin.js';
 import type { GameClient, PluginCompatibilityPin } from '../src/game.js';
@@ -19,6 +19,7 @@ import {
   REALTIME_PROTOCOL_VERSION,
   type RealtimeConnection,
   type RealtimeClientOptions,
+  type RealtimeCsrfExchange,
   type RealtimeSubscription,
 } from '../src/index.js';
 declare const client: CrxClient;
@@ -127,3 +128,15 @@ declare const requestExecutor: PluginRequestExecutor;
 void commandAttempt;
 void logicalExecutor;
 void requestExecutor;
+
+// SPEC-0370 (Open Play SPEC-0147 D1/D3): ticket CSRF lane hook and session profile fields.
+const exchange: RealtimeCsrfExchange | undefined = realtimeOptions.csrfExchange;
+void exchange;
+declare const authenticated: AuthenticatedSession;
+const shownName: string | undefined = authenticated.displayName;
+const shownEmail: string | null | undefined = authenticated.email;
+void shownName;
+void shownEmail;
+declare const playerOptions: PlayerClientOptions;
+// @ts-expect-error PlayerClient owns the ticket CSRF lane; callers cannot replace it
+void playerOptions.realtime?.csrfExchange;

@@ -43,7 +43,13 @@ import {
   type LockCoordinator,
 } from "./browser.js";
 import type { RequestOptions } from "./transport.js";
-import { RealtimeClient, type RealtimeClientOptions, type RealtimeSession } from "./realtime.js";
+import {
+  RealtimeClient,
+  type RealtimeClientOptions,
+  type RealtimeCsrfExchangeContext,
+  type RealtimeCsrfResponse,
+  type RealtimeSession,
+} from "./realtime.js";
 
 export { createPluginBinding, PluginCodec } from "./plugin.js";
 export type {
@@ -121,8 +127,11 @@ export interface PlayerClientOptions {
   readonly maxResponseBytes?: number;
   /** Aynı origin sekmeleri arasında strict CSRF token rotasyonunu eşitler (TD-42). */
   readonly csrf?: PlayerCsrfOptions;
-  /** Realtime transport ayarları; WebSocket factory/clock yalnız test edilebilirlik içindir. */
-  readonly realtime?: Omit<RealtimeClientOptions, "baseUrl" | "environmentId" | "fetch" | "getSession" | "getCsrfToken" | "refreshCsrfToken" | "onCsrfToken" | "onAuthFailure">;
+  /**
+   * Realtime transport ayarları; WebSocket factory/clock yalnız test edilebilirlik içindir. Ticket'ın
+   * CSRF şeridi (`csrfExchange`) ve auth kancaları PlayerClient'a aittir, dışarıdan verilemez.
+   */
+  readonly realtime?: Omit<RealtimeClientOptions, "baseUrl" | "environmentId" | "fetch" | "getSession" | "getCsrfToken" | "refreshCsrfToken" | "onCsrfToken" | "csrfExchange" | "onAuthFailure">;
 }
 
 /** Doğrulanmış, public auth state; secret/token içermez. */
@@ -139,6 +148,18 @@ export interface AuthenticatedSession {
   readonly generation: bigint;
   /** Yalnız backend açıkça bildirirse guest işareti. */
   readonly isGuest?: boolean;
+  /**
+   * Oyuncunun sunucuda kayıtlı görünen adı (display name); `GET /v1/auth/session` yanıtından veya
+   * başarılı `rename` sonucundan. Sunucu bildirmezse veya değer bozuksa yoktur; aynı oyuncunun
+   * `refresh`'inde son geçerli değer korunur (SPEC-0370, Open Play SPEC-0147 D3).
+   */
+  readonly displayName?: string;
+  /**
+   * Credential hesabının e-postası; misafir ve e-postasız OAuth hesabı için `null`. Sunucu bildirmezse
+   * veya değer bozuksa yoktur; aynı oyuncunun `refresh`'inde son geçerli değer korunur. Yalnız
+   * oyuncunun kendi UI'ı içindir; log'a ve telemetriye yazılmamalıdır (SPEC-0370).
+   */
+  readonly email?: string | null;
 }
 
 /** Oyuncu auth yaşam döngüsünün typed ayrıştırılmış durumu. */
@@ -233,7 +254,7 @@ export interface PlayerSession {
   signInGuest(options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /** Guest'i aynı PlayerId üzerinde email kimliğine yükseltir. */
   upgradeGuest(input: UpgradeGuestInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
-  /** Oturum sahibinin görünen adını değiştirir; session state ve generation değişmez. */
+  /** Oturum sahibinin görünen adını değiştirir; sunucunun adı state'in `displayName`'ine yazılır, scope ve generation değişmez. */
   rename(input: RenameInput, options?: SessionOperationOptions): Promise<RenameResult>;
   /** Parolayı değiştirir; sunucu tüm oturumları düşürür, başarıda state `signedOut` olur. */
   changePassword(input: ChangePasswordInput, options?: SessionOperationOptions): Promise<SessionState>;
@@ -475,6 +496,23 @@ interface SessionWire {
   readonly playerId: PlayerId;
   readonly sessionId: SessionId;
   readonly isGuest?: boolean;
+  readonly displayName?: string;
+  readonly email?: string | null;
+}
+
+/**
+ * Bir oyuncunun son doğrulanmış profil alanları (SPEC-0370, Open Play SPEC-0147 D3).
+ *
+ * **Neden yazıldı:** Oturum okuması alanları taşımadığında veya bozuk taşıdığında aynı oyuncunun
+ * son geçerli değerleri korunur; başka oyuncuya ya da çıkış/parola değişiminden sonraki oturuma taşınmaz.
+ */
+interface SessionProfile {
+  /** Profilin ait olduğu oyuncu; yalnız aynı oyuncunun yeni oturumunda kullanılır. */
+  readonly playerId: PlayerId;
+  /** Son geçerli görünen ad; hiç bilinmiyorsa yoktur. */
+  readonly displayName?: string;
+  /** Son geçerli e-posta veya `null`; hiç bilinmiyorsa yoktur. */
+  readonly email?: string | null;
 }
 
 interface SessionControllerPort {
@@ -536,8 +574,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   #csrfChannel: CsrfChannelPort | undefined;
   #state: SessionState = { status: "signedOut" };
   #generation = 0n;
+  #profile: SessionProfile | undefined;
   #csrfToken: string | undefined;
-  #csrfFlight: Promise<string> | undefined;
   #refreshFlight: Promise<SessionState> | undefined;
   #authAttempt = 0n;
   #disposed = false;
@@ -573,9 +611,10 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
         if (state.status !== "authenticated") return null;
         return { environmentId: state.environmentId, playerId: state.playerId, generation: state.generation };
       },
-      getCsrfToken: async (): Promise<string | undefined> => this.#ensureCsrf(),
-      refreshCsrfToken: async (): Promise<string | undefined> => this.#refreshCsrfAfterForbidden(),
-      onCsrfToken: (token: string): void => { this.#setCsrfToken(token); },
+      csrfExchange: <R extends RealtimeCsrfResponse>(
+        send: (csrfToken: string | undefined) => Promise<R>,
+        context: RealtimeCsrfExchangeContext,
+      ): Promise<R> => this.#csrfExchange(send, context),
       onAuthFailure: (): void => { if (!this.#disposed) this.#setState({ status: "reauthRequired" }); },
     };
     this.#realtimeClient = new RealtimeClient(realtimeOptions);
@@ -734,9 +773,11 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * **Neden yazıldı:** Consumer'lar `POST /v1/auth/session/display-name` ucunu SDK'nın origin
    * lock'u, CSRF token'ı ve tek retry politikası dışında ham `fetch` ile çağırıyordu; bu, SDK'nın
    * elindeki strict CSRF token'ını habersizce eskitiyordu (SPEC-0367).
-   * **Kullanım:** Yalnız `authenticated` state'te çağrılır. Session state'i, generation'ı, plugin
-   * binding'leri ve realtime bağlantısı değişmez; SDK adı saklamaz veya normalize etmez — arayüz
-   * dönen `displayName`'i göstermelidir. Aynı ad sunucuda no-op'tur, aynı çağrı güvenle tekrarlanır.
+   * **Kullanım:** Yalnız `authenticated` state'te çağrılır. Başarıda sunucunun döndürdüğü ad, aynı
+   * oyuncunun güncel `AuthenticatedSession`'ına `displayName` olarak yazılır ve dinleyiciler bir kez
+   * bildirilir (ad değişmediyse yeni state yayınlanmaz; SPEC-0370). Scope (oyuncu, session),
+   * generation, plugin binding'leri ve realtime bağlantısı değişmez; SDK adı normalize etmez — arayüz
+   * dönen veya state'teki `displayName`'i göstermelidir. Aynı ad sunucuda no-op'tur, aynı çağrı güvenle tekrarlanır.
    * Rotated CSRF token'ı taşıyan 403 (CSRF katmanı isteği kabul etmiş, ret handler'dan) yeniden
    * denenmez; yalnız token'sız 403 tek bir taze grant ile bir kez yeniden denenir.
    *
@@ -1009,6 +1050,17 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     if (result.status !== 200) throw new CrxError(ErrorKind.Contract, result.status);
     const confirmed = dataRecord(result.body).displayName;
     if (!validDisplayNameText(confirmed)) throw contract();
+    // SPEC-0370 (Open Play SPEC-0147 D3): `guard()` above proved the state is still this player's session.
+    const current = this.#requireAuthenticated();
+    if (current.displayName !== confirmed) {
+      const renamed: AuthenticatedSession = { ...current, displayName: confirmed };
+      this.#profile = {
+        playerId: renamed.playerId,
+        displayName: confirmed,
+        ...(renamed.email === undefined ? {} : { email: renamed.email }),
+      };
+      this.#setState(renamed);
+    }
     return { displayName: confirmed };
   }
 
@@ -1153,12 +1205,24 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     const generation = ++this.#generation;
     this.#browser.publish({ type: "scopeInvalidated", generation: previousGeneration });
     this.#realtimeClient.invalidate();
-    const state: AuthenticatedSession = { status: "authenticated", ...session, generation };
+    // SPEC-0370 (Open Play SPEC-0147 D3): an omitted or malformed profile field keeps the same player's last valid value.
+    const known = this.#profile?.playerId === session.playerId ? this.#profile : undefined;
+    const displayName = session.displayName ?? known?.displayName;
+    const email = session.email !== undefined ? session.email : known?.email;
+    const profile: SessionProfile = {
+      playerId: session.playerId,
+      ...(displayName === undefined ? {} : { displayName }),
+      ...(email === undefined ? {} : { email }),
+    };
+    this.#profile = profile;
+    const state: AuthenticatedSession = { status: "authenticated", ...session, ...profile, generation };
     this.#setState(state);
     return state;
   }
 
   #setState(state: SessionState): void {
+    // A signed-out (logout, changePassword) or disposed client forgets the profile; a later session never resurrects the email.
+    if (state.status === "signedOut" || state.status === "disposed") this.#profile = undefined;
     this.#state = state;
     for (const listener of this.#listeners) {
       try { listener(state); } catch { /* one UI listener cannot kill the session owner */ }
@@ -1226,19 +1290,6 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     return this.#state;
   }
 
-  async #ensureCsrf(): Promise<string | undefined> {
-    this.#assertAlive();
-    if (this.#csrfToken !== undefined) return this.#csrfToken;
-    if (this.#csrfFlight) return this.#csrfFlight;
-    const operation = this.#locks.runExclusive(originLockName(this.#origin), async () => {
-      if (this.#csrfToken !== undefined) return this.#csrfToken;
-      return this.#issueCsrf();
-    });
-    this.#csrfFlight = operation;
-    void operation.finally(() => { if (this.#csrfFlight === operation) this.#csrfFlight = undefined; }).catch(() => undefined);
-    return operation;
-  }
-
   #setCsrfToken(value: string): void {
     const token = safeToken(value, 512);
     const changed = token !== this.#csrfToken;
@@ -1255,28 +1306,17 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   }
 
   /**
-   * Response-loss sonrası sunucunun rotate ettiği CSRF grant'i yeniden eşitler.
-   *
-   * **Neden yazıldı:** Strict CSRF her başarılı mutation'da token'ı rotate eder.
-   * Mutation sunucuda commit olup yanıt yolda kaybolursa browser yeni cookie/header
-   * çiftini alamaz; sonraki aynı-key-safe plugin command eski token ile 403 alır.
-   * Tek kullanımlık olmayan bu GET yeni grant'i alır, command retry'i ise aynı
-   * idempotency key ile yapılır; business mutation körlemesine yeniden çalıştırılmaz.
-   */
-  async #refreshCsrfAfterForbidden(): Promise<string> {
-    return this.#locks.runExclusive(originLockName(this.#origin), async () => {
-      this.#csrfToken = undefined;
-      return this.#issueCsrf();
-    });
-  }
-
-  /**
    * CSRF korumalı tek mutation kanalı; 403'te taze grant ile tam bir kez yeniden dener.
    *
    * **Neden yazıldı:** Strict CSRF her başarılı mutation'da token'ı döndürür. Başka
    * sekme veya yanıtı kaybolan bir mutation token'ı eskitmişse sunucu 403 döner ve
    * isteği uygulamaz; auth refresh dahil her mutation tek bir taze-token denemesiyle
    * kurtulur (TD-42/TD-43). İkinci 403 gerçek yetki reddidir ve çağırana iletilir.
+   * Yeniden denemede token temizlenir, taze grant (`GET /v1/auth/csrf`, tek kullanımlık değildir)
+   * alınır ve istek **aynı** kilit bölümünde gönderilir; grant ile yeniden gönderim arasında başka sekme
+   * kendi grant'ini alıp tek CSRF çerezini değiştiremez (SPEC-0370 inceleme bulgusu). Yanıtı kaybolan
+   * bir command'ın yeniden denemesi aynı idempotency key ile yapılır; business mutation körlemesine
+   * yeniden çalıştırılmaz.
    *
    * # Parametreler
    * - `path: string` — API köküne göre göreli mutation yolu.
@@ -1303,8 +1343,9 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     method = "POST",
     policy: MutationPolicy = {},
   ): Promise<HttpResult> {
-    const attempt = (): Promise<HttpResult> => this.#locks.runExclusive(originLockName(this.#origin), async () => {
+    const attempt = (freshGrant: boolean): Promise<HttpResult> => this.#locks.runExclusive(originLockName(this.#origin), async () => {
       policy.beforeAttempt?.();
+      if (freshGrant) this.#csrfToken = undefined;
       let token = this.#csrfToken;
       if (token === undefined) {
         token = await this.#issueCsrf();
@@ -1317,13 +1358,70 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       return result;
     });
     try {
-      return await attempt();
+      return await attempt(false);
     } catch (error: unknown) {
       if (!(error instanceof CrxError) || error.status !== 403) throw error;
       if (policy.retryOnlyCsrfRejected === true && csrfAcceptedFailures.has(error)) throw error;
-      await this.#refreshCsrfAfterForbidden();
-      return attempt();
+      // Fresh grant and resend in ONE lane section: no other tab can replace the single CSRF cookie in between.
+      return attempt(true);
     }
+  }
+
+  /**
+   * Realtime ticket isteğini mutation şeridinde çalıştırır; `RealtimeCsrfExchange` sözleşmesinin uygulamasıdır.
+   *
+   * **Neden yazıldı:** Ticket isteği kilit dışında token okuyunca eşzamanlı bir mutation ile aynı tek
+   * kullanımlık token'ı harcıyor, kaybettiği 403'ü oturum reddi sayıp oyuncuyu `reauthRequired`'a
+   * düşürüyordu (SPEC-0370, Open Play SPEC-0147 D1). Ticket burada `#mutation` ile aynı origin kilidini alır ve dönen token kilit
+   * bırakılmadan benimsenir; böylece arkadaki istek her zaman taze token görür.
+   * **Kullanım:** Yalnız realtime client'ı `csrfExchange` kancasıyla çağırır. 403'te token temizlenir,
+   * taze grant alınır ve istek **aynı** kilit bölümünde tam bir kez yeniden gönderilir: grant ile yeniden
+   * gönderim arasında başka sekme kendi grant'ini alıp tek CSRF çerezini değiştiremez. 401 yeniden
+   * denenmez; ikinci 403 çağırana döner ve realtime onu `reauthRequired` yoluna eşler. Her kilit
+   * bölümünün başında ve grant'ten sonra deadline ve scope denetlenir; dolmuş/değişmişse ağa çıkılmaz.
+   * Başlamış bir grant isteği kendi istek deadline'ıyla biter; ardından ticket gönderilmez.
+   *
+   * # Parametreler
+   * - `send: (csrfToken: string | undefined) => Promise<R>` — ticket isteğini verilen token ile gönderen tek deneme.
+   * - `context: RealtimeCsrfExchangeContext` — ticket deadline sinyali ve ticket'ın ait olduğu generation.
+   *
+   * # Dönüş
+   * - `R` — son denemenin yanıtı; 2xx değilse eşleme realtime'dadır.
+   *
+   * # Hatalar
+   * - `CrxError(Timeout)` — ticket deadline'ı kilit beklenirken veya grant sırasında doldu (istek yok).
+   * - `CrxError(ScopeChanged)` — oturum çıkış/yenileme/başka oyuncu ile değişti (istek yok).
+   * - `CrxError(Disposed)` — client kapalıysa.
+   * - `CrxError` — `GET /v1/auth/csrf` grant hatası veya `send`'in hatası.
+   */
+  async #csrfExchange<R extends RealtimeCsrfResponse>(
+    send: (csrfToken: string | undefined) => Promise<R>,
+    context: RealtimeCsrfExchangeContext,
+  ): Promise<R> {
+    const assertCurrent = (): void => {
+      if (context.signal.aborted) throw new CrxError(ErrorKind.Timeout);
+      this.#assertAlive();
+      const state = this.#state;
+      if (state.status !== "authenticated" || state.generation !== context.generation) throw scopeChanged();
+    };
+    const attempt = (freshGrant: boolean): Promise<R> => this.#locks.runExclusive(originLockName(this.#origin), async () => {
+      assertCurrent();
+      if (freshGrant) this.#csrfToken = undefined;
+      let token = this.#csrfToken;
+      if (token === undefined) {
+        token = await this.#issueCsrf();
+        // The grant awaited inside the lane; the deadline or a lock-free logout/restore may have landed meanwhile.
+        assertCurrent();
+      }
+      const response = await send(token);
+      const rotated = validateHeaderToken(response.headers.get("x-csrf-token"));
+      if (rotated !== undefined) this.#setCsrfToken(rotated);
+      return response;
+    });
+    const first = await attempt(false);
+    if (first.status !== 403) return first;
+    void first.body?.cancel().catch(() => undefined);
+    return attempt(true);
   }
 
   async #issueCsrf(): Promise<string> {
@@ -1613,12 +1711,34 @@ function decodeSession(value: JsonValue | null, environmentId: EnvironmentId): S
   if (environment !== environmentId) throw new CrxError(ErrorKind.Auth);
   const isGuest = record.is_guest ?? record.isGuest;
   if (isGuest !== undefined && typeof isGuest !== "boolean") throw contract();
+  // SPEC-0370 (Open Play SPEC-0147 D3): profile fields are optional display data; a malformed value is dropped, never fatal.
+  const displayName = validDisplayNameText(record.displayName) ? record.displayName : undefined;
+  const email = record.email === null ? null : validSessionEmail(record.email) ? record.email : undefined;
   return {
     environmentId: environment,
     playerId: player,
     sessionId: session,
     ...(isGuest === undefined ? {} : { isGuest }),
+    ...(displayName === undefined ? {} : { displayName }),
+    ...(email === undefined ? {} : { email }),
   };
+}
+
+/**
+ * Oturum okumasındaki e-postanın taşıma sınırını denetler: 3..320 UTF-16 birimi, C0 ve DEL yok
+ * (SPEC-0370, Open Play SPEC-0147 D3).
+ *
+ * **Neden yazıldı:** E-posta yalnız gösterim verisidir; bozuk değer oturumu düşürmemeli, yok
+ * sayılmalıdır. Sınır, giriş/kayıt girdisinin (`validateEmailInput`) e-posta sınırıyla aynıdır.
+ *
+ * # Parametreler
+ * - `value: unknown` — `GET /v1/auth/session` yanıtındaki ham `email` alanı.
+ *
+ * # Dönüş
+ * - `boolean` — değer sınır içinde bir string ise `true`.
+ */
+function validSessionEmail(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 3 && value.length <= 320 && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
 function safeUuid(value: unknown): string {

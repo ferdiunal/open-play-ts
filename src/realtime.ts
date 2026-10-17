@@ -158,6 +158,68 @@ export interface RealtimeSession {
   readonly generation: bigint;
 }
 
+/**
+ * `csrfExchange` kancasının bir ticket denemesinden okuduğu dar HTTP yanıt yüzeyi.
+ *
+ * **Neden yazıldı:** Kanca yalnız durum kodunu (403 → tek taze-token denemesi) ve rotate edilmiş
+ * `x-csrf-token` başlığını görür; gövde okuma ve hata eşlemesi realtime client'ında kalır. Fetch
+ * `Response`'u bu yüzeyi yapısal olarak karşılar.
+ */
+export interface RealtimeCsrfResponse {
+  /** HTTP durum kodu; yalnız 403 tek yeniden denemeyi tetikler, 401 tetiklemez. */
+  readonly status: number;
+  /** Yanıt başlıkları; kanca yalnız `x-csrf-token`'ı okur. */
+  readonly headers: { get(name: string): string | null };
+  /** Yeniden denemeden önce okunmayan 403 gövdesini iptal etmek için akış; gövde yoksa `null`. */
+  readonly body: { cancel(): Promise<void> } | null;
+}
+
+/**
+ * Ticket isteğini oyuncu client'ının strict CSRF mutation şeridinde (lane) çalıştıran kanca
+ * (SPEC-0370, Open Play SPEC-0147 D1).
+ *
+ * **Neden yazıldı:** Strict CSRF token'ı tek kullanımlıktır. Ticket isteği token'ı şerit kilidi
+ * dışında okursa eşzamanlı bir mutation ile aynı token'ı harcar, kaybeden 403 alır ve bu 403
+ * oyuncu oturumunu `reauthRequired`'a düşürür. Kanca ticket'ı mutation'larla aynı sıraya sokar.
+ * **Sözleşme (implementer):** `PlayerClient`'ın mutation'larıyla aynı origin kilidini alır; kilit
+ * içinde güncel token'ı (yoksa yeni grant'i) `send`'e verir ve yanıttaki rotate edilmiş
+ * `x-csrf-token`'ı kilit bırakılmadan benimser. 403'te aynı kilit bölümünde token'ı temizler, taze grant
+ * alır ve `send`'i tam bir kez daha çağırır; 401 hiç yeniden denenmez. Son yanıt (ikinci 403 dahil) olduğu gibi döner;
+ * auth eşlemesi realtime client'ındadır. Grant alma veya `send` hatası aynen iletilir.
+ * 403 sonrası taze grant ve yeniden gönderim **tek** kilit bölümünde yapılır; araya başka sekmenin
+ * grant'i girip tek CSRF çerezini değiştiremez. Kilit alındıktan sonra, grant'ten ve `send`'den önce
+ * `context.signal` ve `context.generation` denetlenir; deadline dolmuş ya da scope değişmişse hiçbir
+ * ağ isteği (grant dahil) yapılmaz.
+ *
+ * # Parametreler
+ * - `send: (csrfToken: string | undefined) => Promise<R>` — ticket isteğini verilen token ile gönderen
+ *   tek deneme; realtime deadline'ı dolmuşsa ağa çıkmadan `CrxError(Timeout)` ile reddeder.
+ * - `context: RealtimeCsrfExchangeContext` — ticket deadline sinyali ve ticket'ın ait olduğu generation.
+ *
+ * # Dönüş
+ * - `Promise<R>` — son denemenin HTTP yanıtı.
+ *
+ * # Hatalar
+ * - `CrxError` — grant alma (`GET /v1/auth/csrf`) veya `send` hatası.
+ */
+export type RealtimeCsrfExchange = <R extends RealtimeCsrfResponse>(
+  send: (csrfToken: string | undefined) => Promise<R>,
+  context: RealtimeCsrfExchangeContext,
+) => Promise<R>;
+
+/**
+ * `csrfExchange` kancasına verilen ticket bağlamı.
+ *
+ * **Neden yazıldı:** Şeritte bekleyen ticket, deadline'ı dolduktan veya oturum değiştikten sonra
+ * ağa çıkmamalıdır; kanca bunu kilit içinde denetleyebilmek için sinyali ve scope'u görür.
+ */
+export interface RealtimeCsrfExchangeContext {
+  /** Ticket'ın `authTimeoutMs` deadline sinyali; tetiklenmişse kanca grant ve ticket isteği göndermez. */
+  readonly signal: AbortSignal;
+  /** Ticket'ın ait olduğu oturum generation'ı; güncel oturumunki değilse kanca istek göndermez. */
+  readonly generation: bigint;
+}
+
 /** Realtime client kurulumu. */
 export interface RealtimeClientOptions {
   /** HTTPS API kökü; WS URL'i bunun path'ine eklenir. */
@@ -168,12 +230,23 @@ export interface RealtimeClientOptions {
   readonly fetch?: typeof globalThis.fetch;
   /** Güncel authenticated scope'u döndürür; null ise connect reddedilir. */
   readonly getSession: () => RealtimeSession | null;
-  /** Ticket endpoint CSRF istiyorsa güncel token'ı sağlar. */
+  /**
+   * Ticket endpoint CSRF istiyorsa güncel token'ı sağlar (bağımsız kullanım; kilit yoktur).
+   * `csrfExchange` verilirse kullanılmaz.
+   */
   readonly getCsrfToken?: () => Promise<string | undefined>;
-  /** Ticket 403 sonrası stale grant'i yeniler; aynı ticket isteği yalnız bir kez tekrar edilir. */
+  /**
+   * Bağımsız kullanımda ticket 403'ü sonrası stale grant'i yeniler; aynı ticket isteği yalnız bir kez
+   * tekrar edilir (SPEC-0362, kilitsiz). `csrfExchange` verilirse kullanılmaz.
+   */
   readonly refreshCsrfToken?: () => Promise<string | undefined>;
-  /** HTTP response'tan dönen rotate edilmiş CSRF token'ı player'a geri verir. */
+  /** HTTP response'tan dönen rotate edilmiş CSRF token'ı geri verir; `csrfExchange` verilirse kullanılmaz. */
   readonly onCsrfToken?: (token: string) => void;
+  /**
+   * Ticket isteğini çağıranın CSRF mutation şeridinde çalıştıran kanca (SPEC-0370); verilirse
+   * `getCsrfToken`/`refreshCsrfToken`/`onCsrfToken` yerine kullanılır. `PlayerClient` bunu kendisi bağlar.
+   */
+  readonly csrfExchange?: RealtimeCsrfExchange;
   /** Host auth rejection'ı session façade'ına bildirir. */
   readonly onAuthFailure?: () => void;
   /** Native/fake WebSocket factory. */
@@ -868,6 +941,7 @@ export class RealtimeClient implements RealtimeConnection {
   readonly #getSession: () => RealtimeSession | null;
   readonly #getCsrfToken: (() => Promise<string | undefined>) | undefined;
   readonly #refreshCsrfToken: (() => Promise<string | undefined>) | undefined;
+  readonly #csrfExchange: RealtimeCsrfExchange | undefined;
   readonly #onCsrfToken: ((token: string) => void) | undefined;
   readonly #onAuthFailure: (() => void) | undefined;
   readonly #socketFactory: RealtimeWebSocketFactory;
@@ -935,6 +1009,7 @@ export class RealtimeClient implements RealtimeConnection {
     this.#getSession = options.getSession;
     this.#getCsrfToken = options.getCsrfToken;
     this.#refreshCsrfToken = options.refreshCsrfToken;
+    this.#csrfExchange = options.csrfExchange;
     this.#onCsrfToken = options.onCsrfToken;
     this.#onAuthFailure = options.onAuthFailure;
     const fetcher = options.fetch ?? globalThis.fetch;
@@ -1150,19 +1225,39 @@ export class RealtimeClient implements RealtimeConnection {
     }
   }
 
+  /**
+   * Tek kullanımlık WS ticket'ını `POST /v1/realtime/tickets` ile alır.
+   *
+   * **Neden yazıldı:** Ticket isteği strict CSRF token'ı harcar. `csrfExchange` varsa istek çağıranın
+   * mutation şeridinde (kilit + rotate benimseme + tek 403 yeniden denemesi) gönderilir; yoksa
+   * bağımsız kullanımın `getCsrfToken`/`refreshCsrfToken`/`onCsrfToken` yolu korunur (SPEC-0370).
+   * **Kullanım:** Yalnız `#connectOnce` çağırır; `authTimeoutMs` deadline'ı şerit beklemesi, grant
+   * alma ve yeniden deneme dahil tüm alışverişi sınırlar. Deadline dolduktan sonra şerit açılsa da
+   * ticket isteği ağa çıkmaz.
+   *
+   * # Parametreler
+   * - `session: RealtimeSession` — ticket'ın ait olduğu doğrulanmış scope; `x-crx-env` başlığını verir.
+   *
+   * # Dönüş
+   * - `string` — WS `Authenticate` frame'inde gönderilecek opaque ticket.
+   *
+   * # Hatalar
+   * - `CrxError(Auth)` — 401 veya (taze grant ile tek denemeden sonra) 403.
+   * - `CrxError(UpgradeRequired|Http|Contract)` — 426, diğer HTTP hataları veya bozuk yanıt.
+   * - `CrxError(Timeout|Network)` — deadline doldu veya ağ hatası.
+   */
   async #issueTicket(session: RealtimeSession): Promise<string> {
     let controller: AbortController | undefined;
     let timer: unknown;
-    let csrf: string | undefined;
-    let refreshed = false;
     try {
       controller = new AbortController();
+      const signal = controller.signal;
       timer = this.#clock.setTimeout(() => controller?.abort(), this.#authTimeoutMs);
-      csrf = await abortable(Promise.resolve(this.#getCsrfToken?.()), controller.signal);
-      while (true) {
+      const send = async (csrf: string | undefined): Promise<Response> => {
+        if (signal.aborted) throw new CrxError(ErrorKind.Timeout);
         const headers = new Headers({ Accept: "application/json", "x-crx-env": String(session.environmentId) });
         if (csrf !== undefined) headers.set("x-csrf-token", asWireText(csrf, 512));
-        const response = await abortable(this.#fetch(new URL(this.#root + "/v1/realtime/tickets").href, {
+        return abortable(this.#fetch(new URL(this.#root + "/v1/realtime/tickets").href, {
           method: "POST",
           headers,
           body: stringifyJson({} as JsonValue),
@@ -1170,27 +1265,36 @@ export class RealtimeClient implements RealtimeConnection {
           redirect: "error",
           cache: "no-store",
           referrerPolicy: "no-referrer",
-          signal: controller.signal,
-        }), controller.signal);
-        const rotated = response.headers.get("x-csrf-token");
-        if (rotated !== null) this.#onCsrfToken?.(asWireText(rotated, 512));
-        if (!response.redirected && response.status === 403 && !refreshed && this.#refreshCsrfToken !== undefined) {
-          refreshed = true;
+          signal,
+        }), signal);
+      };
+      let response: Response;
+      if (this.#csrfExchange !== undefined) {
+        response = await abortable(this.#csrfExchange(send, { signal, generation: session.generation }), signal);
+      } else {
+        const sendStandalone = async (csrf: string | undefined): Promise<Response> => {
+          const result = await send(csrf);
+          const rotated = result.headers.get("x-csrf-token");
+          if (rotated !== null) this.#onCsrfToken?.(asWireText(rotated, 512));
+          return result;
+        };
+        response = await sendStandalone(await abortable(Promise.resolve(this.#getCsrfToken?.()), signal));
+        if (!response.redirected && response.status === 403 && this.#refreshCsrfToken !== undefined) {
           void response.body?.cancel().catch(() => undefined);
-          csrf = await abortable(Promise.resolve(this.#refreshCsrfToken()), controller.signal);
-          if (csrf === undefined) csrf = await abortable(Promise.resolve(this.#getCsrfToken?.()), controller.signal);
-          continue;
+          let csrf = await abortable(Promise.resolve(this.#refreshCsrfToken()), signal);
+          if (csrf === undefined) csrf = await abortable(Promise.resolve(this.#getCsrfToken?.()), signal);
+          response = await sendStandalone(csrf);
         }
-        if (response.redirected || response.status < 200 || response.status > 299) {
-          const envelope = response.redirected ? {} : await readErrorEnvelope(response, controller.signal);
-          if (response.redirected) void response.body?.cancel().catch(() => undefined);
-          throw new CrxError(response.status === 401 || response.status === 403 ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status || null, 0, envelope);
-        }
-        const body = parseJson(await abortable(readBody(response, MAX_REALTIME_AUTH_FRAME_BYTES, controller.signal), controller.signal));
-        const record = dataRecord(body);
-        const ticket = record.ticket;
-        return asWireText(ticket, 4096);
       }
+      if (response.redirected || response.status < 200 || response.status > 299) {
+        const envelope = response.redirected ? {} : await readErrorEnvelope(response, signal);
+        if (response.redirected) void response.body?.cancel().catch(() => undefined);
+        throw new CrxError(response.status === 401 || response.status === 403 ? ErrorKind.Auth : response.status === 426 ? ErrorKind.UpgradeRequired : ErrorKind.Http, response.status || null, 0, envelope);
+      }
+      const body = parseJson(await abortable(readBody(response, MAX_REALTIME_AUTH_FRAME_BYTES, signal), signal));
+      const record = dataRecord(body);
+      const ticket = record.ticket;
+      return asWireText(ticket, 4096);
     } catch (error: unknown) {
       if (error instanceof CrxError) throw error;
       if (controller?.signal.aborted) throw new CrxError(ErrorKind.Timeout);
