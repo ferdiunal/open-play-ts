@@ -83,6 +83,7 @@ export type {
   PluginMessageDescriptor,
   PluginSchema,
   PluginSequencePolicy,
+  PluginStateKeepalive,
   PublicBoundPlugin,
   PublicBoundQueryMap,
   PublicQueryKeys,

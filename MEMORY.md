@@ -1,5 +1,14 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0371 / SPEC-0371 (2026-10-17):** 0.1.9 ready locally on `feat/state-keepalive-0.1.9` (Open Play SPEC-0148 S1b,
+  K20 / CHG-0522): `PluginModuleDefinition.stateKeepalive?` (`PluginStateKeepalive`, re-exported from `./player`) and
+  `stateRetentionMs?`, validated like Rust `validate_state_keepalive` and passed into the frozen binding module. Port of the
+  Open Play repo copy at `a2f29a5`; product-artifact parts (1.38.0 binding, version-gate test, two-game example) are not
+  ported (SPEC-0363). Local gates green (256/256). Push, PR, tag and publish belong to the main session. → CHG-0371
+  - 0.1.8 already binds a 1.38 artifact (no module key allowlist; the SDK only compares the pinned `schemaSha256` string,
+    which Rust computes over `schemas` alone) but drops the two fields; the generated binding source is the same under both
+    versions.
+
 - **CHG-0370 / SPEC-0370 (2026-10-17):** 0.1.8 ready locally on `feat/session-integrity` (Open Play SPEC-0147 D1 + D3,
   T6): the realtime ticket runs in the player's CSRF mutation lane through `RealtimeClientOptions.csrfExchange` (shared
   origin lock, rotated token adopted before release, single 403 retry, no 401 retry, deadline-bounded), replacing the
@@ -71,4 +80,4 @@
   typecheck, Node test, Chromium browser runtime test, bundle verification and publish.
 - RouteRush still consumes its pinned `@open-play/sdk` vendor tarball. Consumer
   migration is intentionally a separate compatibility change.
-- Son iş: `SPEC-0370` oturum bütünlüğü (ticket CSRF şeridi + oturum profil alanları) → `CHG-0370` (branch `feat/session-integrity`).
+- Son iş: `SPEC-0371` realtime modül state keep-alive/saklama alanları (0.1.9) → `CHG-0371` (branch `feat/state-keepalive-0.1.9`).
