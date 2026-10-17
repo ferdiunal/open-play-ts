@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0371 (Open Play SPEC-0148 S1b, K20 / CHG-0522: realtime state keep-alive and retention)
 **Spec:** `docs/specs/SPEC-0371-plugin-state-keepalive.md`
-**Commit:** `<pending>`
+**Commit:** `c739558`
 
 Realtime module definitions in a plugin artifact may now carry the two optional fields the Rust host added in Open Play
 CHG-0522: `stateKeepalive` (new type `PluginStateKeepalive = "input_only" | "lease_heartbeat"`, the Rust
