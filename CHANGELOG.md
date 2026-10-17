@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0370 (Open Play SPEC-0147 D1 + D3, task T6: session integrity)
 **Spec:** `docs/specs/SPEC-0370-session-integrity.md`
-**Commit:** `<pending>`
+**Commit:** `f5c7da4`
 
 The realtime ticket request now runs in the player's strict CSRF mutation lane. `RealtimeClientOptions` gains
 `csrfExchange?: RealtimeCsrfExchange` (`<R extends RealtimeCsrfResponse>(send: (csrfToken: string | undefined) =>
