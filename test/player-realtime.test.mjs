@@ -4,6 +4,7 @@ import { createPlayerClient } from '../dist/player.js';
 import { createPluginBinding } from '../dist/plugin.js';
 import { MAX_REALTIME_BUFFER_BYTES, RealtimeClient, RealtimeAckStatus } from '../dist/realtime.js';
 import { CrxError, ErrorKind } from '../dist/error.js';
+import { createBrowserAdapter } from '../dist/browser.js';
 
 const env = '00000000-0000-0000-0000-000000000001';
 const player = '00000000-0000-0000-0000-000000000002';
@@ -2183,4 +2184,533 @@ test('csrf channel shares rotated tokens between same-origin clients so the othe
   } finally {
     globalThis.BroadcastChannel = original;
   }
+});
+
+// SPEC-0370 (Open Play SPEC-0147 D1): the realtime ticket shares the player's strict CSRF mutation lane.
+
+function gate() {
+  let open;
+  const promise = new Promise((resolve) => { open = resolve; });
+  return { promise, open };
+}
+
+async function until(predicate, label, limit = 100) {
+  for (let index = 0; index < limit && !predicate(); index++) await tick();
+  assert.ok(predicate(), label);
+}
+
+/**
+ * Strict CSRF'in tek çerez modelini taklit eden sahte API: sunucuda aynı anda tek geçerli token (CSRF çerezi) vardır.
+ * Her grant ve her başarılı mutation/ticket rotasyonu çerezi değiştirir ve diğer bütün token'ları geçersiz kılar;
+ * çereze uymayan token 403 alır ve rotasyon taşımaz. `sessionToken: null` oturum okumasında token başlığı göndermez.
+ */
+function strictCsrfApi({ sessionToken = 'csrf-1', cookie = 'csrf-1', ticketStatuses = [], profile = {} } = {}) {
+  const api = {
+    cookie,
+    rotation: 1,
+    csrfCalls: 0,
+    calls: [],
+    forbidden: [],
+    gates: { ticket: [], command: [], csrf: [] },
+    ticketStatuses: [...ticketStatuses],
+  };
+  const rotate = () => { api.cookie = `csrf-${++api.rotation}`; return api.cookie; };
+  const kinds = { '/v1/realtime/tickets': 'ticket', '/v1/arena/complete': 'command', '/v1/auth/logout': 'logout' };
+  api.fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/auth/session') {
+      return jsonResponse(
+        { environmentId: env, playerId: player, sessionId: session, isGuest: false, activeOrganizationId: null, ...profile },
+        200,
+        sessionToken === null ? {} : { 'x-csrf-token': sessionToken },
+      );
+    }
+    if (path === '/v1/auth/csrf') {
+      api.csrfCalls++;
+      const held = api.gates.csrf.shift();
+      if (held) await held.promise;
+      const token = rotate();
+      return jsonResponse({ token }, 200, { 'x-csrf-token': token });
+    }
+    const kind = kinds[path];
+    if (kind !== undefined) {
+      const token = options.headers.get('x-csrf-token');
+      api.calls.push({ kind, token });
+      const held = api.gates[kind]?.shift();
+      if (held) await held.promise;
+      const forced = kind === 'ticket' ? api.ticketStatuses.shift() : undefined;
+      if (forced !== undefined) return jsonResponse({ code: 'permission_denied' }, forced);
+      if (token === null || token !== api.cookie) { api.forbidden.push({ kind, token }); return jsonResponse({ code: 'csrf_rejected' }, 403); }
+      const rotated = rotate();
+      if (kind === 'ticket') return jsonResponse({ ticket: 'one-use-ticket' }, 200, { 'x-csrf-token': rotated });
+      if (kind === 'logout') return jsonResponse(null, 204, { 'x-csrf-token': rotated });
+      return jsonResponse({ value: '1' }, 200, { 'x-csrf-token': rotated });
+    }
+    throw new Error(`unexpected path: ${path}`);
+  };
+  return api;
+}
+
+/**
+ * Ada göre FIFO kilit; `auth-origin-*` adları tek şerittir (sekmeler arası Web Locks gibi). `hold()` şeridi test için
+ * dışarıdan tutar ve bırakma fonksiyonunu döndürür.
+ */
+class FifoLock {
+  crossTab = false;
+  #tails = new Map();
+  async runExclusive(name, callback) {
+    const key = name.startsWith('auth-origin-') ? 'auth-origin' : name;
+    const previous = this.#tails.get(key) ?? Promise.resolve();
+    let release;
+    const current = new Promise((resolve) => { release = resolve; });
+    this.#tails.set(key, current);
+    await previous;
+    try { return await callback(); } finally { release(); if (this.#tails.get(key) === current) this.#tails.delete(key); }
+  }
+  hold() {
+    const held = gate();
+    void this.runExclusive('auth-origin-test-holder', () => held.promise);
+    return held.open;
+  }
+  async close() {}
+}
+
+function integrityClient(api, realtime = {}, locks = undefined) {
+  return createPlayerClient({
+    baseUrl: 'https://api.example.test', environmentId: env, fetch: api.fetch,
+    ...(locks === undefined ? {} : { browser: { ...createBrowserAdapter({ journal: 'memory', navigator: {}, BroadcastChannel: null }), locks } }),
+    realtime: { webSocket: (url, protocols) => new FakeWebSocket(url, protocols), autoReconnect: false, heartbeatMs: 60_000, ...realtime },
+  });
+}
+
+async function finishRealtimeAuth(client, connecting) {
+  await until(() => FakeWebSocket.instances.length > 0, 'ticket must open a socket');
+  const socket = FakeWebSocket.instances.at(-1);
+  socket.open();
+  assert.deepEqual(socket.sent[0], { type: 'Authenticate', protocolVersion: 1, ticket: 'one-use-ticket' });
+  socket.receive({ type: 'Ready', protocolVersion: 1, connectionId: connection, playerId: player, sessionEpoch: '7', authorityGeneration: '3' });
+  await connecting;
+  assert.equal(client.realtime.state.status, 'ready');
+  return socket;
+}
+
+test('a ticket requested while a command holds the CSRF lane waits and then sends the rotated token', async () => {
+  FakeWebSocket.instances.length = 0;
+  const api = strictCsrfApi();
+  const client = integrityClient(api);
+  await client.session.restore();
+  const commandGate = gate();
+  api.gates.command.push(commandGate);
+  const commands = client.plugin(commandBinding()).commands;
+  const sending = (await commands.complete.prepare({ x: 1 })).send();
+  await until(() => api.calls.length === 1, 'command must reach the server');
+  const connecting = client.realtime.connect();
+  for (let index = 0; index < 10; index++) await tick();
+  assert.deepEqual(api.calls, [{ kind: 'command', token: 'csrf-1' }], 'ticket must not share the in-flight command token');
+  commandGate.open();
+  await sending;
+  await finishRealtimeAuth(client, connecting);
+  assert.deepEqual(api.calls, [{ kind: 'command', token: 'csrf-1' }, { kind: 'ticket', token: 'csrf-2' }]);
+  assert.deepEqual(api.forbidden, []);
+  assert.equal(api.csrfCalls, 0);
+  assert.equal(client.session.state.status, 'authenticated');
+  await client.dispose();
+});
+
+test('a command queued behind an in-flight ticket uses the ticket response token adopted before the lane is released', async () => {
+  FakeWebSocket.instances.length = 0;
+  const api = strictCsrfApi();
+  const client = integrityClient(api);
+  await client.session.restore();
+  const ticketGate = gate();
+  api.gates.ticket.push(ticketGate);
+  const connecting = client.realtime.connect();
+  await until(() => api.calls.length === 1, 'ticket must reach the server');
+  const commands = client.plugin(commandBinding()).commands;
+  const sending = (await commands.complete.prepare({ x: 1 })).send();
+  for (let index = 0; index < 10; index++) await tick();
+  assert.deepEqual(api.calls, [{ kind: 'ticket', token: 'csrf-1' }], 'command must wait for the ticket lane');
+  ticketGate.open();
+  await sending;
+  assert.deepEqual(api.calls, [{ kind: 'ticket', token: 'csrf-1' }, { kind: 'command', token: 'csrf-2' }]);
+  assert.deepEqual(api.forbidden, []);
+  assert.equal(api.csrfCalls, 0);
+  await finishRealtimeAuth(client, connecting);
+  await client.dispose();
+});
+
+test('a ticket 403 refreshes the CSRF grant once, retries once and keeps the player session authenticated', async () => {
+  FakeWebSocket.instances.length = 0;
+  const api = strictCsrfApi({ sessionToken: 'csrf-stale', cookie: null });
+  const states = [];
+  const client = integrityClient(api);
+  await client.session.restore();
+  client.session.subscribe((state) => states.push(state.status));
+  const connecting = client.realtime.connect();
+  await finishRealtimeAuth(client, connecting);
+  assert.deepEqual(api.calls, [{ kind: 'ticket', token: 'csrf-stale' }, { kind: 'ticket', token: 'csrf-2' }]);
+  assert.equal(api.csrfCalls, 1);
+  assert.equal(client.session.state.status, 'authenticated');
+  assert.deepEqual(states, []);
+  // The retried ticket's rotated token is the client's next token: the next command is accepted first time.
+  const commands = client.plugin(commandBinding()).commands;
+  await (await commands.complete.prepare({ x: 1 })).send();
+  assert.deepEqual(api.calls.at(-1), { kind: 'command', token: 'csrf-3' });
+  assert.deepEqual(api.forbidden, [{ kind: 'ticket', token: 'csrf-stale' }]);
+  await client.dispose();
+});
+
+test('a second ticket 403 after the single CSRF refresh is a real auth rejection and requires reauth', async () => {
+  FakeWebSocket.instances.length = 0;
+  const api = strictCsrfApi({ ticketStatuses: [403, 403] });
+  const client = integrityClient(api);
+  await client.session.restore();
+  await assert.rejects(client.realtime.connect(), (error) => error instanceof CrxError && error.kind === ErrorKind.Auth && error.status === 403);
+  assert.equal(api.calls.filter(({ kind }) => kind === 'ticket').length, 2);
+  assert.equal(api.csrfCalls, 1);
+  assert.equal(FakeWebSocket.instances.length, 0);
+  assert.equal(client.realtime.state.status, 'reauthRequired');
+  assert.equal(client.session.state.status, 'reauthRequired');
+  await client.dispose();
+});
+
+test('a ticket 401 is never retried and requires reauth without a CSRF refresh', async () => {
+  FakeWebSocket.instances.length = 0;
+  const api = strictCsrfApi({ ticketStatuses: [401] });
+  const client = integrityClient(api);
+  await client.session.restore();
+  await assert.rejects(client.realtime.connect(), (error) => error instanceof CrxError && error.kind === ErrorKind.Auth && error.status === 401);
+  assert.deepEqual(api.calls, [{ kind: 'ticket', token: 'csrf-1' }]);
+  assert.equal(api.csrfCalls, 0);
+  assert.equal(client.realtime.state.status, 'reauthRequired');
+  assert.equal(client.session.state.status, 'reauthRequired');
+  await client.dispose();
+});
+
+test('the ticket deadline bounds the wait for the CSRF lane and a timed-out ticket is never sent later', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const api = strictCsrfApi();
+  const client = integrityClient(api, { clock, authTimeoutMs: 25 });
+  await client.session.restore();
+  const commandGate = gate();
+  api.gates.command.push(commandGate);
+  const commands = client.plugin(commandBinding()).commands;
+  const sending = (await commands.complete.prepare({ x: 1 })).send();
+  await until(() => api.calls.length === 1, 'command must reach the server');
+  const connecting = client.realtime.connect();
+  await tick();
+  clock.advance(25);
+  await assert.rejects(connecting, (error) => error instanceof CrxError && error.kind === ErrorKind.Timeout);
+  assert.equal(client.session.state.status, 'authenticated');
+  commandGate.open();
+  await sending;
+  for (let index = 0; index < 10; index++) await tick();
+  assert.deepEqual(api.calls, [{ kind: 'command', token: 'csrf-1' }], 'a timed-out ticket must not reach the server');
+  assert.equal(api.cookie, 'csrf-2', 'the command rotation stays unconsumed for the next request');
+  await client.dispose();
+});
+
+for (const order of ['ticket-first', 'command-first']) {
+  test(`with one CSRF cookie shared by two clients, each 403 recovery grants and retries in one lane section (${order})`, async () => {
+    FakeWebSocket.instances.length = 0;
+    const api = strictCsrfApi({ sessionToken: 'csrf-stale', cookie: null });
+    const lock = new FifoLock();
+    const ticketClient = integrityClient(api, {}, lock);
+    const commandClient = integrityClient(api, {}, lock);
+    await ticketClient.session.restore();
+    await commandClient.session.restore();
+    const prepared = await commandClient.plugin(commandBinding()).commands.complete.prepare({ x: 1 });
+    const firstGate = gate();
+    api.gates[order === 'ticket-first' ? 'ticket' : 'command'].push(firstGate);
+    let connecting;
+    let sending;
+    if (order === 'ticket-first') {
+      connecting = ticketClient.realtime.connect();
+      await until(() => api.calls.length === 1, 'the ticket reaches the server');
+      sending = prepared.send();
+    } else {
+      sending = prepared.send();
+      await until(() => api.calls.length === 1, 'the command reaches the server');
+      connecting = ticketClient.realtime.connect();
+    }
+    let settled = false;
+    const connected = connecting.then(() => null, (error) => error).finally(() => { settled = true; });
+    const sent = sending.then(() => null, (error) => error);
+    for (let index = 0; index < 10; index++) await tick();
+    // Both first attempts carry the stale token; the second one is queued in the shared lane.
+    firstGate.open();
+    assert.equal(await sent, null, 'the command survives the other client\'s recovery');
+    await until(() => FakeWebSocket.instances.length > 0 || settled, 'ticket recovery');
+    if (FakeWebSocket.instances.length > 0) await finishRealtimeAuth(ticketClient, connecting);
+    assert.equal(await connected, null, 'the ticket survives the other client\'s recovery');
+    assert.equal(ticketClient.session.state.status, 'authenticated');
+    assert.equal(commandClient.session.state.status, 'authenticated');
+    assert.deepEqual(api.forbidden.map(({ kind, token }) => [kind, token]), order === 'ticket-first'
+      ? [['ticket', 'csrf-stale'], ['command', 'csrf-stale']]
+      : [['command', 'csrf-stale'], ['ticket', 'csrf-stale']]);
+    assert.equal(api.csrfCalls, 2);
+    await ticketClient.dispose();
+    await commandClient.dispose();
+  });
+}
+
+test('a ticket whose deadline passes while it waits for the lane sends neither a CSRF grant nor the ticket', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const api = strictCsrfApi({ sessionToken: null, cookie: null });
+  const lock = new FifoLock();
+  const client = integrityClient(api, { clock, authTimeoutMs: 25 }, lock);
+  await client.session.restore();
+  const release = lock.hold();
+  const connecting = client.realtime.connect();
+  await tick();
+  clock.advance(25);
+  await assert.rejects(connecting, (error) => error instanceof CrxError && error.kind === ErrorKind.Timeout);
+  release();
+  for (let index = 0; index < 10; index++) await tick();
+  assert.equal(api.csrfCalls, 0, 'no CSRF grant after the deadline');
+  assert.deepEqual(api.calls, []);
+  assert.equal(client.session.state.status, 'authenticated');
+  await client.dispose();
+});
+
+test('a logout while the ticket waits for the lane sends no ticket request', async () => {
+  FakeWebSocket.instances.length = 0;
+  const api = strictCsrfApi();
+  const lock = new FifoLock();
+  const client = integrityClient(api, {}, lock);
+  await client.session.restore();
+  const release = lock.hold();
+  const outcome = client.realtime.connect().then(() => null, (error) => error);
+  await tick();
+  const loggingOut = client.session.logout();
+  release();
+  assert.equal((await loggingOut).status, 'signedOut');
+  const error = await outcome;
+  assert.ok(error instanceof CrxError && error.kind === ErrorKind.ScopeChanged, String(error));
+  assert.deepEqual(api.calls.map(({ kind }) => kind), ['logout']);
+  assert.equal(api.csrfCalls, 0);
+  assert.equal(FakeWebSocket.instances.length, 0);
+  await client.dispose();
+});
+
+test('a dispose while the ticket waits for the lane sends no request', async () => {
+  FakeWebSocket.instances.length = 0;
+  const api = strictCsrfApi({ sessionToken: null, cookie: null });
+  const lock = new FifoLock();
+  const client = integrityClient(api, {}, lock);
+  await client.session.restore();
+  const release = lock.hold();
+  const outcome = client.realtime.connect().then(() => null, (error) => error);
+  await tick();
+  await client.dispose();
+  release();
+  for (let index = 0; index < 10; index++) await tick();
+  assert.ok((await outcome) instanceof CrxError);
+  assert.deepEqual(api.calls, []);
+  assert.equal(api.csrfCalls, 0);
+});
+
+test('a logout during the in-lane CSRF grant stops the ticket before it is sent', async () => {
+  FakeWebSocket.instances.length = 0;
+  const api = strictCsrfApi({ sessionToken: null, cookie: null });
+  const client = integrityClient(api);
+  await client.session.restore();
+  const grant = gate();
+  api.gates.csrf.push(grant);
+  const outcome = client.realtime.connect().then(() => null, (error) => error);
+  await until(() => api.csrfCalls === 1, 'the grant is in flight');
+  const loggingOut = client.session.logout();
+  grant.open();
+  assert.equal((await loggingOut).status, 'signedOut');
+  const error = await outcome;
+  assert.ok(error instanceof CrxError && error.kind === ErrorKind.ScopeChanged, String(error));
+  assert.deepEqual(api.calls.map(({ kind }) => kind), ['logout']);
+  await client.dispose();
+});
+
+test('a standalone RealtimeClient without csrfExchange keeps getCsrfToken/onCsrfToken and does not retry a 403', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const sent = [];
+  const rotated = [];
+  let authFailures = 0;
+  let status = 200;
+  const fetch = async (_url, options) => {
+    sent.push(options.headers.get('x-csrf-token'));
+    return status === 200 ? jsonResponse({ ticket: 'one-use-ticket' }, 200, { 'x-csrf-token': 'csrf-next' }) : jsonResponse({ code: 'csrf_rejected' }, status);
+  };
+  const realtime = new RealtimeClient(realtimeOptions(current, fetch, {
+    autoReconnect: false,
+    getCsrfToken: async () => 'csrf-standalone',
+    onCsrfToken: (token) => rotated.push(token),
+    onAuthFailure: () => { authFailures++; },
+  }));
+  await openRealtime(realtime);
+  assert.deepEqual(sent, ['csrf-standalone']);
+  assert.deepEqual(rotated, ['csrf-next']);
+  realtime.dispose();
+
+  status = 403;
+  sent.length = 0;
+  const rejecting = new RealtimeClient(realtimeOptions(current, fetch, {
+    autoReconnect: false,
+    getCsrfToken: async () => 'csrf-standalone',
+    onAuthFailure: () => { authFailures++; },
+  }));
+  await assert.rejects(rejecting.connect(), (error) => error instanceof CrxError && error.kind === ErrorKind.Auth && error.status === 403);
+  assert.deepEqual(sent, ['csrf-standalone']);
+  assert.equal(authFailures, 1);
+  assert.equal(rejecting.state.status, 'reauthRequired');
+  rejecting.dispose();
+});
+
+test('a standalone RealtimeClient with refreshCsrfToken keeps its single SPEC-0362 ticket retry', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const sent = [];
+  let refreshes = 0;
+  const fetch = async (_url, options) => {
+    const token = options.headers.get('x-csrf-token');
+    sent.push(token);
+    return token === 'csrf-fresh' ? jsonResponse({ ticket: 'one-use-ticket' }) : jsonResponse({ code: 'csrf_rejected' }, 403);
+  };
+  const realtime = new RealtimeClient(realtimeOptions(current, fetch, {
+    autoReconnect: false,
+    getCsrfToken: async () => 'csrf-stale',
+    refreshCsrfToken: async () => { refreshes++; return 'csrf-fresh'; },
+  }));
+  await openRealtime(realtime);
+  assert.deepEqual(sent, ['csrf-stale', 'csrf-fresh']);
+  assert.equal(refreshes, 1);
+  realtime.dispose();
+});
+
+// SPEC-0370 (Open Play SPEC-0147 D3): the session read carries the caller's own display name and email.
+
+function profileApi(responses) {
+  const queue = [...responses];
+  const api = { csrfCalls: 0 };
+  api.fetch = async (url) => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/auth/csrf') { api.csrfCalls++; return jsonResponse({ token: 'csrf' }, 200, { 'x-csrf-token': 'csrf' }); }
+    if (path === '/v1/auth/session') {
+      const next = queue.length > 1 ? queue.shift() : queue[0];
+      return jsonResponse({ environmentId: env, playerId: player, sessionId: session, isGuest: false, activeOrganizationId: null, ...next });
+    }
+    if (['/v1/auth/sign-in/email', '/v1/auth/sign-up/email', '/v1/auth/sign-in/guest', '/v1/auth/guest/upgrade/email', '/v1/auth/refresh'].includes(path)) {
+      return jsonResponse(null, 204, { 'x-csrf-token': 'csrf' });
+    }
+    if (path === '/v1/auth/logout') return jsonResponse(null, 204);
+    throw new Error(`unexpected path: ${path}`);
+  };
+  return api;
+}
+
+test('restore, sign-in, sign-up, guest sign-in and guest upgrade expose the session displayName and email and notify listeners', async () => {
+  const api = profileApi([
+    { displayName: 'Ayşe Yılmaz', email: 'ayse@example.test' },
+    { displayName: 'Ayşe Y.', email: 'ayse@example.test' },
+    { displayName: 'Yeni Oyuncu', email: 'new@example.test' },
+    { isGuest: true, displayName: 'Guest-1a2b', email: null },
+    { isGuest: false, displayName: 'Guest Upgraded', email: 'upgraded@example.test' },
+  ]);
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch: api.fetch });
+  const seen = [];
+  client.session.subscribe((state) => { if (state.status === 'authenticated') seen.push([state.displayName, state.email]); });
+  const restored = await client.session.restore();
+  assert.equal(restored.displayName, 'Ayşe Yılmaz');
+  assert.equal(restored.email, 'ayse@example.test');
+  const signedIn = await client.session.signInEmail({ email: 'ayse@example.test', password: 'not-for-logs' });
+  assert.equal(signedIn.displayName, 'Ayşe Y.');
+  assert.equal(client.session.state.displayName, 'Ayşe Y.');
+  const signedUp = await client.session.signUpEmail({ email: 'new@example.test', password: 'not-for-logs', displayName: 'Yeni Oyuncu' });
+  assert.equal(signedUp.displayName, 'Yeni Oyuncu');
+  assert.equal(signedUp.email, 'new@example.test');
+  const guest = await client.session.signInGuest();
+  assert.equal(guest.isGuest, true);
+  assert.equal(guest.displayName, 'Guest-1a2b');
+  assert.equal(guest.email, null);
+  assert.ok('email' in guest);
+  const upgraded = await client.session.upgradeGuest({ email: 'upgraded@example.test', password: 'not-for-logs', displayName: 'Guest Upgraded' });
+  assert.equal(upgraded.isGuest, false);
+  assert.equal(upgraded.displayName, 'Guest Upgraded');
+  assert.equal(upgraded.email, 'upgraded@example.test');
+  assert.deepEqual(seen, [
+    ['Ayşe Yılmaz', 'ayse@example.test'],
+    ['Ayşe Y.', 'ayse@example.test'],
+    ['Yeni Oyuncu', 'new@example.test'],
+    ['Guest-1a2b', null],
+    ['Guest Upgraded', 'upgraded@example.test'],
+  ]);
+  await client.dispose();
+});
+
+test('refresh keeps the last displayName and email of the same player when the session read omits or garbles them', async () => {
+  const other = '00000000-0000-0000-0000-0000000000ff';
+  const api = profileApi([
+    { displayName: 'Ayşe', email: 'ayse@example.test' },
+    {},
+    { displayName: '', email: 42 },
+    { displayName: 'Ayşe Renamed', email: null },
+    { playerId: other },
+  ]);
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch: api.fetch });
+  await client.session.restore();
+  const omitted = await client.session.refresh();
+  assert.equal(omitted.status, 'authenticated');
+  assert.equal(omitted.displayName, 'Ayşe');
+  assert.equal(omitted.email, 'ayse@example.test');
+  const garbled = await client.session.refresh();
+  assert.equal(garbled.displayName, 'Ayşe');
+  assert.equal(garbled.email, 'ayse@example.test');
+  const renamed = await client.session.refresh();
+  assert.equal(renamed.displayName, 'Ayşe Renamed');
+  assert.equal(renamed.email, null);
+  const switched = await client.session.refresh();
+  assert.equal(switched.playerId, other);
+  assert.ok(!('displayName' in switched), 'another player must not inherit the previous display name');
+  assert.ok(!('email' in switched), 'another player must not inherit the previous email');
+  await client.dispose();
+});
+
+test('malformed session displayName/email values are ignored without discarding the session', async () => {
+  const malformed = [
+    { displayName: '', email: '' },
+    { displayName: 'x'.repeat(257), email: `${'x'.repeat(320)}@e` },
+    { displayName: 'a\u0000b', email: 'a\nb@example.test' },
+    { displayName: 42, email: { address: 'ayse@example.test' } },
+    { displayName: null, email: ['ayse@example.test'] },
+  ];
+  for (const fields of malformed) {
+    const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch: profileApi([fields]).fetch });
+    const state = await client.session.restore();
+    assert.equal(state.status, 'authenticated', JSON.stringify(fields));
+    assert.equal(state.playerId, player);
+    assert.ok(!('displayName' in state), `displayName must be absent for ${JSON.stringify(fields)}`);
+    assert.ok(!('email' in state), `email must be absent for ${JSON.stringify(fields)}`);
+    await client.dispose();
+  }
+  const bounds = createPlayerClient({
+    baseUrl: 'https://api.example.test', environmentId: env,
+    fetch: profileApi([{ displayName: 'x'.repeat(256), email: `${'x'.repeat(318)}@e` }]).fetch,
+  });
+  const state = await bounds.session.restore();
+  assert.equal(state.displayName, 'x'.repeat(256));
+  assert.equal(state.email, `${'x'.repeat(318)}@e`);
+  await bounds.dispose();
+});
+
+test('logout forgets the profile so a later session of the same player does not resurrect it', async () => {
+  const api = profileApi([{ displayName: 'Ayşe', email: 'ayse@example.test' }, {}]);
+  const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch: api.fetch });
+  await client.session.restore();
+  await client.session.logout();
+  assert.equal(client.session.state.status, 'signedOut');
+  const again = await client.session.signInEmail({ email: 'ayse@example.test', password: 'not-for-logs' });
+  assert.equal(again.playerId, player);
+  assert.ok(!('displayName' in again));
+  assert.ok(!('email' in again));
+  await client.dispose();
 });

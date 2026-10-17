@@ -200,7 +200,7 @@ function neutralBinding() {
 
 // ─── Rename ────────────────────────────────────────────────────────────────
 
-test('R1 rename sends the raw name through the CSRF lane, returns the server name and leaves the session untouched', async () => {
+test('R1 rename sends the raw name through the CSRF lane, returns the server name and shows it in the same session', async () => {
   let rotation = 0;
   const host = fakeHost({
     [RENAME]: () => jsonResponse({ displayName: 'Ada Lovelace' }, 200, { 'x-csrf-token': `rotated-${++rotation}` }),
@@ -213,9 +213,11 @@ test('R1 rename sends the raw name through the CSRF lane, returns the server nam
   const result = await client.session.rename({ displayName: '  Ada   Lovelace ' });
 
   assert.deepEqual(result, { displayName: 'Ada Lovelace' });
-  assert.strictEqual(client.session.state, before);
+  // SPEC-0370 (Open Play SPEC-0147 D3): the confirmed name enters the same session; scope and generation stay.
+  const renamed = client.session.state;
+  assert.deepEqual(renamed, { ...before, displayName: 'Ada Lovelace' });
   assert.equal(client.generation, generation);
-  assert.deepEqual(states, []);
+  assert.deepEqual(states, [renamed]);
   const post = host.last(RENAME);
   assert.equal(post.method, 'POST');
   assert.equal(post.headers.get('x-crx-env'), env);
@@ -229,7 +231,8 @@ test('R1 rename sends the raw name through the CSRF lane, returns the server nam
   await client.session.rename({ displayName: 'Nova' });
   assert.equal(host.last(RENAME).headers.get('x-csrf-token'), 'rotated-1');
   assert.equal(host.count(CSRF), 1);
-  assert.strictEqual(client.session.state, before);
+  assert.strictEqual(client.session.state, renamed, 'an unchanged confirmed name publishes no new state');
+  assert.deepEqual(states, [renamed]);
   await client.dispose();
 });
 
@@ -430,6 +433,7 @@ test('R11 rename fails with ScopeChanged when another player took the session wh
   assert.equal(error.operation, 'rename');
   assert.equal(client.session.state.status, 'authenticated');
   assert.equal(client.session.state.playerId, otherPlayer);
+  assert.ok(!('displayName' in client.session.state), "another player's session never takes the renamed name");
   await client.dispose();
 });
 
@@ -572,13 +576,16 @@ test('R18 a rename cancelled while it waits for the origin lock is Cancelled and
   held.resolve(jsonResponse({ displayName: 'Nova' }, 200, { 'x-csrf-token': 'rotated-1' }));
 
   assert.deepEqual(await first, { displayName: 'Nova' });
+  // SPEC-0370: the first (successful) rename shows its name; the cancelled one publishes nothing.
+  const renamed = client.session.state;
+  assert.deepEqual(renamed, { ...before, displayName: 'Nova' });
   const error = await second;
   assert.equal(error.kind, ErrorKind.Cancelled);
   assert.equal(error.deliveryState, null);
   assert.equal(error.operation, 'rename');
   assert.equal(host.count(RENAME), 1);
-  assert.strictEqual(client.session.state, before);
-  assert.deepEqual(states, []);
+  assert.strictEqual(client.session.state, renamed);
+  assert.deepEqual(states, [renamed]);
   await client.dispose();
 });
 
@@ -1023,13 +1030,16 @@ test('P16 a changePassword cancelled while it waits for the origin lock is Cance
   held.resolve(jsonResponse({ displayName: 'Nova' }, 200, { 'x-csrf-token': 'rotated-1' }));
 
   assert.deepEqual(await renaming, { displayName: 'Nova' });
+  // SPEC-0370: the rename that held the lock shows its name; the cancelled password change publishes nothing.
+  const renamed = client.session.state;
+  assert.deepEqual(renamed, { ...before, displayName: 'Nova' });
   const error = await changing;
   assert.equal(error.kind, ErrorKind.Cancelled);
   assert.equal(error.deliveryState, null);
   assert.equal(error.operation, 'change_password');
   assert.equal(host.count(PASSWORD), 0);
-  assert.strictEqual(client.session.state, before);
-  assert.deepEqual(states, []);
+  assert.strictEqual(client.session.state, renamed);
+  assert.deepEqual(states, [renamed]);
   assertNoPasswordLeak(host, client, [error], states);
   await client.dispose();
 });
@@ -1217,5 +1227,57 @@ test('T1 existing mutations still retry a 403 even when it carries a rotated tok
   assert.equal(state.status, 'authenticated');
   assert.equal(refreshCalls, 2);
   assert.equal(host.count(CSRF), 2);
+  await client.dispose();
+});
+
+// ─── SPEC-0370 (Open Play SPEC-0147 D3): profile fields in the session ──────
+
+const profiled = (extra) => ({ environmentId: env, playerId: player, sessionId: session, isGuest: false, activeOrganizationId: null, ...extra });
+
+test('R21 a renamed displayName survives a refresh whose session read omits it and yields to a server value', async () => {
+  const host = fakeHost({
+    [RENAME]: () => jsonResponse({ displayName: 'Ada' }, 200, { 'x-csrf-token': 'rotated-1' }),
+    '/v1/auth/refresh': () => jsonResponse(null, 204, { 'x-csrf-token': 'rotated-2' }),
+  });
+  host.session = profiled({ displayName: 'Old Name', email: 'ada@example.test' });
+  const client = await signedIn(host);
+  assert.equal(client.session.state.displayName, 'Old Name');
+  const states = listen(client);
+
+  await client.session.rename({ displayName: 'Ada' });
+
+  assert.equal(client.session.state.displayName, 'Ada');
+  assert.equal(client.session.state.email, 'ada@example.test', 'rename keeps the email');
+  assert.deepEqual(states.map((state) => [state.status, state.displayName]), [['authenticated', 'Ada']]);
+  host.session = { environment_id: env, player_id: player, session_id: session };
+  const refreshed = await client.session.refresh();
+  assert.equal(refreshed.displayName, 'Ada');
+  assert.equal(refreshed.email, 'ada@example.test');
+  host.session = profiled({ displayName: 'Ada (server)', email: null });
+  const updated = await client.session.refresh();
+  assert.equal(updated.displayName, 'Ada (server)');
+  assert.equal(updated.email, null);
+  await client.dispose();
+});
+
+test('P18 a successful changePassword forgets displayName and email; the next session of the player starts without them', async () => {
+  const host = fakeHost({
+    [PASSWORD]: () => jsonResponse(null, 204, { 'x-csrf-token': 'rotated-1' }),
+    '/v1/auth/sign-in/email': () => jsonResponse({ player: { id: player } }, 200, { 'x-csrf-token': 'rotated-2' }),
+  });
+  host.session = profiled({ displayName: 'Ada', email: 'ada@example.test' });
+  const client = await signedIn(host);
+  assert.equal(client.session.state.email, 'ada@example.test');
+  const states = listen(client);
+
+  const result = await client.session.changePassword({ currentPassword: CURRENT, newPassword: NEXT });
+
+  assert.deepEqual(result, { status: 'signedOut' });
+  assert.deepEqual(states, [{ status: 'signedOut' }]);
+  host.session = { environment_id: env, player_id: player, session_id: otherSession };
+  const again = await client.session.signInEmail({ email: 'ada@example.test', password: NEXT });
+  assert.equal(again.playerId, player);
+  assert.ok(!('displayName' in again), 'the display name of the ended session is not resurrected');
+  assert.ok(!('email' in again), 'the email of the ended session is not resurrected');
   await client.dispose();
 });

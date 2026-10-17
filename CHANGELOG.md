@@ -1,5 +1,108 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.8] — 2026-10-17
+
+**Change ID:** CHG-0370 (Open Play SPEC-0147 D1 + D3, task T6: session integrity)
+**Spec:** `docs/specs/SPEC-0370-session-integrity.md`
+**Commit:** `<pending>`
+
+The realtime ticket request now runs in the player's strict CSRF mutation lane. `RealtimeClientOptions` gains
+`csrfExchange?: RealtimeCsrfExchange` (`<R extends RealtimeCsrfResponse>(send: (csrfToken: string | undefined) =>
+Promise<R>) => Promise<R>`); when present it replaces `getCsrfToken`/`refreshCsrfToken`/`onCsrfToken`. `PlayerClient`
+wires only this hook (added to the `PlayerClientOptions.realtime` Omit list): it takes the same origin lock as
+`#mutation`, sends the ticket with the current token (or a fresh grant), adopts the response's rotated `x-csrf-token`
+before the lock is released, and on a 403 cancels the body and, in ONE lane section, clears the token, fetches a fresh
+grant and sends exactly once more, so no other tab can replace the single CSRF cookie between the grant and the retry.
+A 401 is never retried; a second 403 or a 401 keeps the existing `reauthRequired` + `onAuthFailure` path. The hook
+receives a `RealtimeCsrfExchangeContext` (`signal`: the `authTimeoutMs` deadline, `generation`: the ticket's session
+generation) and, inside the lock, before the grant and again before `send`, refuses to touch the network once the
+deadline has passed or the session scope changed (logout, refresh, restore, `dispose`): no `GET /v1/auth/csrf`, no
+ticket POST. `#issueTicket` wraps the hook in the deadline, so the caller gets `Timeout` within `authTimeoutMs`; a
+grant that already started ends with its own request deadline and no ticket follows it. `#mutation`'s single 403
+recovery uses the same atomic grant + resend section (same body, headers and idempotency key);
+`#refreshCsrfAfterForbidden` is removed.
+This replaces the unlocked SPEC-0362 wiring, which let the ticket and a concurrent game command spend the same
+single-use token; the loser's 403 dropped the whole player session and the consumer refresh started a new ticket and
+a new race. Standalone `RealtimeClient` keeps its old path (`getCsrfToken`/`onCsrfToken`, plus the single unlocked
+retry when `refreshCsrfToken` is given). The now unused `#ensureCsrf`/`#csrfFlight` are removed.
+
+`AuthenticatedSession` gains `displayName?: string` and `email?: string | null`, read from the camelCase `displayName`
+and `email` of `GET /v1/auth/session` after `restore`, email sign-in/sign-up, guest sign-in, `upgradeGuest` and OAuth
+completion (`email: null` for a guest or an account without email). Validation uses the SDK transport bounds
+(`validDisplayNameText`: 1..256, no C0/DEL; new `validSessionEmail`: 3..320, no C0/DEL); a malformed value is dropped
+and never discards the session. A missing or malformed field keeps the same player's last valid value (e.g. across
+`refresh`); it never moves to another player, and `logout`, `changePassword` (through `#endAllSessions`) or any
+`signedOut`/`disposed` transition forgets it. A successful `rename` writes the confirmed name into the same player's
+current state (scope and generation unchanged) and notifies listeners once; an unchanged name publishes no new state.
+
+**Anlatı:** Canlıda oyuncuların oturumu kendiliğinden düşüyordu: realtime bilet isteği CSRF token'ını kilitsiz okuyup oyun
+komutlarıyla aynı tek kullanımlık token'ı harcıyor, kaybettiği 403 tüm oturumu `reauthRequired` yapıyordu. Bileti
+mutation'larla aynı kilide aldım; dönen token kilit içinde benimseniyor, 403 bir kez taze grant ile deneniyor, 401
+denenmiyor. Oturum artık sunucunun gönderdiği görünen adı ve e-postayı taşıyor; `rename` adı state'e yazıyor, çıkış ve
+parola değişimi siliyor. Bağımsız `RealtimeClient` yolunu, ticket'ın rotated-token 403 istisnasını ve OpenAPI türevli
+dosyaları bilerek değiştirmedim; push, tag ve yayın yapılmadı.
+
+### Affected files
+
+- `src/realtime.ts` — `RealtimeCsrfResponse`, `RealtimeCsrfExchange`, `RealtimeCsrfExchangeContext`, `csrfExchange`
+  option and field; `#issueTicket`
+  rewritten around a deadline-checked `send` (hook path, or the unchanged standalone path with the SPEC-0362 retry); JSDoc.
+- `src/player.ts` — `#csrfExchange` (lock, adopt-before-release, atomic single 403 retry, in-lane deadline/scope
+  checks); `#mutation` atomic 403 recovery; `#refreshCsrfAfterForbidden`, `#ensureCsrf`/`#csrfFlight` removed;
+  realtime wiring; Omit list; `AuthenticatedSession.displayName`/`email`; `SessionWire` fields; `SessionProfile`
+  and `#profile`; retention in `#establish`; clearing in `#setState`; `rename` state update; `decodeSession` fields;
+  `validSessionEmail`; `rename` JSDoc.
+- `test/player-realtime.test.mjs` — 18 new tests: lane ordering in both directions, 403 → grant → single retry, 403×2,
+  401, deadline while waiting for the lane, standalone without hook, standalone `refreshCsrfToken`, profile fields after
+  restore/sign-in/sign-up/guest/upgrade, refresh retention, malformed values, logout clearing; review follow-up: two
+  clients on one shared FIFO lock and a one-cookie server (ticket-first and command-first interleavings of
+  A-403 / B-403 / A-grant / B-grant / A-retry), deadline while waiting (no grant), logout while waiting, dispose while
+  waiting, logout during the in-lane grant. The `strictCsrfApi` fake now models one CSRF cookie (a grant or rotation
+  invalidates every other token).
+- `test/player-session-account.test.mjs` — 2 new tests (R21 rename + refresh retention, P18 changePassword clearing);
+  R1, R18 and P16 now expect the confirmed name in state (their claims — cancelled operations publish nothing — are
+  unchanged); R11 also asserts that another player's state never takes the renamed name.
+- `test/types.ts` — typed `csrfExchange`, `displayName`, `email`; `@ts-expect-error` for `realtime.csrfExchange`.
+- `README.md` — "Ticket CSRF şeridi" and "Oturum profil alanları" paragraphs, `rename`/`changePassword` bullets, deadline
+  bullet, release example `v0.1.8`.
+- `package.json`, `package-lock.json` — 0.1.8 (root version fields only).
+- `docs/specs/SPEC-0370-session-integrity.md`, `MEMORY.md` — spec and memory entry.
+
+### Verification
+
+Local only (2026-10-17, Node 22.23.3, every command under
+`systemd-run --user --scope --quiet -p MemoryMax=6G -p MemorySwapMax=256M`):
+
+- Red first, against the 0.1.7 source (`eb95d45`) with the new tests: 247 tests, 9 failed — both lane-ordering tests,
+  the deadline-while-waiting test, the four profile tests, R21, P18 and the updated R1. Six new tests already passed as
+  regression guards: 403 → retry and 403×2 (SPEC-0362 already retried a ticket 403 once, without the lock), 401, both
+  standalone tests and logout clearing. `npm run typecheck` failed with 4 errors (`RealtimeCsrfExchange`,
+  `csrfExchange`, `displayName`, `email`).
+- `npm run build` — PASS
+- `npm run typecheck` — PASS
+- `npm test` — 253/253 (233 + 20 new)
+- `npm run test:browser` — 33 Chromium assertions
+- `npm run test:browser:generic:owned` — 2 profiles, 2 owned gateways, 6 assertions/profile
+- `npm run check:bundle` — PASS: `dist/player.js` 100,181 B minified / 28,122 B gzip (gzip budget 102,400; was
+  99,265 / 27,810), `dist/realtime.js` 48,106 / 14,083 (was 47,945 / 14,019)
+- `git diff --check` — clean
+- Mutation checks on the sources (rebuilt, full Node suite, restored byte-for-byte afterwards), 16/16 killed: lock
+  removed from the ticket exchange → 3 tests; 403 retry removed → 3; 401 retried → 1; rotated token adopted after the
+  lock is released → 1; `send` fetches after the deadline → 1; hook ignored → 7; standalone `refreshCsrfToken` retry
+  removed → 1; no refresh retention → 2; retention ignores the player id → 1; no clearing on `signedOut` → 2 (logout,
+  P18); email control-character check dropped → 1; displayName not validated → 2; `email: null` dropped → 3; `rename`
+  does not update the state → 4; `rename` publishes an unchanged name → 1; `rename` drops the email from the profile → 1.
+  Two of them (hook ignored, standalone retry removed) were first rejected by the compiler and rerun as compilable
+  variants.
+- Review follow-up (same day, code review: no blockers, one MEDIUM, three LOW). Red first: against the pre-fix source
+  the 6 new tests fail 5 — both two-client interleavings end with the reviewer's second `403 csrf_rejected` (ticket or
+  command), the waiting deadline sends a `GET /v1/auth/csrf`, and both logout tests send the ticket; the dispose test is
+  a regression guard. Green: 253/253. Mutation checks (full suite, `--test-timeout=30000`, sources restored), 9/9
+  killed: grant and resend split into two lock sections in the hook → ticket-first test; same in `#mutation` →
+  command-first test; no in-lane deadline check → waiting-deadline test; no in-lane scope check → both logout tests; no
+  post-grant check → logout-during-grant test; token not cleared on the hook retry → 5; token not cleared on the
+  `#mutation` retry → 9 (incl. R2, R3, R19, P3, T1); lock removed → 9 plus a 30 s file timeout; 401 retried → 1.
+
 ## [0.1.7] — 2026-10-16
 
 **Change ID:** CHG-0369 (Open Play SPEC-0146 D1–D4, task T2: realtime strict input pipelining)

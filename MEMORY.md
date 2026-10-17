@@ -1,5 +1,15 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0370 / SPEC-0370 (2026-10-17):** 0.1.8 ready locally on `feat/session-integrity` (Open Play SPEC-0147 D1 + D3,
+  T6): the realtime ticket runs in the player's CSRF mutation lane through `RealtimeClientOptions.csrfExchange` (shared
+  origin lock, rotated token adopted before release, single 403 retry, no 401 retry, deadline-bounded), replacing the
+  unlocked SPEC-0362 PlayerClient wiring (standalone `getCsrfToken`/`refreshCsrfToken` unchanged); `AuthenticatedSession`
+  gains `displayName`/`email` from `GET /v1/auth/session` (kept for the same player when omitted/malformed, cleared on
+  `signedOut`, `rename` writes the confirmed name). Local gates green (253/253, incl. the code review fixes: atomic 403 recovery, in-lane deadline/scope checks). Commit hash, push, tag and publish belong
+  to the main session. → CHG-0370
+  - Depends on the Open Play server adding `displayName`/`email` to `SessionDto`; until then the fields stay absent and
+    only `rename` fills `displayName`.
+
 - **CHG-0369 / SPEC-0369 (2026-10-16):** 0.1.7 ready locally on `feat/realtime-input-pipelining` (Open Play
   SPEC-0146 T2): strict input pipelining — `RealtimeClientOptions.maxPendingInputs` (1..8, default 4, capped by
   descriptor `burst`), client token bucket from descriptor `ratePerSecond`/`burst`, refusals before `inputSeq`, and
@@ -61,4 +71,4 @@
   typecheck, Node test, Chromium browser runtime test, bundle verification and publish.
 - RouteRush still consumes its pinned `@open-play/sdk` vendor tarball. Consumer
   migration is intentionally a separate compatibility change.
-- Son iş: `SPEC-0369` realtime strict input pipelining → `CHG-0369` (branch `feat/realtime-input-pipelining`).
+- Son iş: `SPEC-0370` oturum bütünlüğü (ticket CSRF şeridi + oturum profil alanları) → `CHG-0370` (branch `feat/session-integrity`).

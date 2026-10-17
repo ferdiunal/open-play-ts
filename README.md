@@ -130,6 +130,10 @@ await browser.dispose();
 
 `scene.resume()` aynı subscription'ı tekrar bağlar; reconnect sırasında ticket yenilenir, cursor/epoch ve full snapshot bariyeri SDK tarafından yönetilir. Leave edilen subscription'a 30 sn içinde gelen geç frame sessizce düşer; bilinmeyen subscription id'si ve protokol ihlali tüm subscription'ları `stale` yapıp soketi `4002` ile kapatır. Durable event sırası tekdüze olmalıdır ama ardışık olmak zorunda değildir (host yalnız modülün ilan ettiği tipleri iletir). Latest state microtask içinde coalesce edilebilir; strict input replay edilmez, signal best-effort'tur. `example`, `primary`, `id` ve `moduleId` burada yalnızca nötr örneklerdir; gerçek adlar consumer'ın generated plugin artifact'ından gelir.
 
+**Ticket CSRF şeridi (SPEC-0370, Open Play SPEC-0147 D1).** Strict CSRF token'ı tek kullanımlıktır. `PlayerClient`, realtime ticket isteğini (`POST /v1/realtime/tickets`) mutation'larla aynı origin kilidinde gönderir: ticket ve eşzamanlı bir command aynı token'ı asla birlikte harcamaz, ticket yanıtının döndürdüğü `x-csrf-token` kilit bırakılmadan benimsenir. Ticket 403 alırsa SDK aynı kilit bölümünde token'ı temizler, `GET /v1/auth/csrf` ile taze grant alır ve ticket'ı tam bir kez yeniden gönderir; grant ile yeniden gönderim arasına başka sekmenin grant'i girip tek CSRF çerezini değiştiremez. Her mutation'ın 403 kurtarması da aynı biçimde tek kilit bölümündedir. Oyuncu oturumu `authenticated` kalır. İkinci 403 ve her 401 gerçek kimlik reddidir: realtime ve oturum `reauthRequired` olur, 401 hiç yeniden denenmez. Çağıran, şerit beklemesi dahil `authTimeoutMs` içinde sonuç alır; deadline dolarsa `Timeout` olur ve oturum düşmez. Kilit alındığında, grant'ten ve ticket'tan önce deadline ve oturum scope'u denetlenir: deadline dolmuş ya da çıkış, yenileme veya `dispose` ile scope değişmişse ne grant ne ticket isteği gönderilir. Deadline'dan önce başlamış bir grant isteği kendi istek deadline'ıyla biter; ardından ticket gönderilmez. Bu kanca (`RealtimeClientOptions.csrfExchange`) PlayerClient'a aittir ve `createPlayerClient({ realtime })` ile verilemez; 0.1.7'ye kadar PlayerClient'ın kullandığı kilitsiz `getCsrfToken`/`refreshCsrfToken` yolunun (SPEC-0362) yerini alır. Bağımsız `RealtimeClient` kullanımı `getCsrfToken`/`refreshCsrfToken`/`onCsrfToken` ile eski davranışı korur (kilit yok; `refreshCsrfToken` verilmişse tek 403 yeniden denemesi).
+
+**Oturum profil alanları (SPEC-0370, Open Play SPEC-0147 D3).** `AuthenticatedSession` isteğe bağlı `displayName?: string` ve `email?: string | null` taşır; değerler `GET /v1/auth/session` yanıtının `displayName` ve `email` alanlarından `restore`, e-posta giriş/kayıt, misafir girişi, `upgradeGuest` ve OAuth tamamlama sonrası doldurulur (misafir/e-postasız hesapta `email: null`). Başarılı `rename` adı aynı state'e yazar; `generation` değişmez, yeni oturum `generation` ile ayırt edilir. Bozuk değer (yanlış tip, `displayName` 1..256 veya `email` 3..320 karakter dışı, kontrol karakteri) yok sayılır, oturum düşmez. Alan yoksa veya bozuksa aynı oyuncunun son geçerli değeri korunur (ör. `refresh`); başka oyuncuya ve `logout`/`changePassword`/`signedOut` sonrasına taşınmaz. E-posta yalnız oyuncunun kendi UI'ı içindir; log'a/telemetriye yazmayın.
+
 **Strict input pipelining (Open Play SPEC-0146).** Subscription başına ACK beklemeden en çok `maxPendingInputs` strict input uçuşta olabilir (`createPlayerClient({ realtime: { maxPendingInputs } })` veya `RealtimeClientOptions`; tamsayı 1..8, varsayılan 4, aralık dışı değer `Configuration` hatası). Etkin derinlik `min(maxPendingInputs, descriptor.burst)`'tür. Input descriptor'ı `ratePerSecond` ve `burst` taşıyorsa SDK subscription başına bir istemci token bucket'ı uygular: kapasite `max(1, burst − ceil(ratePerSecond / 2))` (sunucunun bucket'ından 0,5 s daha sıkı), dolum `ratePerSecond` token/s, (yeniden) join'de dolu, zaman enjekte `clock`'tan. Pencere doluysa, token yoksa ya da soket tamponu doluysa `input.send` sıra numarası harcamadan `Backpressure` ile reddeder; bu desync değildir, consumer o tick'i atlar. Frame sokete verilmeden oluşan diğer yerel hatalar da (codec veya frame boyutu `Contract`, soket gönderim hatası) sırayı ve bucket token'ını geri verir: sonraki input aynı `inputSeq`'i taşır, sunucuda sıra boşluğu ve resync oluşmaz. Saat geri adım atarsa (varsayılan `Date.now()`) bucket o adımda dolmaz ama donmaz da; dolum sonraki ilerlemeyle hemen sürer. Uçuştaki bir input sunucuda CAS öncesi reddedilirse (ör. `CapacityExceeded`) yalnız o input reddedilir; sonraki input'ların `ResyncRequired` ACK'leri tek bir full resync'e dönüşür, aynı boşluğun diğer ACK/hataları sonucuyla kapanır ve ikinci resync açmaz. Resync'in kendisi başarısız olursa subscription yine `stale` olur. `maxPendingInputs: 1` eski "ACK gelmeden ikinci input yok" davranışıdır.
 
 `CommandHandle.lookup()` sonucu oyun-bağımsız bir `committed | pending | rejected | notFound | expired` discriminated union'dır. `committed` response schema ile decode edilir; `pending`, `rejected` ve `expired` aynı command'ı tekrar göndermez. `notFound`, backend B3 sözleşmesi exact-key replay'e izin veriyorsa yalnız aynı idempotency key ile `resume()` kapısını açar. Gerçek result endpoint'i descriptor'ın `resultPath` alanından generated binding ile gelir; SDK consumer endpoint'i uydurmaz.
@@ -217,6 +221,7 @@ import { CrxError, ErrorKind } from '@ferdiunal/open-play-ts';
 // Ham ad gönderilir; NFC, kırpma, boşluk tekleme ve 2..24 karakter kuralı sunucudadır.
 const { displayName } = await client.session.rename({ displayName: input.value });
 renderDisplayName(displayName); // yalnız sunucunun döndürdüğü normalize adı gösterin
+// Aynı ad `client.session.state.displayName`'e de yazılır; abonelere yeni state bir kez bildirilir.
 
 try {
   await client.session.changePassword({ currentPassword, newPassword });
@@ -230,15 +235,19 @@ try {
 }
 ```
 
-- **`rename`:** Session state nesnesi, generation, plugin binding'leri ve realtime değişmez; SDK adı
-  saklamaz. Aynı ad sunucuda no-op'tur, tekrar çağrı güvenlidir. 400 (ad kuralı), 422, 429 (saatte 10
+- **`rename`:** Başarıda sunucunun döndürdüğü ad aynı oyuncunun state'ine `displayName` olarak yazılır ve
+  dinleyiciler bir kez bildirilir (ad değişmediyse yeni state yayınlanmaz; SPEC-0370). Scope, generation,
+  plugin binding'leri ve realtime değişmez; SDK adı normalize etmez. Bu bildirim `generation`'ı korur:
+  dinleyici yeni bir oturumu (giriş, `refresh`, `restore`) yalnız ad değişiminden `generation` farkıyla ayırt eder. Aynı ad sunucuda no-op'tur, tekrar
+  çağrı güvenlidir. 400 (ad kuralı), 422, 429 (saatte 10
   değişiklik) ve 5xx `Http` + `status`; 401 `Auth` ve state `reauthRequired` (isteği gönderen session
   hâlâ güncelse); POST gönderildikten sonra yanıt kaybı, timeout veya iptal `UnknownOutcome`
   (`deliveryState: 'uncertain'`, SDK tekrar göndermez); 200 dışındaki 2xx `Contract`. Yanıt geldiğinde
   state artık aynı oyuncu için `authenticated` değilse (başka oyuncu ya da aynı oyuncunun uçuştaki
   `refresh`/`restore`'u) `ScopeChanged`; ad sunucuda kaydedilmiş olabilir, aynı adla tekrar no-op'tur.
 - **`changePassword`:** Başarı (204) `logout` ile aynı geçiştir: generation +1, eski scope'un plugin
-  binding'leri ve realtime'ı fence'lenir, CSRF token'ı temizlenir, `{ status: 'signedOut' }` döner.
+  binding'leri ve realtime'ı fence'lenir, CSRF token'ı ve oturumun `displayName`/`email` değerleri
+  temizlenir, `{ status: 'signedOut' }` döner.
   Mevcut parola reddi (veya guest/OAuth-only hesap) `Http` 403 + `reason: 'current_password_rejected'`
   olur ve state değişmez; yeni parola politikası (8..128) `Http` 400'dür. 401 `Auth` + `reauthRequired`
   (isteği gönderen session hâlâ güncelse). POST gönderildikten sonra 5xx, yanıt kaybı, timeout, iptal
@@ -303,7 +312,7 @@ Journal yalnız payload policy izin veriyorsa canonical request taşır; sensiti
 - HTTPS zorunlu; yerel geliştirmede localhost/127.0.0.1/[::1] HTTP. URL credentials/query/fragment, dot-segment path ve header injection reddedilir.
 - Redirect `error`, credentials `omit`, cache `no-store`, referrer `no-referrer`. API key sadece Authorization'dadır; error/private debug gösteriminde yoktur.
 - Retry yalnız okuma GET ve **gerçekten verilmiş aynı Idempotency-Key** ile command içindir. Payload/URL/header ilk fetch'ten önce kopyalanır; denemeler arasında değişmez.
-- Geçici 408/429/500/502/503/504 ve güvenli işlemde ağ hatası sınırlı exponential backoff'a girer. Retry-After toplam deadline içindedir. **409/422 tekrar edilmez.** Create/delete/rule/webhook yazımı otomatik tekrarlanmaz; kayıp cevapta kör create tekrarı yapmayın. Realtime ticket isteği ve response-body/CSRF bekleyişi de 5 saniyeyi aşmayan injected auth deadline ile sınırlıdır.
+- Geçici 408/429/500/502/503/504 ve güvenli işlemde ağ hatası sınırlı exponential backoff'a girer. Retry-After toplam deadline içindedir. **409/422 tekrar edilmez.** Create/delete/rule/webhook yazımı otomatik tekrarlanmaz; kayıp cevapta kör create tekrarı yapmayın. Realtime ticket'ını bekleyen çağıran, response-body/CSRF bekleyişi (PlayerClient'ta CSRF şeridi kilidi, grant ve tek 403 yeniden denemesi dahil) ile birlikte 5 saniyeyi aşmayan injected auth deadline içinde sonuç alır; deadline'da `Timeout` olur. Başlamış bir grant isteği kendi istek deadline'ıyla biter, deadline'dan sonra ticket gönderilmez.
 - Rollback hedefi **1..<current** olmalıdır; create yanıtı version=0 olduğundan geçerli hedef değildir. SDK bu domain kuralını sunucudan değiştirmez; geçersiz hedef HTTP 400, geçerli rollback yeni event ve ileri versiyon üretir.
 - If-Match backend gibi nonnegative i64 decimal/quoted decimal'dir. Rollback backend'de bu başlığı parse eder ama kendi version pin'ini kullanır; SDK davranışı değiştirmez.
 - CrxError: `kind`, `status`, `attempts`, `code`, `reason`; non-2xx `application/json` gövdesi (≤ 4 KiB) yalnız `code` ve `reason` alanları `^[A-Za-z0-9._:-]{1,128}$` desenine uyuyorsa okunur (örn. plugin reddi `{ code: 'unprocessable', reason: 'insufficient_balance' }`). HTTP hata metni (`message`), fetch cause, ham response body ve credentials dışarı verilmez; gövde okunamazsa `code`/`reason` `null` kalır. 204 sonucu `undefined`'dır. Caller abort reason'ı taşınmaz.
@@ -370,5 +379,5 @@ Generated model/operation/schema/API/pin dosyaları `src/generated` içindedir, 
 Paket sürümü `package.json` içindeki semantik sürümdür. Release tag'i aynı sürümün başına `v` eklenmiş biçimde oluşturulur; Actions tag'i doğrular, build/typecheck/test/bundle kapılarını çalıştırır ve `GITHUB_TOKEN` ile GitHub Packages'a yayımlar.
 
 ```bash
-gh release create v0.1.7 --repo ferdiunal/open-play-ts --target main --generate-notes
+gh release create v0.1.8 --repo ferdiunal/open-play-ts --target main --generate-notes
 ```
