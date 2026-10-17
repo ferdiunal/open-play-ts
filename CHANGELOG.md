@@ -1,5 +1,75 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.9] — 2026-10-17
+
+**Change ID:** CHG-0371 (Open Play SPEC-0148 S1b, K20 / CHG-0522: realtime state keep-alive and retention)
+**Spec:** `docs/specs/SPEC-0371-plugin-state-keepalive.md`
+**Commit:** `c739558`
+
+Realtime module definitions in a plugin artifact may now carry the two optional fields the Rust host added in Open Play
+CHG-0522: `stateKeepalive` (new type `PluginStateKeepalive = "input_only" | "lease_heartbeat"`, the Rust
+`RealtimeStateKeepalive` serde wire names) and `stateRetentionMs` (how long the host keeps the state after the connection
+closes). `PluginModuleDefinition` (and through it `TypedPluginModule`) types both fields; `./player` re-exports
+`PluginStateKeepalive` next to the other plugin types. `createPluginBinding` (and so `generatePluginBinding`) checks them like
+Rust's `RealtimeModuleDescriptor::validate_state_keepalive`: an unknown name (also the Rust variant name `LeaseHeartbeat`, or
+`null`), a retention that is not a safe integer or lies outside `stateTtlMs..=900 000` (new internal
+`MAX_STATE_RETENTION_MS`, Rust `MAX_REALTIME_STATE_RETENTION_MS`), or `lease_heartbeat` on a module without a state message
+fails with `CrxError(Codegen)`. A present field is copied into the frozen `binding.modules.<name>`; an absent one stays absent
+(Rust does not write its defaults). `stateTtlMs` keeps its meaning (lease/membership TTL) and its `1..=300 000` bound.
+Schema hash, codec and wire format are unchanged; the realtime client does not read the fields (keep-alive is server side).
+0.1.8 already accepted such an artifact (module definitions have no key allowlist) but dropped the fields from the binding and
+did not validate them; 0.1.9 rejects an artifact with invalid K20 values that 0.1.8 let through. For the same artifact the
+generated binding source is byte-identical between 0.1.8 and 0.1.9, because the canonical artifact JSON embedded in it already
+carried the fields. The source is the Open Play repo copy at `a2f29a5` (`src/plugin.ts`, `src/player.ts` identical apart from
+the existing comment differences).
+
+**Anlatı:** Open Play host'u street state'ini lease heartbeat'iyle canlı tutup bağlantı kapandıktan sonra 10 dk saklamak için
+modül tanımına iki alan ekledi. SDK'nın repo kopyasındaki karşılığını buraya birebir taşıdım: alanlar tiplendi, Rust'la aynı
+sınırlarla doğrulanıyor ve binding'e geçiyor; sürüm 0.1.9. Testi ürün artefaktı yerine generic fixture'a uyarladım; ürün
+artefaktına bağlı Open Play değişikliklerini (1.38.0 binding'i, sürüm kapısı testi, iki oyunlu örnek, ürün hash'i) bu paket
+SPEC-0363 gereği taşımadığı için bilerek almadım. Push, tag, PR ve yayın yapılmadı.
+
+### Affected files
+
+- `src/plugin.ts` — `PluginStateKeepalive`, `MAX_STATE_RETENTION_MS`, `PluginModuleDefinition.stateKeepalive?` /
+  `stateRetentionMs?`, `validateStateKeepalive` (called from `validateModule`), `buildModules` passthrough.
+- `src/player.ts` — `PluginStateKeepalive` type re-export.
+- `test/plugin-state-keepalive.test.mjs` — new, 3 tests: the Open Play copy adapted to the generic fixture (`primary` module
+  with `lease_heartbeat` + 600 000 ms instead of the product artifact): passthrough and freeze, untouched modules stay without
+  fields, codegen round trip, explicit `input_only`, fail-closed bounds.
+- `test/types.ts` — `PluginStateKeepalive` imported from `./player`, typed `stateKeepalive`/`stateRetentionMs` reads,
+  `@ts-expect-error` for the Rust variant name.
+- `README.md` — release example `v0.1.9`.
+- `package.json`, `package-lock.json` — 0.1.9 (root version fields only).
+- `docs/specs/SPEC-0371-plugin-state-keepalive.md`, `MEMORY.md` — spec and memory entry.
+
+### Verification
+
+Local only (2026-10-17, Node 22.23.3, npm 10.9.9, every command under
+`systemd-run --user --scope --quiet -p MemoryMax=6G -p MemorySwapMax=256M nice -n 10`). Hosted CI and publish were not run.
+
+- Red first, against the 0.1.8 source (`origin/main` `9e95a21`, exported to a temporary directory, built) with the new tests:
+  the new test file fails 3/3 (the binding drops `stateKeepalive`/`stateRetentionMs`, an explicit `input_only` is dropped, an
+  unknown keep-alive is accepted); `npm run typecheck` fails with 4 errors (missing `PluginStateKeepalive` export, two missing
+  properties, unused `@ts-expect-error`).
+- The publish.yml steps before `npm publish`, in order: `npm ci --ignore-scripts --no-audit --no-fund` — PASS; tag check with
+  `GITHUB_REF_NAME=v0.1.9` (`tag_version` = `package.json` version) — PASS; CHANGELOG release-notes extraction for
+  `## [0.1.9]` — PASS (non-empty); `npm run build` — PASS; `npm run typecheck` — PASS; `npm test` — 256/256 (253 + 3 new);
+  `npm run test:browser` — 33 Chromium assertions; `npm run test:browser:generic:owned` — 2 profiles, 2 owned gateways,
+  6 assertions/profile; `npm run check:bundle` — PASS: `dist/player.js` 100,665 B minified / 28,247 B gzip (gzip budget
+  102,400; was 100,181 / 28,122), `dist/realtime.js` 48,106 / 14,083 (unchanged). `npm publish` was not run.
+- `git diff --cached --check` over the staged change (new files included) — clean; no TODO/FIXME/skip/only marker in the
+  added lines. `npm pack --ignore-scripts --dry-run` — `ferdiunal-open-play-ts-0.1.9.tgz`, 127 files.
+- Mutation checks on `src/plugin.ts` (rebuilt, full Node suite, restored byte-for-byte afterwards), 10/10 killed: validation
+  call removed, unknown keep-alive accepted, `lease_heartbeat` without state accepted, safe-integer check dropped, lower bound
+  `<` → `<=`, lower bound dropped, ceiling 15 → 16 min, ceiling `>` → `>=` → the fail-closed test each; `stateKeepalive` not
+  passed through → 2 tests; `stateRetentionMs` not passed through → 1. Two of them (validation call removed, safe-integer check
+  dropped) were first rejected by the compiler and rerun as compilable variants.
+- Consumer probe (temporary directory, not part of the suite): Open Play's real 1.38.0 artifact (`a2f29a5`, schema
+  `17bfd112…`, and `319f37f`, schema `2e7f2cb9…`) binds under both the 0.1.8 and the 0.1.9 build; only 0.1.9 exposes
+  `modules.street.stateKeepalive`/`stateRetentionMs`. `generatePluginBinding` output is byte-identical between the two builds
+  and, apart from the package import specifier, identical to Open Play's checked-in generated binding at `a2f29a5`.
+
 ## [0.1.8] — 2026-10-17
 
 **Change ID:** CHG-0370 (Open Play SPEC-0147 D1 + D3, task T6: session integrity)

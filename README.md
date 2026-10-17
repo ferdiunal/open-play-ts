@@ -379,5 +379,5 @@ Generated model/operation/schema/API/pin dosyaları `src/generated` içindedir, 
 Paket sürümü `package.json` içindeki semantik sürümdür. Release tag'i aynı sürümün başına `v` eklenmiş biçimde oluşturulur; Actions tag'i doğrular, build/typecheck/test/bundle kapılarını çalıştırır ve `GITHUB_TOKEN` ile GitHub Packages'a yayımlar.
 
 ```bash
-gh release create v0.1.8 --repo ferdiunal/open-play-ts --target main --generate-notes
+gh release create v0.1.9 --repo ferdiunal/open-play-ts --target main --generate-notes
 ```

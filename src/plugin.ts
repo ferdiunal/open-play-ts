@@ -39,6 +39,16 @@ export type PluginInterestPolicy = "player_self" | "authorized_room" | "authoriz
 /** Strict input sequence kabul politikası. */
 export type PluginSequencePolicy = "strict" | "latest";
 
+/**
+ * Realtime state anahtarını neyin canlı tuttuğu (SPEC-0148 K20). Rust `RealtimeStateKeepalive` serde tel adlarıdır:
+ * `input_only` (varsayılan; state yalnız kabul edilen girdiyle tazelenir) ve `lease_heartbeat` (sunucunun lease
+ * heartbeat'i state'i de saklama süresine tazeler; yalnız state'i olan modülde geçerlidir).
+ */
+export type PluginStateKeepalive = "input_only" | "lease_heartbeat";
+
+/** Host'un state saklama tavanı (ms; Rust `MAX_REALTIME_STATE_RETENTION_MS`, SPEC-0148 K20). */
+const MAX_STATE_RETENTION_MS = 15 * 60 * 1_000;
+
 /** JSON Schema'nın SDK tarafından fail-closed kabul edilen alt kümesi. */
 export type PluginSchema =
   | { readonly $ref: string }
@@ -137,6 +147,13 @@ export interface PluginModuleDefinition {
   readonly stateTtlMs: number;
   /** Input sequence kabul politikası. */
   readonly sequencePolicy: PluginSequencePolicy;
+  /** State'i neyin canlı tuttuğu (SPEC-0148 K20); yoksa `input_only`. Rust varsayılanı artefakta yazmaz. */
+  readonly stateKeepalive?: PluginStateKeepalive;
+  /**
+   * Bağlantı kapandıktan sonra state'in saklandığı süre (ms, SPEC-0148 K20); yoksa state `stateTtlMs` kadar yaşar.
+   * Sınır: `stateTtlMs ≤ değer ≤ 900 000`. Lease ve üyelik TTL'i değişmez.
+   */
+  readonly stateRetentionMs?: number;
 }
 
 /** Rust export'undan tüketilen exact plugin artifact formatı. */
@@ -1378,6 +1395,7 @@ function validateModule(pluginId: string, module: PluginModuleDefinition, schema
     "interest_set",
   ].includes(module.interestPolicy) || !["strict", "latest"].includes(module.sequencePolicy) ||
       !Number.isSafeInteger(module.stateTtlMs) || module.stateTtlMs < 1 || module.stateTtlMs > 5 * 60 * 1_000) throw codegenError();
+  validateStateKeepalive(module);
   if (module.events !== undefined && !isPlainRecord(module.events)) throw codegenError();
   if (module.signals !== undefined && !isPlainRecord(module.signals)) throw codegenError();
   for (const [name] of Object.entries(module.events ?? {})) if (!IDENTIFIER.test(name)) throw codegenError();
@@ -1395,6 +1413,18 @@ function validateModule(pluginId: string, module: PluginModuleDefinition, schema
   if (module.authorityMode === "server_authoritative" && (module.input === undefined || module.state === undefined)) throw codegenError();
   if (module.deliveryClass === "ephemeral_snapshot" && module.state === undefined) throw codegenError();
   if (module.deliveryClass === "ephemeral_signal" && (module.state !== undefined || Object.keys(module.events ?? {}).length === 0)) throw codegenError();
+}
+
+/**
+ * Rust `RealtimeModuleDescriptor::validate_state_keepalive` kuralının SDK eşi (SPEC-0148 K20).
+ * @throws CrxError(Codegen) Bilinmeyen keep-alive, tamsayı olmayan ya da `stateTtlMs..=900 000` dışı saklama veya
+ * state mesajı olmayan modülde `lease_heartbeat`.
+ */
+function validateStateKeepalive(module: PluginModuleDefinition): void {
+  if (Object.hasOwn(module, "stateKeepalive") && module.stateKeepalive !== "input_only" && module.stateKeepalive !== "lease_heartbeat") throw codegenError();
+  if (module.stateKeepalive === "lease_heartbeat" && module.state === undefined) throw codegenError();
+  if (Object.hasOwn(module, "stateRetentionMs") &&
+      (!Number.isSafeInteger(module.stateRetentionMs) || (module.stateRetentionMs as number) < module.stateTtlMs || (module.stateRetentionMs as number) > MAX_STATE_RETENTION_MS)) throw codegenError();
 }
 
 function validateMessage(pluginId: string, moduleId: string, descriptor: PluginMessageDefinition, expected: PluginMessageDefinition["delivery"] | undefined, schemas: Readonly<Record<string, PluginSchema>>): void {
@@ -1449,6 +1479,8 @@ function buildModules(pluginId: string, input: Readonly<Record<string, PluginMod
       interestPolicy: module.interestPolicy,
       stateTtlMs: module.stateTtlMs,
       sequencePolicy: module.sequencePolicy,
+      ...(module.stateKeepalive === undefined ? {} : { stateKeepalive: module.stateKeepalive }),
+      ...(module.stateRetentionMs === undefined ? {} : { stateRetentionMs: module.stateRetentionMs }),
       codec,
       ...(module.input === undefined ? {} : { input: message(module.input) }),
       ...(module.state === undefined ? {} : { state: message(module.state) }),

@@ -8,8 +8,8 @@ import {
   type RenameResult,
   type SessionState,
 } from '../src/index.js';
-import type { AuthenticatedSession, PlayerClient, PlayerClientOptions } from '../src/player.js';
-import type { BoundCommandMap, BoundQueryMap, PluginCommandDefinition, PluginQueryDefinition, PublicBoundQueryMap } from '../src/plugin.js';
+import type { AuthenticatedSession, PlayerClient, PlayerClientOptions, PluginStateKeepalive } from '../src/player.js';
+import type { BoundCommandMap, BoundQueryMap, PluginCommandDefinition, PluginModuleDefinition, PluginQueryDefinition, PublicBoundQueryMap } from '../src/plugin.js';
 import type { CommandLookupResult, PluginCommandAttempt, PluginLogicalCommandExecutor, PluginRequestExecutor } from '../src/plugin.js';
 import type { GameClient, PluginCompatibilityPin } from '../src/game.js';
 import {
@@ -140,3 +140,13 @@ void shownEmail;
 declare const playerOptions: PlayerClientOptions;
 // @ts-expect-error PlayerClient owns the ticket CSRF lane; callers cannot replace it
 void playerOptions.realtime?.csrfExchange;
+
+// SPEC-0371 (Open Play SPEC-0148 S1b, K20): realtime module state keep-alive and retention fields.
+declare const moduleDefinition: PluginModuleDefinition;
+const stateKeepalive: PluginStateKeepalive | undefined = moduleDefinition.stateKeepalive;
+const stateRetentionMs: number | undefined = moduleDefinition.stateRetentionMs;
+void stateKeepalive;
+void stateRetentionMs;
+// @ts-expect-error keep-alive uses the serde wire name, not the Rust variant name
+const variantKeepalive: PluginStateKeepalive = 'LeaseHeartbeat';
+void variantKeepalive;
