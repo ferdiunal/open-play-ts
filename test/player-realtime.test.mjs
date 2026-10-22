@@ -2714,3 +2714,51 @@ test('logout forgets the profile so a later session of the same player does not 
   assert.ok(!('email' in again));
   await client.dispose();
 });
+
+/* SPEC-0373: yeniden bağlanma merdiveni seçeneği ve son soket kapanışının güvenli özeti */
+test('reconnectBaseMs shortens the first retry and keeps the ×2 ladder; default stays 1000 ms', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, random: () => 0, maxReconnectAttempts: 3, reconnectBaseMs: 250 });
+  const socket = await openRealtime(realtime);
+  const count = FakeWebSocket.instances.length;
+  socket.close(1006, 'network lost');
+  assert.equal(realtime.state.status, 'backoff');
+  assert.equal(realtime.state.attempt, 1);
+  clock.advance(249); await tick(); await tick();
+  assert.equal(FakeWebSocket.instances.length, count, 'no retry before 250 ms');
+  clock.advance(1); await tick(); await tick();
+  assert.equal(FakeWebSocket.instances.length, count + 1, 'first retry at 250 ms');
+  FakeWebSocket.instances.at(-1).close(1006, 'still down');     // 2. deneme: 500 ms
+  assert.equal(realtime.state.attempt, 2);
+  clock.advance(499); await tick(); await tick();
+  assert.equal(FakeWebSocket.instances.length, count + 1, 'second retry waits 500 ms');
+  clock.advance(1); await tick(); await tick();
+  assert.equal(FakeWebSocket.instances.length, count + 2);
+  await realtime.close();
+  assert.throws(() => new RealtimeClient({ ...realtimeOptions(current, fetch), reconnectBaseMs: 50 }), (error) => error instanceof CrxError && error.kind === ErrorKind.Configuration);
+  assert.throws(() => new RealtimeClient({ ...realtimeOptions(current, fetch), reconnectBaseMs: 10_001 }), (error) => error instanceof CrxError && error.kind === ErrorKind.Configuration);
+});
+
+test('lastClose carries the remote close code and a bounded, control-free reason; null before any close', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, random: () => 0, maxReconnectAttempts: 2 });
+  assert.equal(realtime.lastClose, null);
+  const socket = await openRealtime(realtime);
+  socket.close(1006, 'network lost');
+  assert.deepEqual(realtime.lastClose, { code: 1006, reason: 'network lost', wasClean: null, local: false });
+  clock.advance(1000); await tick(); await tick();
+  const reconnected = FakeWebSocket.instances.at(-1);
+  reconnected.close(4000, `x\u0001${'y'.repeat(300)}`);
+  const second = realtime.lastClose;
+  assert.equal(second.code, 4000);
+  assert.equal(second.reason.length, 120);
+  assert.ok(!second.reason.includes('\u0001'));
+  assert.equal(second.local, false);
+  await realtime.close();
+});
