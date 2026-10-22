@@ -2,7 +2,7 @@
 
 ## Durum
 
-uygulandı — 2026-10-22 (`CHG-0372`; yerel release kapısı yeşil, 289/289). Push, tag, PR ve yayın ana oturumdadır; hosted CI ve
+uygulandı — 2026-10-22 (`CHG-0372`; yerel release kapısı yeşil, 299/299). Push, tag, PR ve yayın ana oturumdadır; hosted CI ve
 yayın kanıtı bu spec'in iddiası değildir.
 
 **Kaynak karar:** Open Play `docs/specs/SPEC-0159-*.md` S2 (Open Play `CHG-0580`), K8g (misafir bootstrap yeteneğinin saklanması),
@@ -34,7 +34,17 @@ parola (ya da reddedilen bootstrap sırrı) ikinci kez denenir. 0.1.10:
   `code: ACCOUNT_BANNED_CODE` olarak döner, saklı sır silinmez, profil unutulur. `banned` terminaldir (`scopeInvalidated` onu
   `reauthRequired`'a çevirmez). `restore` banlı hesapta 401 aldığı için `signedOut` görünür.
 - [x] Kayıtlı hesaba geçişte sır silinir: e-posta girişi/kaydı, başarılı `upgradeGuest`, `logout` (başarı ya da 401; 403 belirsizdir,
-  korunur), `isGuest: false` oturum.
+  korunur), `isGuest: false` oturum. İstisna: `banned` durumundan yapılan `logout` sırrı silmez; aksi halde banlı oyuncu çıkış
+  yapıp yeni misafir açarak banı aşardı (Open Play K9h).
+- [x] Döndürme karşılaştır-ve-değiştirdir (`rotate(rejected)`): sıra içinde depo yeniden okunur; saklı değer reddedilenden farklıysa
+  başka bir sekme çoktan döndürmüştür ve o değer kullanılır (tek misafir). Depo atomik işlem sunmadığından bu en iyi çabadır.
+- [x] Çözülmeyen bir depo oturum açmayı kilitlemez: her asenkron depo işlemi 3 sn ile yarıştırılır, aşımda sahip o istemci için
+  belleğe düşer. `signInGuest` sırrı oturum hattı başlamadan edinir ve beklerken çağrının `timeoutMs` ve `signal` değerine uyar
+  (`Timeout`, `Cancelled`); bu yerel hatalarda oturum durumu değişmez.
+- [x] Eksik `crypto.getRandomValues` `Configuration` hatasıdır ve oturum durumu `reauthRequired`'a düşmez (0.1.9 ile aynı).
+- [x] Depo kapsamı küçük harfli ortam kimliğiyle kurulur (`asEnvironmentId` büyük harfli UUID'yi kabul eder).
+- [x] Ortam `localStorage`'ı yalnız pencere bağlamında (`typeof window !== "undefined"`) kullanılır; süreç genelinde paylaşılan sunucu
+  deposu (Node `--localstorage-file`, Deno) sırrı başka oyuncuların istemcilerine sızdırırdı, SSR'da bellek kalır.
 - [x] Kimlik uçları (`signInEmail`, `signUpEmail`, `signInGuest`, `upgradeGuest`) 403'ü yalnız CSRF reddinde (rotated token yok ve
   `code` yok) taze grant ile bir kez yeniden gönderir; `refresh` ve diğer mutation'ların mevcut tek-yeniden-deneme davranışı
   değişmez.
@@ -55,11 +65,15 @@ parola (ya da reddedilen bootstrap sırrı) ikinci kez denenir. 0.1.10:
 
 - `src/guest-bootstrap.ts` (yeni): depo arayüzü, bellek ve `localStorage` depoları, hata-yutan, sıralı `GuestBootstrapVault`
   (`acquire`, `rotate`, `clear`). Open Play kopyasıyla aynıdır; yalnız atıf satırları bu paketin spec numarasını taşır.
-- `src/player.ts`: `signInGuest`, `upgradeGuest` ve `#emailAuth` ortak `#authenticateWithMutation(path, send, options)` hattına
+- `src/player.ts`: `signInGuest` sırrı hat başlamadan `awaitWithin` ile (çağrının `timeoutMs`/`signal` değeri) edinir;
+  `signInGuest`, `upgradeGuest` ve `#emailAuth` ortak `#authenticateWithMutation(path, send, options)` hattına
   bağlanır (banned eşlemesi tek yerde); `#postGuestBootstrap` sır edinme/döndürme; `IDENTITY_MUTATION` politikası
   (`retryOnlyCsrfRejected`) kimlik uçlarına verilir; `isCsrfRejection` rotated token'a ek olarak makine kodunu da uç kararı sayar;
   `#mutation` `account_banned` 403'ünü hiçbir modda yeniden göndermez; `refresh` aynı eşlemeyi uygular; `#setState`, `#onCoordination`
-  `banned` durumunu ele alır; `logout` ve `#establish` sırrı siler.
+  `banned` durumunu ele alır; `logout` (banlı durum hariç) ve `#establish` sırrı siler.
+- `src/guest-bootstrap.ts`: `rotate(rejected)` karşılaştır-ve-değiştir; `#bounded` asenkron depo işlemini `storeTimeoutMs` ile
+  yarıştırır (kurucuya üçüncü, testlerde kısaltılan parametre); kapsamdaki ortam kimliği küçük harfe çevrilir; `ambientStorage`
+  pencere bağlamı arar.
 - Open Play kopyasından fark: bu pakette gerçek `upgradeGuest`, `rename`, `changePassword` ve `MutationPolicy` zaten var; Open
   Play'in `csrfRejectionOnly` parametresi ve `ENDPOINT_REJECTIONS` kümesi yerine mevcut `retryOnlyCsrfRejected` ve
   `csrfAcceptedFailures` kullanılır. `upgradeGuest` sırrı siler ve kimlik politikasını alır (Open Play'de bu uç kapalı bir
@@ -69,11 +83,14 @@ parola (ya da reddedilen bootstrap sırrı) ikinci kez denenir. 0.1.10:
 
 - [x] T1 `src/guest-bootstrap.ts`, `src/error.ts` (`ACCOUNT_BANNED_CODE`), `src/index.ts` ihracı.
 - [x] T2 `src/player.ts` bağlama (seçenek, durum, ortak kimlik hattı, saklama temizliği, banned, CSRF-yalnız yeniden gönderim).
-- [x] T3 `test/guest-bootstrap.test.mjs` (Open Play kopyasının 29 testi + bu pakete özgü 4 test: `upgradeGuest` temizliği ve
-  kimlik politikası, makine kodlu 403, sign-up/upgrade banned); `test/types.ts` tip sözleşmeleri. Önce 0.1.9 kaynağına karşı kırmızı.
+- [x] T3 `test/guest-bootstrap.test.mjs` (Open Play kopyasının 29 testi + inceleme turunun her iki kopyada ortak 10 testi + bu pakete
+  özgü 4 test: `upgradeGuest` temizliği ve kimlik politikası, makine kodlu 403, sign-up/upgrade banned); `test/types.ts` tip sözleşmeleri. Önce 0.1.9 kaynağına karşı kırmızı.
 - [x] T4 Sürüm 0.1.10 (`package.json`, `package-lock.json` kök alanları), README (saklama ve banned bölümleri, release örneği),
   CHANGELOG `CHG-0372`, MEMORY.
-- [ ] T5 Push, PR, `v0.1.10` tag'i ve yayın (ana oturum).
+- [x] T5 Bağımsız inceleme bulguları (1 orta, 7 düşük): `logout` banlı durumdan sırrı silmez, karşılaştır-ve-değiştir döndürme,
+  depo zaman aşımı ve çağrı bütçesi, eksik CSPRNG'de durum korunur, küçük harfli kapsam, SSR'da ortam deposu yok; README (cross-origin
+  başlık şartı, sıfırlama, XSS ve SSR notları, `banned` kapsamı). Open Play yansısına aynı kod ve test düzeltmeleri.
+- [ ] T6 Push, PR, `v0.1.10` tag'i ve yayın (ana oturum).
 
 ## Test planı
 
@@ -81,8 +98,11 @@ parola (ya da reddedilen bootstrap sırrı) ikinci kez denenir. 0.1.10:
   sır yeniden sunulur; kayıp yanıt sonrası sonraki çağrı aynı misafire ulaşır; origin ve ortam ayrı kapsamdır.
 - Döndürme: depodan gelen sırrın uç 403'ü bir kez siler ve yeni sırla tek yeniden deneme yapar; 401, CSRF katmanı 403'ü ve bu çağrıda
   üretilen sırrın reddi döndürmez; ikinci ret döngü kurmaz.
-- Temizlik: `logout` (başarı, 401 siler; 403 korur), e-posta girişi/kaydı (`is_guest` bildirilmese de), `restore` `isGuest: false`,
-  `upgradeGuest`; `restore` misafirde ya da bilinmeyen `is_guest`'te korur.
+- Temizlik: `logout` (başarı, 401 siler; 403 korur; banlı durumdan çıkış korur), e-posta girişi/kaydı (`is_guest` bildirilmese de),
+  `restore` `isGuest: false`, `upgradeGuest`; `restore` misafirde ya da bilinmeyen `is_guest`'te korur.
+- İnceleme: banlı `logout` sonrası aynı sır yeniden sunulur ve yine `banned`; iki istemci aynı eski sırrla reddedilince tek yeni sırda
+  buluşur; vault karşılaştır-ve-değiştir; hiç yanıt vermeyen ve geç yanıtlayan depo; takılan depoda `timeoutMs` ve iptal, durum
+  değişmez; eksik CSPRNG'de durum nesnesi aynı kalır ve olay yayınlanmaz; büyük harfli ortam kimliği; `window`'suz ortam deposu.
 - Depo dayanıklılığı: erişilemeyen/atan `localStorage`, her çağrıda atan özel depo, async depo sıralaması, bozuk saklı değer;
   `guestBootstrap: false` ortam deposuna dokunmaz; geçersiz seçenek `Configuration`.
 - Gizlilik: ham sır durumda, hatada, JSON ve inspect çıktısında yok.
@@ -91,11 +111,12 @@ parola (ya da reddedilen bootstrap sırrı) ikinci kez denenir. 0.1.10:
   gerçek CSRF reddi tam bir kez taze grant ile yeniden gönderilir.
 - Tip: `banned` durumu, `guestBootstrap` seçeneği (`false`, depo; `true` ve eksik depo derleme hatası), `ACCOUNT_BANNED_CODE` literal tipi.
 - Mutation kontrolleri: saklama, tekrar sunma, döndürme, sır silme kapıları (401, CSRF 403, banned), `signedOut` ikamesi, politika ve
-  temizlik mutantları kırmızı olmalı.
+  temizlik mutantları; inceleme turunda `wasBanned` kaldırma, karşılaştır-ve-değiştir kaldırma, depo ve çağrı zaman aşımı kaldırma,
+  hat içi durum değişimi, küçük harf ve `window` kapısı mutantları kırmızı olmalı.
 
 ## Definition of Done
 
-- [x] `npm ci --ignore-scripts --no-audit --no-fund`, `npm run build`, `npm run typecheck`, `npm test` (289/289),
+- [x] `npm ci --ignore-scripts --no-audit --no-fund`, `npm run build`, `npm run typecheck`, `npm test` (299/299),
   `npm run test:browser`, `npm run test:browser:generic:owned`, `npm run check:bundle`, publish.yml'ın sürüm ve CHANGELOG
   adımları, `npm pack --ignore-scripts --dry-run`, `git diff --cached --check` yeşil (yerel, 2026-10-22).
 - [x] Yeni testler önce kırmızı görüldü; mutation kontrolleri kaydedildi (CHANGELOG `CHG-0372`).

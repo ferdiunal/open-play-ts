@@ -12,6 +12,8 @@
  *
  * Ham sır yalnız bu modülün özel alanlarında ve saklama arka ucunda yaşar; `SessionState`,
  * `CrxError`, JSON ve `util.inspect` çıktısına hiçbir yoldan girmez (SPEC-0372, Open Play SPEC-0159 Invariant 15).
+ * Asenkron bir depo hiç yanıt vermese de oturum açma kilitlenmez: her depo işlemi `STORE_TIMEOUT_MS` ile
+ * yarıştırılır, aşımda sahip o istemci için belleğe düşer.
  */
 
 import { CrxError, ErrorKind } from "./error.js";
@@ -21,6 +23,14 @@ const BOOTSTRAP_TOKEN = /^[0-9a-f]{64}$/;
 
 /** Tarayıcı deposundaki anahtarın öneki; sürüm eki biçim değişirse eski kayıtları yok saymayı sağlar. */
 const STORAGE_KEY_PREFIX = "crx-guest-bootstrap:v1:";
+
+/**
+ * Asenkron bir depo işleminin en çok bekleneceği süre (ms); aşımda sahip belleğe düşer.
+ *
+ * **Neden yazıldı:** Çözülmeyen bir `get` (kilitlenen Keychain/IndexedDB) `signInGuest`'i süresiz
+ * bekletirdi; 3 sn, sağlıklı bir yerel deponun çok üstünde ve oyuncunun sabredeceği sürenin altındadır.
+ */
+const STORE_TIMEOUT_MS = 3_000;
 
 /** Bir değerin ya kendisi ya da onu çözen `Promise` olması. */
 type MaybePromise<T> = T | Promise<T>;
@@ -150,12 +160,18 @@ export function createStorageGuestBootstrapStore(storage: GuestBootstrapStorageL
  *
  * **Neden yazıldı:** `globalThis.localStorage` erişimi bazı ortamlarda (Safari çerez engeli,
  * sandbox iframe, Node bayraksız) fırlatır ya da yarım bir nesne döndürür; SDK bunda çökmemelidir.
+ * Pencere olmayan ortamlarda (SSR) süreç genelinde paylaşılan bir `localStorage` oyuncular arasında
+ * sızıntıya yol açacağından hiç kullanılmaz.
  *
  * # Dönüş
- * - `GuestBootstrapStorageLike | undefined` — üç metodu da işlev olan depo; aksi halde `undefined`.
+ * - `GuestBootstrapStorageLike | undefined` — pencere bağlamında üç metodu da işlev olan depo; aksi halde `undefined`.
  */
 function ambientStorage(): GuestBootstrapStorageLike | undefined {
   try {
+    // Yalnız bir pencere bağlamı oyuncuya ait tarayıcı profilidir. Sunucu çalışma zamanları (Node
+    // `--localstorage-file`, Deno) süreç genelinde paylaşılan bir `localStorage` sunabilir: orada sır
+    // başka oyuncuların istemcilerine sızar, bu yüzden SSR'de ortam deposu kullanılmaz.
+    if (typeof (globalThis as { window?: unknown }).window === "undefined") return undefined;
     const candidate = (globalThis as { localStorage?: Partial<GuestBootstrapStorageLike> | null }).localStorage;
     if (candidate && typeof candidate.getItem === "function" && typeof candidate.setItem === "function" && typeof candidate.removeItem === "function") {
       return candidate as GuestBootstrapStorageLike;
@@ -212,15 +228,17 @@ export interface AcquiredGuestBootstrap {
  * depolarda `clear` ile hemen ardından gelen `get` birbirini geçmemeli; `guestBootstrap: false`
  * hiç saklamamalıdır. Bu üç davranış tek yerde, `player.ts`'ten bağımsız durur (SPEC-0372, K8g).
  * **Davranış:** Tüm işlemler tek bir söz zincirinde sıralanır. Depo herhangi bir işlemde
- * fırlatırsa sahip o istemcinin ömrü boyunca belleğe düşer (bayatlamış sırrı depodan yeniden
- * okumamak için `clear` hatası da düşürür). `enabled === false` iken hiçbir şey saklanmaz: her
- * `acquire` yeni sır üretir.
+ * fırlatırsa ya da `STORE_TIMEOUT_MS` içinde yanıt vermezse sahip o istemcinin ömrü boyunca belleğe
+ * düşer (bayatlamış sırrı depodan yeniden okumamak için `clear` hatası da düşürür). `enabled === false`
+ * iken hiçbir şey saklanmaz: her `acquire` yeni sır üretir. Ortam kimliği küçük harfe çevrilir: kimlik
+ * UUID'si büyük harfle verilse de aynı oyuncu aynı depo girdisini görür.
  */
 export class GuestBootstrapVault {
   readonly #scope: GuestBootstrapScope;
   readonly #enabled: boolean;
   readonly #store: GuestBootstrapStore;
   readonly #memory = new MemoryGuestBootstrapStore();
+  readonly #storeTimeoutMs: number;
   #degraded = false;
   #queue: Promise<void> = Promise.resolve();
 
@@ -230,13 +248,16 @@ export class GuestBootstrapVault {
    * # Parametreler
    * - `option: false | GuestBootstrapStore | undefined` — `false` saklamayı kapatır, `undefined`
    *   varsayılan depoyu (tarayıcıda `localStorage`, aksi halde bellek) seçer, nesne özel depodur.
-   * - `scope: GuestBootstrapScope` — origin + ortam kimliği.
+   * - `scope: GuestBootstrapScope` — origin + ortam kimliği (kimlik küçük harfe çevrilerek saklanır).
+   * - `storeTimeoutMs: number` — bir depo işleminin en çok bekleneceği süre; varsayılan `STORE_TIMEOUT_MS`
+   *   (testler kısaltır).
    *
    * # Hatalar
    * - `CrxError(Configuration)` — `option` bool/`undefined` değil ve üç metodu da işlev değilse.
    */
-  constructor(option: false | GuestBootstrapStore | undefined, scope: GuestBootstrapScope) {
-    this.#scope = { origin: scope.origin, environmentId: scope.environmentId };
+  constructor(option: false | GuestBootstrapStore | undefined, scope: GuestBootstrapScope, storeTimeoutMs: number = STORE_TIMEOUT_MS) {
+    this.#scope = { origin: scope.origin, environmentId: scope.environmentId.toLowerCase() };
+    this.#storeTimeoutMs = storeTimeoutMs;
     if (option === false) {
       this.#enabled = false;
       this.#store = this.#memory;
@@ -277,18 +298,30 @@ export class GuestBootstrapVault {
   }
 
   /**
-   * Saklı sırrı siler, yenisini üretir ve istekten önce yazar (sunucu eskisini reddetti).
+   * Reddedilen sırrı karşılaştır-ve-değiştir ile döndürür: yenisini üretir, istekten önce yazar.
+   *
+   * **Neden yazıldı:** İki sekme aynı eski sırrı sunup ikisi de reddedilirse her biri kendi sırrını
+   * üretseydi iki ayrı misafir doğardı. Sıranın içinde depo yeniden okunur; saklı değer reddedilenden
+   * farklıysa başka bir sekme çoktan döndürmüştür ve o değer olduğu gibi kullanılır (tek misafir).
+   * Karşılaştırma sıra içinde yapılır, ama depo tek bir atomik işlem sunmadığından iki sekmenin aynı
+   * anda okuyup yazdığı dar pencere kalır; bu en iyi çabadır.
+   *
+   * # Parametreler
+   * - `rejected: string` — sunucunun reddettiği, depodan gelmiş sır.
    *
    * # Dönüş
-   * - `string` — yeni, henüz sunulmamış sır.
+   * - `string` — yeniden denenecek sır: başka bir sekmenin döndürdüğü geçerli değer ya da yeni, henüz
+   *   sunulmamış sır.
    *
    * # Hatalar
-   * - `CrxError(Configuration)` — ortamda `crypto.getRandomValues` yoksa.
+   * - `CrxError(Configuration)` — yeni sır gerekiyor ve ortamda `crypto.getRandomValues` yoksa.
    */
-  rotate(): Promise<string> {
+  rotate(rejected: string): Promise<string> {
     return this.#run(async () => {
+      if (!this.#enabled) return createGuestBootstrapToken();
+      const current = await this.#read();
+      if (current !== null && current !== rejected) return current;
       const token = createGuestBootstrapToken();
-      if (!this.#enabled) return token;
       await this.#discard();
       await this.#write(token);
       return token;
@@ -310,10 +343,36 @@ export class GuestBootstrapVault {
   /** Geçerli arka uç: bozulmamışsa depo, aksi halde bellek. */
   #backend(): GuestBootstrapStore { return this.#degraded ? this.#memory : this.#store; }
 
-  /** Saklı sırrı okur; biçimi bozuk ya da hatalı okuma `null` sayılır (hata belleğe düşürür). */
+  /**
+   * Depo işlemini çağırır; asenkron sonuç `storeTimeoutMs` ile yarıştırılır.
+   *
+   * **Neden yazıldı:** Çözülmeyen bir depo sıradaki tüm işlemleri (ve `signInGuest`'i) süresiz bekletirdi.
+   * Senkron sonuçta zamanlayıcı kurulmaz. Aşımda reddeder; çağıran bunu depo hatası sayıp belleğe düşer,
+   * geç gelen sonuç yok sayılır.
+   *
+   * # Parametreler
+   * - `operation: () => MaybePromise<T>` — deponun tek bir çağrısı; senkron fırlatma çağırana geçer.
+   *
+   * # Hatalar
+   * - `Error` — işlem süre içinde bitmediyse ya da depo reddettiyse.
+   */
+  async #bounded<T>(operation: () => MaybePromise<T>): Promise<T> {
+    const result = operation();
+    if (typeof (result as { then?: unknown } | null)?.then !== "function") return result as T;
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("guest bootstrap store timed out")), this.#storeTimeoutMs);
+      (result as Promise<T>).then(
+        (value) => { clearTimeout(timer); resolve(value); },
+        (error: unknown) => { clearTimeout(timer); reject(error); },
+      );
+    });
+  }
+
+  /** Saklı sırrı okur; biçimi bozuk, hatalı ya da zaman aşımlı okuma `null` sayılır (hata belleğe düşürür). */
   async #read(): Promise<string | null> {
     try {
-      const value = await this.#backend().get(this.#scope);
+      const backend = this.#backend();
+      const value = await this.#bounded(() => backend.get(this.#scope));
       return isGuestBootstrapToken(value) ? value : null;
     } catch {
       this.#degraded = true;
@@ -321,10 +380,10 @@ export class GuestBootstrapVault {
     }
   }
 
-  /** Sırrı yazar; depo hatasında belleğe düşer ve sırrı orada tutar. */
+  /** Sırrı yazar; depo hatasında ya da zaman aşımında belleğe düşer ve sırrı orada tutar. */
   async #write(token: string): Promise<void> {
     if (!this.#degraded) {
-      try { await this.#store.set(this.#scope, token); return; } catch { this.#degraded = true; }
+      try { await this.#bounded(() => this.#store.set(this.#scope, token)); return; } catch { this.#degraded = true; }
     }
     this.#memory.set(this.#scope, token);
   }
@@ -333,6 +392,6 @@ export class GuestBootstrapVault {
   async #discard(): Promise<void> {
     this.#memory.clear(this.#scope);
     if (this.#degraded) return;
-    try { await this.#store.clear(this.#scope); } catch { this.#degraded = true; }
+    try { await this.#bounded(() => this.#store.clear(this.#scope)); } catch { this.#degraded = true; }
   }
 }

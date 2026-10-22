@@ -21,7 +21,7 @@ import {
   type SessionId,
 } from "./ids.js";
 import { ACCOUNT_BANNED_CODE, CrxError, ErrorKind, readErrorEnvelope } from "./error.js";
-import { GuestBootstrapVault, type GuestBootstrapStore } from "./guest-bootstrap.js";
+import { GuestBootstrapVault, type AcquiredGuestBootstrap, type GuestBootstrapStore } from "./guest-bootstrap.js";
 import {
   createBoundPlugin,
   createPublicBoundPlugin,
@@ -792,9 +792,13 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
 
   async signInGuest(options: SessionOperationOptions = {}): Promise<AuthenticatedSession> {
     this.#assertAlive();
+    // The secret is acquired before the auth lane starts: a missing CSPRNG, a store that never answers
+    // (bounded by the call's own timeout and signal) or a cancel is a local failure and leaves the state untouched.
+    const acquired = await awaitWithin(this.#guestBootstrap.acquire(), options.timeoutMs ?? this.#timeoutMs, options.signal);
+    this.#assertAlive();
     return this.#authenticateWithMutation(
       GUEST_SIGN_IN_PATH,
-      (owner, authAttempt) => this.#postGuestBootstrap(owner, authAttempt, options),
+      (owner, authAttempt) => this.#postGuestBootstrap(acquired, owner, authAttempt, options),
       options,
     );
   }
@@ -1033,6 +1037,9 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     this.#assertAlive();
     if (this.#state.status === "signedOut") return this.#state;
     if (this.#state.status === "disposed") throw disposed();
+    // A banned player leaves through logout without the stored guest secret: dropping it would let the same
+    // player open a fresh guest and walk around the ban (SPEC-0159 K9h).
+    const wasBanned = this.#state.status === "banned";
     const authAttempt = ++this.#authAttempt;
     const previousGeneration = this.#generation;
     ++this.#generation;
@@ -1045,7 +1052,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       this.#assertGeneration(owner);
       this.#assertAuthAttempt(authAttempt);
       this.#csrfToken = undefined;
-      void this.#guestBootstrap.clear();
+      if (!wasBanned) void this.#guestBootstrap.clear();
       this.#setState({ status: "signedOut" });
       return this.#state;
     } catch (error: unknown) {
@@ -1054,7 +1061,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       if (safe.status !== null && isAuthStatus(safe.status)) {
         this.#csrfToken = undefined;
         // 401 = the session is already gone on the server (logout complete); 403 is ambiguous (CSRF/permission), so the guest identity is kept.
-        if (safe.status === 401) void this.#guestBootstrap.clear();
+        if (safe.status === 401 && !wasBanned) void this.#guestBootstrap.clear();
         this.#setState({ status: "signedOut" });
         return this.#state;
       }
@@ -1261,8 +1268,12 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * geçilmiş, döndürülmüş token taşıyor, `account_banned` değil) sırrı döndürür; 401 (`x-crx-env`
    * eksik ya da bozuk) ve CSRF/origin katmanı 403'ü hatayı olduğu gibi çağırana verir ve saklı sır
    * değişmez. Döngü yoktur: en çok iki istek (CSRF katmanının tek taze-grant yeniden gönderimi hariç).
+   * Döndürme karşılaştır-ve-değiştirdir: başka bir sekme sırrı çoktan döndürdüyse onun değeri kullanılır
+   * (tek misafir). Döndürmedeki depo beklemesi yalnız deponun kendi zaman aşımıyla sınırlıdır; ardından
+   * giden istek çağrının `timeoutMs` ve `signal` değerine uyar.
    *
    * # Parametreler
+   * - `acquired: AcquiredGuestBootstrap` — `signInGuest`'in oturum hattı başlamadan edindiği sır ve depodan gelip gelmediği.
    * - `owner: bigint` — çağrının başındaki scope generation'ı; değişirse yeniden deneme yapılmaz.
    * - `authAttempt: bigint` — çağrının auth deneme sayacı; yeni bir deneme başladıysa yeniden deneme yapılmaz.
    * - `options: SessionOperationOptions` — deadline ve iptal sinyali.
@@ -1270,18 +1281,15 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * # Hatalar
    * - `CrxError` — ikinci denemenin ya da yeniden denenmeyen ilk denemenin hatası.
    */
-  async #postGuestBootstrap(owner: bigint, authAttempt: bigint, options: SessionOperationOptions): Promise<void> {
+  async #postGuestBootstrap(acquired: AcquiredGuestBootstrap, owner: bigint, authAttempt: bigint, options: SessionOperationOptions): Promise<void> {
     const send = (token: string): Promise<HttpResult> => this.#mutation(GUEST_SIGN_IN_PATH, { bootstrap_token: token }, options, {}, "POST", IDENTITY_MUTATION);
-    const acquired = await this.#guestBootstrap.acquire();
-    this.#assertGeneration(owner);
-    this.#assertAuthAttempt(authAttempt);
     try {
       await send(acquired.token);
     } catch (error: unknown) {
       if (!acquired.stored || !isEndpointGuestRejection(error)) throw error;
       this.#assertGeneration(owner);
       this.#assertAuthAttempt(authAttempt);
-      const fresh = await this.#guestBootstrap.rotate();
+      const fresh = await this.#guestBootstrap.rotate(acquired.token);
       this.#assertGeneration(owner);
       this.#assertAuthAttempt(authAttempt);
       await send(fresh);
@@ -1822,6 +1830,51 @@ function validDisplayNameText(value: unknown): value is string {
  */
 function validPasswordText(value: unknown): value is string {
   return typeof value === "string" && value.length >= 1 && value.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(value);
+}
+
+/**
+ * Bir işin sonucunu çağrının süresi ve iptal sinyaliyle sınırlar; iş arka planda sürer.
+ *
+ * **Neden yazıldı:** Misafir sırrını edinirken depo beklemesi (`GuestBootstrapVault`) çağrının
+ * `timeoutMs` ve `signal` değerini yok saymamalıdır: çözülmeyen bir özel depo `signInGuest`'i
+ * kilitlememeli, iptal ve süre dolumu beklemeyi hemen bitirmelidir (SPEC-0372).
+ * **Kullanım:** Yalnız henüz ağa istek gitmeden önceki yerel beklemeler için; iş reddedilirse ya da
+ * sonradan biterse sonucu atılır, unhandled rejection oluşmaz.
+ *
+ * # Parametreler
+ * - `work: Promise<T>` — sınırlanacak iş.
+ * - `timeoutMs: number` — en çok bekleme süresi; `RequestOptions.timeoutMs` ile aynı 1..120000 aralığı.
+ * - `signal: AbortSignal | undefined` — çağıranın iptal sinyali.
+ *
+ * # Dönüş
+ * - `Promise<T>` — işin sonucu.
+ *
+ * # Hatalar
+ * - `CrxError(Configuration)` — `timeoutMs` aralık dışıysa.
+ * - `CrxError(Timeout)` — süre doldu; `CrxError(Cancelled)` — sinyal iptal edildi (iş reddedildiyse onun hatası).
+ */
+function awaitWithin<T>(work: Promise<T>, timeoutMs: number, signal: AbortSignal | undefined): Promise<T> {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 120_000) {
+    void work.catch(() => undefined);
+    return Promise.reject(configuration());
+  }
+  return new Promise<T>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (settle: () => void): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      settle();
+    };
+    const onAbort = (): void => finish(() => reject(new CrxError(ErrorKind.Cancelled)));
+    if (signal?.aborted) {
+      void work.catch(() => undefined);
+      reject(new CrxError(ErrorKind.Cancelled));
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+    timer = setTimeout(() => finish(() => reject(new CrxError(ErrorKind.Timeout))), timeoutMs);
+    work.then((value) => finish(() => resolve(value)), (error: unknown) => finish(() => reject(error)));
+  });
 }
 
 /**

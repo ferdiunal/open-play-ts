@@ -96,10 +96,15 @@ function makeClient(server, extra = {}) {
   return createPlayerClient({ baseUrl, environmentId: env, fetch: server.fetch, ...extra });
 }
 
-/** `localStorage`'ı geçici olarak tanımlar; Node 22'de global yoktur, test sonunda silinir. */
-async function withLocalStorage(descriptor, body) {
+/**
+ * `localStorage`'ı geçici olarak tanımlar; Node 22'de global yoktur, test sonunda silinir. Tarayıcı bağlamını
+ * `window` ile de taklit eder (SDK ortam deposunu yalnız pencere bağlamında kullanır); `{ window: false }`
+ * süreç genelinde paylaşılan bir sunucu `localStorage`'ını (Node `--localstorage-file`) taklit eder.
+ */
+async function withLocalStorage(descriptor, body, { window = true } = {}) {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, ...descriptor });
-  try { return await body(); } finally { delete globalThis.localStorage; }
+  if (window) Object.defineProperty(globalThis, 'window', { configurable: true, value: globalThis });
+  try { return await body(); } finally { delete globalThis.localStorage; delete globalThis.window; }
 }
 
 function fakeStorage() {
@@ -669,7 +674,7 @@ test('the vault ignores malformed stored values, orders async store calls and ro
   assert.equal(afterClear.stored, false, 'an acquire queued behind clear must not see the cleared token');
   assert.notEqual(afterClear.token, generated.token);
 
-  const rotated = await vault.rotate();
+  const rotated = await vault.rotate(afterClear.token);
   assert.match(rotated, TOKEN);
   assert.notEqual(rotated, afterClear.token);
   assert.equal(bag.get(env), rotated);
@@ -683,6 +688,227 @@ test('createStorageGuestBootstrapStore writes under the versioned key and clears
   assert.equal(store.get(scope), OLD_TOKEN);
   store.clear(scope);
   assert.equal(store.get(scope), null);
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Review follow-ups (SPEC-0372): logout from banned, compare-and-swap rotation, hung stores, missing CSPRNG,
+// environment id case, server-side localStorage. Identical in the Open Play repo copy.
+// ---------------------------------------------------------------------------------------------------------------
+
+test('logout from the banned state keeps the guest secret: the next signInGuest replays it and is banned again', async () => {
+  for (const logoutStatus of [204, 401]) {
+    const server = createServer({
+      routes: {
+        [GUEST]: () => ({ status: 403, body: { code: ACCOUNT_BANNED_CODE, message: 'account banned' } }),
+        '/v1/auth/logout': () => logoutStatus === 204 ? { status: 204 } : { status: 401, text: 'unauthenticated' },
+      },
+    });
+    const store = createMemoryGuestBootstrapStore();
+    await store.set(scope, OLD_TOKEN);
+    const client = makeClient(server, { guestBootstrap: store });
+
+    await assert.rejects(client.session.signInGuest(), (error) => error.code === ACCOUNT_BANNED_CODE);
+    assert.equal(client.session.state.status, 'banned');
+
+    assert.equal((await client.session.logout()).status, 'signedOut');
+    await tick();
+    assert.equal(server.to('/v1/auth/logout').length, 1);
+    assert.equal(await store.get(scope), OLD_TOKEN, `logout answered ${logoutStatus} must not drop the banned player's secret`);
+
+    await assert.rejects(client.session.signInGuest(), (error) => error.code === ACCOUNT_BANNED_CODE);
+    assert.deepEqual(server.to(GUEST).map((entry) => entry.body.bootstrap_token), [OLD_TOKEN, OLD_TOKEN], 'no new guest after logout');
+    assert.equal(client.session.state.status, 'banned');
+    await client.dispose();
+  }
+});
+
+test('two clients over one store that are both rejected converge on a single replacement secret', async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  let rejected = 0;
+  const handler = async ({ body }) => {
+    if (body.bootstrap_token !== OLD_TOKEN) return { status: 200, body: { player: { id: player, is_guest: true } } };
+    rejected += 1;
+    if (rejected === 1) await gate;
+    return { status: 403, text: 'permission denied' };
+  };
+  const slow = createServer({ routes: { [GUEST]: handler } });
+  const fast = createServer({ routes: { [GUEST]: handler } });
+  const store = createMemoryGuestBootstrapStore();
+  await store.set(scope, OLD_TOKEN);
+  const slowClient = makeClient(slow, { guestBootstrap: store });
+  const fastClient = makeClient(fast, { guestBootstrap: store });
+
+  const pending = slowClient.session.signInGuest();
+  while (rejected < 1) await tick();
+  await fastClient.session.signInGuest();
+  const replacement = fast.to(GUEST)[1].body.bootstrap_token;
+  assert.match(replacement, TOKEN);
+  assert.notEqual(replacement, OLD_TOKEN);
+
+  release();
+  await pending;
+
+  assert.deepEqual(slow.to(GUEST).map((entry) => entry.body.bootstrap_token), [OLD_TOKEN, replacement], 'the slower client adopts the secret the other tab already rotated to');
+  assert.equal(await store.get(scope), replacement);
+  await slowClient.dispose();
+  await fastClient.dispose();
+});
+
+test('the vault rotates compare-and-swap: a different stored value is returned as is, the rejected one is replaced', async () => {
+  const store = createMemoryGuestBootstrapStore();
+  const vault = new GuestBootstrapVault(store, scope);
+  await store.set(scope, OLD_TOKEN);
+
+  const replaced = await vault.rotate(OLD_TOKEN);
+  assert.match(replaced, TOKEN);
+  assert.notEqual(replaced, OLD_TOKEN);
+  assert.equal(await store.get(scope), replaced);
+
+  assert.equal(await vault.rotate(OLD_TOKEN), replaced, 'a stale rejection must not discard a newer secret');
+  assert.equal(await store.get(scope), replaced);
+
+  await store.clear(scope);
+  const fresh = await vault.rotate(OLD_TOKEN);
+  assert.match(fresh, TOKEN);
+  assert.equal(await store.get(scope), fresh, 'an emptied store is refilled');
+});
+
+test('a store that never answers falls back to memory after its own timeout and never blocks the vault', async () => {
+  const calls = { get: 0, set: 0, clear: 0 };
+  const hung = {
+    get() { calls.get += 1; return new Promise(() => {}); },
+    set() { calls.set += 1; return new Promise(() => {}); },
+    clear() { calls.clear += 1; return new Promise(() => {}); },
+  };
+  const vault = new GuestBootstrapVault(hung, scope, 20);
+
+  const started = Date.now();
+  const first = await vault.acquire();
+  assert.ok(Date.now() - started < 1_000, 'bounded by the store timeout, not by the store');
+  assert.equal(first.stored, false);
+  assert.match(first.token, TOKEN);
+  assert.deepEqual(await vault.acquire(), { token: first.token, stored: true }, 'the token lives in memory now');
+  await vault.clear();
+  assert.equal((await vault.acquire()).stored, false);
+  assert.deepEqual(calls, { get: 1, set: 0, clear: 0 }, 'a degraded vault stops calling the broken store');
+});
+
+test('a store that answers late is ignored, a store that answers in time keeps working', async () => {
+  const bag = new Map();
+  const delayed = (ms, value) => new Promise((resolve) => setTimeout(() => resolve(value), ms));
+  const slowStore = {
+    get: (given) => delayed(80, bag.get(given.environmentId)),
+    set: async (given, token) => { bag.set(given.environmentId, token); },
+    clear: async (given) => { bag.delete(given.environmentId); },
+  };
+  const late = new GuestBootstrapVault(slowStore, scope, 20);
+  bag.set(env, OLD_TOKEN);
+  const first = await late.acquire();
+  assert.notEqual(first.token, OLD_TOKEN, 'a read that missed its deadline is not trusted');
+  assert.equal(first.stored, false);
+
+  const prompt = new GuestBootstrapVault({ ...slowStore, get: async (given) => bag.get(given.environmentId) }, scope, 20);
+  assert.deepEqual(await prompt.acquire(), { token: OLD_TOKEN, stored: true });
+});
+
+test('signInGuest obeys timeoutMs and the abort signal while a custom store hangs and leaves the state untouched', async () => {
+  const hung = { get: () => new Promise(() => {}), set: () => new Promise(() => {}), clear: () => new Promise(() => {}) };
+
+  const timedServer = createServer();
+  const timed = makeClient(timedServer, { guestBootstrap: hung });
+  const started = Date.now();
+  await assert.rejects(timed.session.signInGuest({ timeoutMs: 80 }), (error) => error instanceof CrxError && error.kind === ErrorKind.Timeout);
+  assert.ok(Date.now() - started < 2_000);
+  assert.equal(timed.session.state.status, 'signedOut');
+  assert.equal(timedServer.requests.length, 0, 'nothing reached the server');
+  await timed.dispose();
+
+  const abortedServer = createServer();
+  const aborted = makeClient(abortedServer, { guestBootstrap: hung });
+  const controller = new AbortController();
+  const pending = aborted.session.signInGuest({ signal: controller.signal });
+  setTimeout(() => controller.abort(), 30);
+  await assert.rejects(pending, (error) => error instanceof CrxError && error.kind === ErrorKind.Cancelled);
+  assert.equal(aborted.session.state.status, 'signedOut');
+  assert.equal(abortedServer.requests.length, 0);
+  await aborted.dispose();
+});
+
+test('signInGuest still signs in after the default store timeout when a custom store never answers', async () => {
+  const hung = { get: () => new Promise(() => {}), set: () => new Promise(() => {}), clear: () => new Promise(() => {}) };
+  const server = createServer();
+  const client = makeClient(server, { guestBootstrap: hung });
+
+  const guest = await client.session.signInGuest();
+
+  assert.equal(guest.status, 'authenticated');
+  assert.match(server.to(GUEST)[0].body.bootstrap_token, TOKEN);
+  server.state.sessionAlive = false;
+  await client.session.restore();
+  server.state.sessionAlive = true;
+  await client.session.signInGuest();
+  assert.equal(server.to(GUEST)[1].body.bootstrap_token, server.to(GUEST)[0].body.bootstrap_token, 'the memory fallback still replays');
+  await client.dispose();
+});
+
+test('without a CSPRNG signInGuest throws a configuration error before touching the session state', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+  const server = createServer();
+  const client = makeClient(server);
+  await client.session.restore();
+  const before = client.session.state;
+  assert.equal(before.status, 'authenticated');
+  const seen = [];
+  client.session.subscribe((state) => seen.push(state.status));
+  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: undefined });
+  try {
+    await assert.rejects(client.session.signInGuest(), (error) => error instanceof CrxError && error.kind === ErrorKind.Configuration);
+  } finally {
+    Object.defineProperty(globalThis, 'crypto', original);
+  }
+  assert.equal(client.session.state, before, 'the previous state object is kept, not moved to reauthRequired');
+  assert.deepEqual(seen, [], 'no state change was published');
+  assert.equal(server.to(GUEST).length, 0);
+  await client.dispose();
+});
+
+test('the store key is scoped by the lower-case environment id', async () => {
+  const upper = env2.toUpperCase();
+  assert.notEqual(upper, env2);
+  const store = createMemoryGuestBootstrapStore();
+  const server = createServer({ environmentId: upper });
+  const client = createPlayerClient({ baseUrl, environmentId: upper, fetch: server.fetch, guestBootstrap: store });
+  await client.session.signInGuest();
+  const sent = server.to(GUEST)[0].body.bootstrap_token;
+
+  assert.equal(await store.get({ origin: baseUrl, environmentId: env2 }), sent);
+  assert.equal(await store.get({ origin: baseUrl, environmentId: upper }), undefined);
+  await client.dispose();
+
+  const vaultStore = createMemoryGuestBootstrapStore();
+  const generated = await new GuestBootstrapVault(vaultStore, { origin: baseUrl, environmentId: upper }).acquire();
+  assert.equal(await vaultStore.get({ origin: baseUrl, environmentId: env2 }), generated.token);
+});
+
+test('a process-wide localStorage without a window context (server runtime) is never used', async () => {
+  const storage = fakeStorage();
+  await withLocalStorage({ value: storage, writable: true }, async () => {
+    const server = createServer();
+    const client = makeClient(server);
+    await client.session.signInGuest();
+    server.state.sessionAlive = false;
+    await client.session.restore();
+    server.state.sessionAlive = true;
+    await client.session.signInGuest();
+    await client.session.logout();
+    await tick();
+
+    assert.equal(server.to(GUEST)[1].body.bootstrap_token, server.to(GUEST)[0].body.bootstrap_token, 'memory still replays within the client');
+    assert.deepEqual(storage.calls, { get: 0, set: 0, remove: 0 }, 'a shared server storage must not hold player secrets');
+    assert.equal(storage.map.size, 0);
+    await client.dispose();
+  }, { window: false });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
