@@ -1,5 +1,26 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0372 / SPEC-0372 (2026-10-22):** 0.1.10 ready locally on `feat/guest-bootstrap-banned-0.1.10` (Open Play SPEC-0159
+  S2, K8g + K9 + B7 / CHG-0580): `signInGuest` persists the guest bootstrap capability (`guestBootstrap`: `localStorage` in a
+  browser, memory elsewhere, `false` = never, or a custom `GuestBootstrapStore`) and replays it after a lost session; HTTP 403
+  `account_banned` sets the new terminal `banned` session state (never re-sent, secret kept, no new guest); identity endpoints
+  (`signInEmail`/`signUpEmail`/`signInGuest`/`upgradeGuest`) re-send a 403 only for a CSRF rejection. Port of the Open Play repo
+  copy at `15854c2` onto this package's own session code (`retryOnlyCsrfRejected`/`csrfAcceptedFailures` instead of Open Play's
+  `csrfRejectionOnly`/`ENDPOINT_REJECTIONS`); product-artifact parts (1.39.0 binding, version-gate and artifact pins,
+  `pin.json` hash) are not ported (SPEC-0363). Local gates green (299/299). Commit hash, push, tag and publish belong to the
+  coordinator. → CHG-0372
+  - Closes the CHG-0367 debt "sign-in/sign-up/`upgradeGuest` still retry every 403". `isCsrfRejection` also treats a JSON
+    machine `code` as an endpoint decision, so `rename`/`changePassword` share that rule (no change against the real server,
+    which answers text/plain there).
+  - Independent review (2026-10-22, 1 medium + 7 low) applied as a second commit and mirrored into the Open Play copy: `logout`
+    from the `banned` state no longer clears the stored secret (it used to, which let a banned player open a new guest), a
+    missing `crypto.getRandomValues` throws `Configuration` before the state changes (0.1.9 behaviour), `rotate(rejected)` is
+    compare-and-swap, custom-store calls time out after 3 s and fall back to memory while `signInGuest` obeys the call's
+    `timeoutMs`/`signal`, the store scope lower-cases the environment id, and the ambient `localStorage` is used only with a
+    `window` (a process-wide server storage would share secrets between players).
+  - Known limit: the compare-and-swap is best effort; two tabs that read and write the store at the same instant can still
+    create two guests (no atomic store primitive).
+
 - **CHG-0371 / SPEC-0371 (2026-10-17):** 0.1.9 ready locally on `feat/state-keepalive-0.1.9` (Open Play SPEC-0148 S1b,
   K20 / CHG-0522): `PluginModuleDefinition.stateKeepalive?` (`PluginStateKeepalive`, re-exported from `./player`) and
   `stateRetentionMs?`, validated like Rust `validate_state_keepalive` and passed into the frozen binding module. Port of the
