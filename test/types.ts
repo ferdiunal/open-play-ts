@@ -1,9 +1,15 @@
 /** Derleme zamanı negatifleri; @ts-expect-error boşa düşerse tsc başarısız olur. */
 import {
+  ACCOUNT_BANNED_CODE,
   CrxClient,
+  createMemoryGuestBootstrapStore,
+  createStorageGuestBootstrapStore,
   type ChangePasswordInput,
   type Command,
   type CharacterResponse,
+  type GuestBootstrapScope,
+  type GuestBootstrapStorageLike,
+  type GuestBootstrapStore,
   type RenameInput,
   type RenameResult,
   type SessionState,
@@ -150,3 +156,34 @@ void stateRetentionMs;
 // @ts-expect-error keep-alive uses the serde wire name, not the Rust variant name
 const variantKeepalive: PluginStateKeepalive = 'LeaseHeartbeat';
 void variantKeepalive;
+
+// SPEC-0372 (Open Play SPEC-0159 K8g/K9): guest bootstrap storage option, `banned` session state and the banned wire code.
+const bannedCode: 'account_banned' = ACCOUNT_BANNED_CODE;
+const bannedState: SessionState = { status: 'banned' };
+const bannedIsASessionStatus: 'banned' extends SessionState['status'] ? true : never = true;
+// @ts-expect-error `banned` carries no payload; the stored secret never reaches the public state
+const leakyBanned: SessionState = { status: 'banned', bootstrapToken: 'x' };
+void bannedCode;
+void bannedState;
+void bannedIsASessionStatus;
+void leakyBanned;
+const bootstrapScope: GuestBootstrapScope = { origin: 'https://api.example.test', environmentId: '00000000-0000-0000-0000-000000000001' };
+const syncStore: GuestBootstrapStore = { get: () => undefined, set: () => undefined, clear: () => undefined };
+const asyncStore: GuestBootstrapStore = { get: async () => null, set: async () => undefined, clear: async () => undefined };
+const memoryStore: GuestBootstrapStore = createMemoryGuestBootstrapStore();
+declare const ambientStorage: GuestBootstrapStorageLike;
+const storageStore: GuestBootstrapStore = createStorageGuestBootstrapStore(ambientStorage);
+const noGuestBootstrap: PlayerClientOptions['guestBootstrap'] = false;
+const customGuestBootstrap: PlayerClientOptions['guestBootstrap'] = asyncStore;
+// @ts-expect-error guestBootstrap is `false` or a store; `true` has no meaning
+const invalidGuestBootstrap: PlayerClientOptions['guestBootstrap'] = true;
+// @ts-expect-error a store needs all three methods
+const incompleteStore: GuestBootstrapStore = { get: () => null, set: () => undefined };
+void bootstrapScope;
+void syncStore;
+void memoryStore;
+void storageStore;
+void noGuestBootstrap;
+void customGuestBootstrap;
+void invalidGuestBootstrap;
+void incompleteStore;

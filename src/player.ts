@@ -6,8 +6,9 @@
  * `credentials: include` ile tüketir; token gövdesini public state'e taşımaz.
  * **Kapsam:** Email auth, session restore, CSRF rotation, refresh/logout
  * lifecycle'ı, scope generation fence'i ve `PluginBinding` için güvenli HTTP
- * executor. Guest bootstrap token'ı yalnız mutation gövdesinde üretilir; cookie
- * session ve provider credential'ları public state'e taşınmaz.
+ * executor. Guest bootstrap sırrı saklanıp kayıp oturumda yeniden sunulur
+ * (`guest-bootstrap.ts`, SPEC-0372); sır yalnız mutation gövdesine girer. Cookie
+ * session, bootstrap sırrı ve provider credential'ları public state'e taşınmaz.
  */
 
 import { canonicalJson, dataRecord, parseJson, type JsonValue } from "./json.js";
@@ -19,7 +20,8 @@ import {
   type PlayerId,
   type SessionId,
 } from "./ids.js";
-import { CrxError, ErrorKind, readErrorEnvelope } from "./error.js";
+import { ACCOUNT_BANNED_CODE, CrxError, ErrorKind, readErrorEnvelope } from "./error.js";
+import { GuestBootstrapVault, type GuestBootstrapStore } from "./guest-bootstrap.js";
 import {
   createBoundPlugin,
   createPublicBoundPlugin,
@@ -52,6 +54,7 @@ import {
 } from "./realtime.js";
 
 export { createPluginBinding, PluginCodec } from "./plugin.js";
+export { ACCOUNT_BANNED_CODE } from "./error.js";
 export type {
   BoundCommandMap,
   BoundPlugin,
@@ -129,6 +132,14 @@ export interface PlayerClientOptions {
   /** Aynı origin sekmeleri arasında strict CSRF token rotasyonunu eşitler (TD-42). */
   readonly csrf?: PlayerCsrfOptions;
   /**
+   * Misafir bootstrap sırrının saklanması (SPEC-0372, Open Play SPEC-0159 K8g). Verilmezse tarayıcıda
+   * `localStorage` (erişilemezse bellek), SSR/Node'da bellek kullanılır; `false` hiç saklamaz (her
+   * `signInGuest` yeni misafir doğurur); `GuestBootstrapStore` özel depodur. Sır `SessionState`'e,
+   * hatalara ve JSON/inspect çıktısına girmez; kayıtlı hesaba geçişte (e-posta girişi/kaydı,
+   * `upgradeGuest`, `logout`) silinir.
+   */
+  readonly guestBootstrap?: false | GuestBootstrapStore;
+  /**
    * Realtime transport ayarları; WebSocket factory/clock yalnız test edilebilirlik içindir. Ticket'ın
    * CSRF şeridi (`csrfExchange`) ve auth kancaları PlayerClient'a aittir, dışarıdan verilemez.
    */
@@ -172,6 +183,13 @@ export type SessionState =
   | { readonly status: "reauthRequired" }
   | { readonly status: "signingOut" }
   | { readonly status: "logoutUncertain" }
+  /**
+   * Sunucu hesabı banlı olarak reddetti (HTTP 403 + `account_banned`, SPEC-0372, Open Play SPEC-0159 K9).
+   * Yeni misafir açılmaz ve kayıtlı bootstrap silinmez; `signInEmail`, `signUpEmail`, `upgradeGuest`,
+   * `signInGuest` ve `refresh` bu duruma düşürebilir. Terminaldir: `scopeInvalidated` bu durumu
+   * `reauthRequired`'a çevirmez.
+   */
+  | { readonly status: "banned" }
   | { readonly status: "disposed" };
 
 /** Session state dinleyicisi. */
@@ -245,15 +263,19 @@ export interface PlayerSession {
   readonly state: SessionState;
   /** Güncel state'i dinler; unsubscribe idempotent'tir. */
   subscribe(listener: SessionListener): () => void;
-  /** Cookie session'ı probe eder; guest yaratmaz. */
+  /** Cookie session'ı probe eder; guest yaratmaz. Banlı hesap burada `banned` değil `signedOut` görünür (sunucu 401 verir). */
   restore(options?: SessionOperationOptions): Promise<SessionState>;
   /** Email + parola ile kayıt olur. */
   signUpEmail(input: SignUpEmailInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /** Email + parola ile giriş yapar. */
   signInEmail(input: SignInEmailInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
-  /** CSPRNG guest bootstrap ile cookie session açar; ham token public state'e taşınmaz. */
+  /**
+   * CSPRNG guest bootstrap ile cookie session açar; ham sır public state'e taşınmaz. Sır saklanır ve
+   * kaybedilen oturumdan sonra yeniden sunulur (aynı misafir); sunucu reddederse (süresi dolmuş/emekli)
+   * sır bir kez silinip yeni sırla tek yeniden deneme yapılır; `account_banned` durumu `banned` olur.
+   */
   signInGuest(options?: SessionOperationOptions): Promise<AuthenticatedSession>;
-  /** Guest'i aynı PlayerId üzerinde email kimliğine yükseltir. */
+  /** Guest'i aynı PlayerId üzerinde email kimliğine yükseltir; başarıda kayıtlı bootstrap sırrı silinir. */
   upgradeGuest(input: UpgradeGuestInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /** Oturum sahibinin görünen adını değiştirir; sunucunun adı state'in `displayName`'ine yazılır, scope ve generation değişmez. */
   rename(input: RenameInput, options?: SessionOperationOptions): Promise<RenameResult>;
@@ -394,6 +416,10 @@ const RENAME_OPERATION = "rename";
 const CHANGE_PASSWORD_OPERATION = "change_password";
 /** CSRF katmanınca kabul edilmiş 403'ün parola akışındaki SDK türevi nedeni. */
 const CURRENT_PASSWORD_REJECTED = "current_password_rejected";
+/** Misafir bootstrap ile oturum açan Open Play ucu (SPEC-0372). */
+const GUEST_SIGN_IN_PATH = "/v1/auth/sign-in/guest";
+/** Misafiri aynı PlayerId üzerinde e-posta kimliğine yükselten Open Play ucu. */
+const UPGRADE_GUEST_PATH = "/v1/auth/guest/upgrade/email";
 
 /** `#mutation` için çağrı başına politika; boş nesne mevcut davranıştır. */
 interface MutationPolicy {
@@ -413,9 +439,22 @@ interface MutationPolicy {
    * geçişi burada yapılırsa sıradaki mutation'ın `beforeAttempt` kontrolü onu görür.
    */
   readonly afterResponse?: (result: HttpResult) => void;
-  /** `true` ise rotated `x-csrf-token` taşıyan (CSRF katmanınca kabul edilmiş) 403 yeniden denenmez. */
+  /**
+   * `true` ise 403 yalnız CSRF katmanının reddiyse taze grant ile yeniden gönderilir: rotated
+   * `x-csrf-token` taşıyan (CSRF katmanınca kabul edilmiş) ya da JSON makine kodu (`code`) taşıyan
+   * 403 uç işleyicisinin kararıdır ve yeniden denenmez (`isCsrfRejection`).
+   */
   readonly retryOnlyCsrfRejected?: boolean;
 }
+
+/**
+ * Kimlik uçlarının (e-posta girişi/kaydı, misafir girişi, `upgradeGuest`) mutation politikası.
+ *
+ * **Neden yazıldı:** Yanlış parola ya da reddedilen bootstrap sırrı uç işleyicisinin 403'üdür; eskiden
+ * her 403 yeniden gönderildiği için kimlik bilgisi ikinci kez deneniyor ve sunucu tarafı sınırlar
+ * yarıya iniyordu (SPEC-0372, Open Play SPEC-0159 B7; SPEC-0367 borç notu).
+ */
+const IDENTITY_MUTATION: MutationPolicy = Object.freeze({ retryOnlyCsrfRejected: true });
 
 /**
  * CSRF katmanını geçip handler'dan dönen (rotated token taşıyan) başarısız yanıtların hataları.
@@ -570,6 +609,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   readonly #plugins = new Set<BoundPlugin<PluginQueryMap, PluginCommandMap, PluginModuleMap>>();
   readonly #publicPlugins = new Set<{ dispose(): void }>();
   readonly #realtimeClient: RealtimeClient;
+  readonly #guestBootstrap: GuestBootstrapVault;
   readonly session: PlayerSession;
   #browserUnsubscribe: (() => void) | undefined;
   #csrfChannel: CsrfChannelPort | undefined;
@@ -592,6 +632,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     this.#fetch = fetcher.bind(globalThis);
     this.#timeoutMs = bounded(options.timeoutMs, 15_000, 1, 120_000);
     this.#maxResponseBytes = bounded(options.maxResponseBytes, MAX_DEFAULT_RESPONSE, 1, 16_777_216);
+    // Invalid option throws here, before the browser adapter, CSRF channel or realtime client exist.
+    this.#guestBootstrap = new GuestBootstrapVault(options.guestBootstrap, { origin: this.#origin, environmentId: this.#environmentId as string });
     if (options.browser) {
       this.#browser = options.browser;
       this.#ownsBrowser = false;
@@ -750,10 +792,9 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
 
   async signInGuest(options: SessionOperationOptions = {}): Promise<AuthenticatedSession> {
     this.#assertAlive();
-    const bootstrapToken = createGuestBootstrapToken();
     return this.#authenticateWithMutation(
-      "/v1/auth/sign-in/guest",
-      { bootstrap_token: bootstrapToken },
+      GUEST_SIGN_IN_PATH,
+      (owner, authAttempt) => this.#postGuestBootstrap(owner, authAttempt, options),
       options,
     );
   }
@@ -761,9 +802,14 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   async upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> {
     this.#assertAlive();
     validateEmailInput(input);
+    const body: JsonValue = { email: input.email, password: input.password, display_name: input.displayName };
     return this.#authenticateWithMutation(
-      "/v1/auth/guest/upgrade/email",
-      { email: input.email, password: input.password, display_name: input.displayName },
+      UPGRADE_GUEST_PATH,
+      async () => {
+        await this.#mutation(UPGRADE_GUEST_PATH, body, options, {}, "POST", IDENTITY_MUTATION);
+        // The upgrade was accepted: the player owns a registered identity now, so the guest capability is dropped (SPEC-0372, K8g).
+        void this.#guestBootstrap.clear();
+      },
       options,
     );
   }
@@ -999,6 +1045,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       this.#assertGeneration(owner);
       this.#assertAuthAttempt(authAttempt);
       this.#csrfToken = undefined;
+      void this.#guestBootstrap.clear();
       this.#setState({ status: "signedOut" });
       return this.#state;
     } catch (error: unknown) {
@@ -1006,6 +1053,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       const safe = normalizePlayerError(error);
       if (safe.status !== null && isAuthStatus(safe.status)) {
         this.#csrfToken = undefined;
+        // 401 = the session is already gone on the server (logout complete); 403 is ambiguous (CSRF/permission), so the guest identity is kept.
+        if (safe.status === 401) void this.#guestBootstrap.clear();
         this.#setState({ status: "signedOut" });
         return this.#state;
       }
@@ -1131,15 +1180,50 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     const body: JsonValue = "displayName" in input
       ? { email: input.email, password: input.password, display_name: input.displayName }
       : { email: input.email, password: input.password };
-    return this.#authenticateWithMutation(path, body, options);
+    return this.#authenticateWithMutation(
+      path,
+      async () => {
+        await this.#mutation(path, body, options, {}, "POST", IDENTITY_MUTATION);
+        // The server accepted the e-mail credential: the player now owns a registered identity, so the guest capability is dropped.
+        void this.#guestBootstrap.clear();
+      },
+      options,
+    );
   }
 
-  async #authenticateWithMutation(path: string, body: JsonValue, options: SessionOperationOptions): Promise<AuthenticatedSession> {
+  /**
+   * Kimlik mutation'ını çalıştırır, cookie session'ı doğrulayıp state'e yükseltir.
+   *
+   * **Neden yazıldı:** E-posta girişi/kaydı, misafir girişi ve `upgradeGuest` aynı yaşam döngüsünü
+   * paylaşır (generation fence'i, yanıt kaybında tek session probe'u, `banned` eşlemesi); yalnız
+   * gönderilen istek değişir (SPEC-0372).
+   * **Kullanım:** Yalnız `signInGuest`, `upgradeGuest` ve `#emailAuth` çağırır. `account_banned` reddi
+   * (HTTP 403 + makine kodu) state'i `banned` yapar ve hata olduğu gibi döner; yeniden denenmez.
+   *
+   * # Parametreler
+   * - `path: string` — hata etiketi için kimlik ucunun yolu.
+   * - `send: (owner: bigint, authAttempt: bigint) => Promise<void>` — mutation'ı gönderen ve başarıda
+   *   gerekli saklama temizliğini yapan adım; çağrının generation ve auth deneme sayacını alır.
+   * - `options: SessionOperationOptions` — deadline ve iptal sinyali.
+   *
+   * # Dönüş
+   * - `AuthenticatedSession` — cookie ile doğrulanmış yeni state.
+   *
+   * # Hatalar
+   * - `CrxError(ScopeChanged)` — çağrı sürerken scope ya da auth denemesi değiştiyse.
+   * - `CrxError(Auth)` — banlı hesap (`code: ACCOUNT_BANNED_CODE`), reddedilen kimlik bilgisi veya session yok.
+   * - `CrxError(UnknownOutcome)` — yanıt kaybı ve session probe'u da sonuçsuz.
+   */
+  async #authenticateWithMutation(
+    path: string,
+    send: (owner: bigint, authAttempt: bigint) => Promise<void>,
+    options: SessionOperationOptions,
+  ): Promise<AuthenticatedSession> {
     const owner = this.#generation;
     const authAttempt = ++this.#authAttempt;
     this.#setState({ status: "authenticating" });
     try {
-      await this.#mutation(path, body, options);
+      await send(owner, authAttempt);
       this.#assertGeneration(owner);
       this.#assertAuthAttempt(authAttempt);
       const session = await this.#readSession(options);
@@ -1150,16 +1234,57 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     } catch (error: unknown) {
       if (this.#generation !== owner || this.#authAttempt !== authAttempt) throw scopeChanged();
       const safe = normalizePlayerError(error);
+      if (isAccountBanned(safe)) { this.#setState({ status: "banned" }); throw safe; }
       if (safe.kind === ErrorKind.Network || safe.kind === ErrorKind.Timeout || safe.kind === ErrorKind.Cancelled) {
         try {
           const session = await this.#readSession(options);
           if (session) { this.#assertAuthAttempt(authAttempt); return this.#establish(session); }
-        } catch { /* response loss remains uncertain; no blind second auth mutation */ }
+        } catch { /* response loss remains uncertain; no blind second auth mutation, a persisted guest capability is replayed only by the next explicit call */ }
         this.#setState({ status: "reauthRequired" });
         throw new CrxError(ErrorKind.UnknownOutcome, safe.status, safe.attempts, { operation: path, deliveryState: "uncertain" });
       }
       this.#setState(safe.kind === ErrorKind.Auth ? { status: "signedOut" } : { status: "reauthRequired" });
       throw safe;
+    }
+  }
+
+  /**
+   * Misafir bootstrap sırrını sunucuya gönderir; saklı sır reddedilirse bir kez yenisiyle dener.
+   *
+   * **Neden yazıldı:** Sır saklanıp yeniden sunulduğunda (SPEC-0372, Open Play SPEC-0159 K8g) sunucu onu
+   * süresi dolmuş ya da emekli diye reddedebilir; bu durumda misafir kimliği kurtarılamaz ve oyuncunun
+   * yeni bir misafirle devam edebilmesi gerekir. Sır istekten **önce** depoya yazıldığı için kayıp yanıt
+   * aynı misafire döner.
+   * **Kullanım:** Yalnız `signInGuest` çağırır. `account_banned` reddi yeniden denenmez ve sır silinmez
+   * (banlı oyuncu yeni misafir açamaz, K9h). Yalnız **depodan gelen** sır reddi yeni sır üretir;
+   * bu çağrıda üretilen sırrın reddi çağırana döner. Yalnız uç işleyicisinin 403'ü (CSRF kapısı
+   * geçilmiş, döndürülmüş token taşıyor, `account_banned` değil) sırrı döndürür; 401 (`x-crx-env`
+   * eksik ya da bozuk) ve CSRF/origin katmanı 403'ü hatayı olduğu gibi çağırana verir ve saklı sır
+   * değişmez. Döngü yoktur: en çok iki istek (CSRF katmanının tek taze-grant yeniden gönderimi hariç).
+   *
+   * # Parametreler
+   * - `owner: bigint` — çağrının başındaki scope generation'ı; değişirse yeniden deneme yapılmaz.
+   * - `authAttempt: bigint` — çağrının auth deneme sayacı; yeni bir deneme başladıysa yeniden deneme yapılmaz.
+   * - `options: SessionOperationOptions` — deadline ve iptal sinyali.
+   *
+   * # Hatalar
+   * - `CrxError` — ikinci denemenin ya da yeniden denenmeyen ilk denemenin hatası.
+   */
+  async #postGuestBootstrap(owner: bigint, authAttempt: bigint, options: SessionOperationOptions): Promise<void> {
+    const send = (token: string): Promise<HttpResult> => this.#mutation(GUEST_SIGN_IN_PATH, { bootstrap_token: token }, options, {}, "POST", IDENTITY_MUTATION);
+    const acquired = await this.#guestBootstrap.acquire();
+    this.#assertGeneration(owner);
+    this.#assertAuthAttempt(authAttempt);
+    try {
+      await send(acquired.token);
+    } catch (error: unknown) {
+      if (!acquired.stored || !isEndpointGuestRejection(error)) throw error;
+      this.#assertGeneration(owner);
+      this.#assertAuthAttempt(authAttempt);
+      const fresh = await this.#guestBootstrap.rotate();
+      this.#assertGeneration(owner);
+      this.#assertAuthAttempt(authAttempt);
+      await send(fresh);
     }
   }
 
@@ -1177,6 +1302,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     } catch (error: unknown) {
       if (this.#generation !== owner || this.#authAttempt !== authAttempt) throw scopeChanged();
       const safe = normalizePlayerError(error);
+      if (isAccountBanned(safe)) { this.#setState({ status: "banned" }); throw safe; }
       if (safe.kind === ErrorKind.Network || safe.kind === ErrorKind.Timeout || safe.kind === ErrorKind.Cancelled || safe.kind === ErrorKind.UnknownOutcome) {
         // Refresh rotation may have committed. Probe once with the browser's current
         // cookie jar; the old refresh token is never sent a second time by this path.
@@ -1202,6 +1328,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   }
 
   #establish(session: SessionWire): AuthenticatedSession {
+    // A registered (non-guest) identity must not stay reachable through the stored guest capability (SPEC-0372, K8g).
+    if (session.isGuest === false) void this.#guestBootstrap.clear();
     const previousGeneration = this.#generation;
     const generation = ++this.#generation;
     this.#browser.publish({ type: "scopeInvalidated", generation: previousGeneration });
@@ -1222,8 +1350,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   }
 
   #setState(state: SessionState): void {
-    // A signed-out (logout, changePassword) or disposed client forgets the profile; a later session never resurrects the email.
-    if (state.status === "signedOut" || state.status === "disposed") this.#profile = undefined;
+    // A signed-out (logout, changePassword), banned or disposed client forgets the profile; a later session never resurrects the email.
+    if (state.status === "signedOut" || state.status === "banned" || state.status === "disposed") this.#profile = undefined;
     this.#state = state;
     for (const listener of this.#listeners) {
       try { listener(state); } catch { /* one UI listener cannot kill the session owner */ }
@@ -1326,8 +1454,9 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * - `extraHeaders: Record<string, string>` — plugin sözleşme/idempotency başlıkları.
    * - `method: string` — HTTP metodu; varsayılan `POST`.
    * - `policy: MutationPolicy` — çağrı başına opt-in politika (lock içi kapsam kontrolü, gönderim
-   *   anının işaretlenmesi, lock bırakılmadan yapılan başarı geçişi ve CSRF katmanınca kabul edilmiş
-   *   403'ü yeniden denememe); boş nesne mevcut davranıştır.
+   *   anının işaretlenmesi, lock bırakılmadan yapılan başarı geçişi ve yalnız CSRF katmanı reddini
+   *   yeniden gönderme); boş nesne mevcut davranıştır. Politikadan bağımsız olarak `account_banned`
+   *   403'ü hiçbir modda yeniden gönderilmez (SPEC-0372).
    *
    * # Dönüş
    * - `HttpResult` — 2xx yanıtın durum, başlık ve gövdesi.
@@ -1362,7 +1491,9 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       return await attempt(false);
     } catch (error: unknown) {
       if (!(error instanceof CrxError) || error.status !== 403) throw error;
-      if (policy.retryOnlyCsrfRejected === true && csrfAcceptedFailures.has(error)) throw error;
+      // A banned answer is a definitive endpoint decision, never a stale-CSRF symptom (SPEC-0372).
+      if (isAccountBanned(error)) throw error;
+      if (policy.retryOnlyCsrfRejected === true && !isCsrfRejection(error)) throw error;
       // Fresh grant and resend in ONE lane section: no other tab can replace the single CSRF cookie in between.
       return attempt(true);
     }
@@ -1641,7 +1772,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
 
   /** Başka bir tab aynı origin lane'inde scope'u devre dışı bıraktığında fence uygular. */
   #onCoordination(event: import("./browser.js").BrowserCoordinationEvent): void {
-    if (this.#disposed || event.type !== "scopeInvalidated" || event.generation !== this.#generation || this.#state.status === "signedOut" || this.#state.status === "disposed") return;
+    if (this.#disposed || event.type !== "scopeInvalidated" || event.generation !== this.#generation || this.#state.status === "signedOut" || this.#state.status === "banned" || this.#state.status === "disposed") return;
     ++this.#authAttempt;
     ++this.#generation;
     this.#csrfToken = undefined;
@@ -1693,15 +1824,48 @@ function validPasswordText(value: unknown): value is string {
   return typeof value === "string" && value.length >= 1 && value.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(value);
 }
 
-function createGuestBootstrapToken(): string {
-  const bytes = new Uint8Array(32);
-  try {
-    if (!globalThis.crypto || typeof globalThis.crypto.getRandomValues !== "function") throw new Error();
-    globalThis.crypto.getRandomValues(bytes);
-  } catch {
-    throw configuration();
-  }
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+/**
+ * Hatanın misafir bootstrap uç işleyicisinin saklı sırrı geçersiz sayan reddi olup olmadığını söyler.
+ *
+ * **Neden yazıldı:** Saklı sır yalnız sunucu onu emekli, süresi dolmuş ya da silinmiş sahipli diye
+ * reddettiğinde (işleyicinin 403'ü) atılmalıdır. CSRF/origin katmanı 403'ü ya da 401 gibi sırla ilgisiz
+ * bir ret sırrı kalıcı olarak kaybettirirse oyuncu kurtarılabilir misafir kimliğini yitirir (SPEC-0372).
+ * **Kullanım:** Yalnız `#postGuestBootstrap` çağırır. CSRF kapısı yanıta `x-csrf-token` başlığını yalnız
+ * isteği kabul ettikten sonra ekler (`csrfAcceptedFailures` işareti); reddinde eklemez.
+ *
+ * # Parametreler
+ * - `error: unknown` — `#mutation` hatası.
+ *
+ * # Dönüş
+ * - `boolean` — `true` ise saklı sır döndürülüp bir kez yenisiyle denenebilir; banlı hesap hiçbir zaman.
+ */
+function isEndpointGuestRejection(error: unknown): boolean {
+  return error instanceof CrxError && error.kind === ErrorKind.Auth && error.status === 403 &&
+    csrfAcceptedFailures.has(error) && !isAccountBanned(error);
+}
+
+/** Hatanın sunucunun banlı hesap reddi olup olmadığını (`Auth` + `account_banned`) söyler (SPEC-0372, K9h). */
+function isAccountBanned(error: CrxError): boolean {
+  return error.kind === ErrorKind.Auth && error.code === ACCOUNT_BANNED_CODE;
+}
+
+/**
+ * 403'ün CSRF katmanı reddi olup olmadığına karar verir (`retryOnlyCsrfRejected` yeniden gönderim kapısı).
+ *
+ * **Neden yazıldı:** Eskiden her 403 taze CSRF grant'iyle yeniden gönderiliyordu; yanlış parola da
+ * ikinci kez deneniyor ve sunucu tarafı sınırlar yarıya iniyordu (B7). CSRF reddi düz metindir ve
+ * döndürülmüş token taşımaz; makine kodlu (JSON) ya da döndürülmüş token'lı 403 uç kararıdır.
+ * Başlık CORS ile gizliyse token ayrımı yapılamaz; makine kodu ayrımı yine de çalışır, kodsuz 403 için
+ * eski davranış (tek yeniden gönderim) korunur.
+ *
+ * # Parametreler
+ * - `error: CrxError` — 403 durumlu `#request` hatası.
+ *
+ * # Dönüş
+ * - `boolean` — `true` ise CSRF reddi sayılır ve taze grant ile bir kez yeniden gönderilebilir.
+ */
+function isCsrfRejection(error: CrxError): boolean {
+  return error.code === null && !csrfAcceptedFailures.has(error);
 }
 
 function decodeSession(value: JsonValue | null, environmentId: EnvironmentId): SessionWire {

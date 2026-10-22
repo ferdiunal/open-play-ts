@@ -1,5 +1,21 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0372 / SPEC-0372 (2026-10-22):** 0.1.10 ready locally on `feat/guest-bootstrap-banned-0.1.10` (Open Play SPEC-0159
+  S2, K8g + K9 + B7 / CHG-0580): `signInGuest` persists the guest bootstrap capability (`guestBootstrap`: `localStorage` in a
+  browser, memory elsewhere, `false` = never, or a custom `GuestBootstrapStore`) and replays it after a lost session; HTTP 403
+  `account_banned` sets the new terminal `banned` session state (never re-sent, secret kept, no new guest); identity endpoints
+  (`signInEmail`/`signUpEmail`/`signInGuest`/`upgradeGuest`) re-send a 403 only for a CSRF rejection. Port of the Open Play repo
+  copy at `15854c2` onto this package's own session code (`retryOnlyCsrfRejected`/`csrfAcceptedFailures` instead of Open Play's
+  `csrfRejectionOnly`/`ENDPOINT_REJECTIONS`); product-artifact parts (1.39.0 binding, version-gate and artifact pins,
+  `pin.json` hash) are not ported (SPEC-0363). Local gates green (289/289). Commit hash, push, tag and publish belong to the
+  coordinator. → CHG-0372
+  - Closes the CHG-0367 debt "sign-in/sign-up/`upgradeGuest` still retry every 403". `isCsrfRejection` also treats a JSON
+    machine `code` as an endpoint decision, so `rename`/`changePassword` share that rule (no change against the real server,
+    which answers text/plain there).
+  - Notes (same as the Open Play copy, not changed here): `logout` from the `banned` state still calls the server and a 401
+    clears the stored secret, so that path lets the player open a new guest afterwards; a missing `crypto.getRandomValues` now
+    surfaces as `Configuration` with the state moved to `reauthRequired` (0.1.9 threw before touching the state).
+
 - **CHG-0371 / SPEC-0371 (2026-10-17):** 0.1.9 ready locally on `feat/state-keepalive-0.1.9` (Open Play SPEC-0148 S1b,
   K20 / CHG-0522): `PluginModuleDefinition.stateKeepalive?` (`PluginStateKeepalive`, re-exported from `./player`) and
   `stateRetentionMs?`, validated like Rust `validate_state_keepalive` and passed into the frozen binding module. Port of the

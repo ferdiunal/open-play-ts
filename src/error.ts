@@ -19,6 +19,15 @@ export enum ErrorKind {
   /** Scope veya session generation değişti; eski iş fence edildi. */ ScopeChanged = "scope_changed",
 }
 
+/**
+ * Sunucunun banlı hesap için JSON hata zarfında döndürdüğü makine kodu (SPEC-0372, Open Play SPEC-0159 K9b).
+ *
+ * **Neden yazıldı:** Banlı oyuncunun girişi HTTP 403 + `{ "code": "account_banned" }` ile reddedilir;
+ * SDK bunu genel `Auth` reddinden ayırıp `banned` oturum durumuna eşler ve yeni misafir açmaz.
+ * Tüketici `error.code === ACCOUNT_BANNED_CODE` ile aynı ayrımı yapar; string literal dağılmaz.
+ */
+export const ACCOUNT_BANNED_CODE = "account_banned";
+
 /** Command/realtime hatasına eklenebilen, log'a güvenle taşınabilir metadata. */
 export interface CrxErrorOptions {
   /** Backend'in redacted machine code'u; ham gövde değildir. */

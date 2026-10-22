@@ -8,7 +8,7 @@ export class CrxClient extends CrxApi {
 }
 export type { ClientOptions, RequestOptions } from "./transport.js";
 export type { PaginationOptions } from "./pagination.js";
-export { CrxError, ErrorKind } from "./error.js";
+export { CrxError, ErrorKind, ACCOUNT_BANNED_CODE } from "./error.js";
 export { encodeModel, decodeModel } from "./codec.js";
 export { parseJson, stringifyJson, LosslessNumber } from "./json.js";
 export type { JsonValue } from "./json.js";
@@ -22,6 +22,15 @@ export type {
   PluginCompatibilityPin,
 } from "./game.js";
 export { createPlayerClient } from "./player.js";
+export {
+  createMemoryGuestBootstrapStore,
+  createStorageGuestBootstrapStore,
+} from "./guest-bootstrap.js";
+export type {
+  GuestBootstrapScope,
+  GuestBootstrapStorageLike,
+  GuestBootstrapStore,
+} from "./guest-bootstrap.js";
 export type {
   AuthenticatedSession,
   ChangePasswordInput,
