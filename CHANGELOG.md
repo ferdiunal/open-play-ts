@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0372 (Open Play SPEC-0159 S2, K8g + K9 + B7 / CHG-0580: guest bootstrap persistence and banned accounts)
 **Spec:** `docs/specs/SPEC-0372-guest-bootstrap-banned.md`
-**Commit:** PENDING (the coordinator pins the hash)
+**Commit:** `d5b2a4b` (port) + `7ebb4f3` (independent review fixes)
 
 `signInGuest` now persists the guest bootstrap capability (browser `localStorage` by default, memory elsewhere, opt-out or
 custom store via `guestBootstrap`) and replays it after a lost session, so a returning guest reaches the same player. A new
