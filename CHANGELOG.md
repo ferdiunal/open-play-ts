@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0373 (Open Play SPEC-0156 takibi / CHG-0592–0593; ArenaRace SPEC-044 S2b–S2c)
 **Spec:** `docs/specs/SPEC-0373-reconnect-base-close-info.md`
-**Commit:** __COMMIT__
+**Commit:** `5102f4e`
 
 `RealtimeClientOptions.reconnectBaseMs` (varsayılan 1000 = eski merdiven; 100..10 000, dışı `Configuration`): yeniden bağlanma
 merdiveninin tabanı seçilebilir, `min(base · 2^(n−1), 30 000)` + jitter kuralı aynı. `RealtimeClient.lastClose` (`RealtimeCloseInfo`:
