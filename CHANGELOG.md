@@ -1,5 +1,19 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.11] — 2026-10-22
+
+**Change ID:** CHG-0373 (Open Play SPEC-0156 takibi / CHG-0592–0593; ArenaRace SPEC-044 S2b–S2c)
+**Spec:** `docs/specs/SPEC-0373-reconnect-base-close-info.md`
+**Commit:** `5102f4e`
+
+`RealtimeClientOptions.reconnectBaseMs` (varsayılan 1000 = eski merdiven; 100..10 000, dışı `Configuration`): yeniden bağlanma
+merdiveninin tabanı seçilebilir, `min(base · 2^(n−1), 30 000)` + jitter kuralı aynı. `RealtimeClient.lastClose` (`RealtimeCloseInfo`:
+`code`, `reason` ≤ 120 karakter ve kontrol karakteri yok, `wasClean`, `local`): son soket kapanışının güvenli özeti; uzak/ağ kapanışı
+`onclose` event'inden, istemcinin kendi protokol kapatması `local: true` ile. `RealtimeState` şekli ve varsayılan zamanlama değişmez.
+
+Neden: 2026-10-22 oyuncu kaydında bir pencere 8 s snapshot alamadı; mekanizma soket düşmesi → `recovering` → 1 s / 2 s / 4 s
+merdiveni, sebep ise görünmezdi. Oyun istemcisi (ArenaRace) tabanı 250 ms'e çekip kapanış kodunu netlog'a yazar.
+
 ## [0.1.10] — 2026-10-22
 
 **Change ID:** CHG-0372 (Open Play SPEC-0159 S2, K8g + K9 + B7 / CHG-0580: guest bootstrap persistence and banned accounts)

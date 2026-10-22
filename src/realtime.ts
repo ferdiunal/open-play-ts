@@ -82,6 +82,21 @@ export interface RealtimeState {
   readonly error: CrxError | null;
 }
 
+/**
+ * Son soket kapanışının güvenli özeti (SPEC-0373). Uygulama `recovering`'e geçişte bunu kaydeder ve soketin NEDEN düştüğünü
+ * (ağ 1006, sunucu 1011/1012, kendi protokol kapatmamız) ayırt eder. Ham event ve ticket taşımaz.
+ */
+export interface RealtimeCloseInfo {
+  /** WebSocket kapanış kodu (1000..4999); event'te yoksa null. */
+  readonly code: number | null;
+  /** Kapanış sebebi; kontrol karakterleri silinmiş, en çok 120 karakter; boşsa null. */
+  readonly reason: string | null;
+  /** Tarayıcının `wasClean`'i; event'te yoksa null. */
+  readonly wasClean: boolean | null;
+  /** `true` ise soketi bu istemci kapattı (protokol ihlali, auth zaman aşımı vb.), `false` ise uzak uç ya da ağ. */
+  readonly local: boolean;
+}
+
 /** Host ACK durumları; Rust enum serileştirmesiyle aynı değerlerdir. */
 export enum RealtimeAckStatus {
   /** Input authoritative state'i ilerletti. */
@@ -261,6 +276,12 @@ export interface RealtimeClientOptions {
   readonly autoReconnect?: boolean;
   /** Backoff denemesi üst sınırı; sonsuz timer zinciri yoktur. */
   readonly maxReconnectAttempts?: number;
+  /**
+   * Yeniden bağlanma merdiveninin ilk gecikmesi (ms); `n`. deneme `min(reconnectBaseMs · 2^(n−1), 30 000)` + [0, base) jitter.
+   * Varsayılan 1000 (eski davranış). 100..10 000; dışı `Configuration`. Oyunlar (20 Hz street) ilk denemeyi 250 ms'e çeker:
+   * tek soket düşmesi 1–2 s yerine ~0,3 s, üç deneme 7–14 s yerine ~2–4 s sürer (SPEC-0373).
+   */
+  readonly reconnectBaseMs?: number;
   /** Heartbeat aralığı; default 15 saniye. */
   readonly heartbeatMs?: number;
   /** Auth deadline; backend 5 saniye üst sınırına göre default 5 saniye. */
@@ -605,6 +626,18 @@ function configuration(): CrxError { return new CrxError(ErrorKind.Configuration
 function contract(): CrxError { return new CrxError(ErrorKind.Contract); }
 function realtimeError(status: number | null = null, operation?: string): CrxError {
   return new CrxError(ErrorKind.Realtime, status, 0, operation === undefined ? {} : { operation });
+}
+/** Kapanış sebebini kontrol karakterlerinden arındırıp 120 karaktere kırpar; boşsa null (SPEC-0373). */
+function safeCloseReason(reason: unknown): string | null {
+  if (typeof reason !== "string" || reason.length === 0) return null;
+  const clean = reason.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 120);
+  return clean.length === 0 ? null : clean;
+}
+/** Native `CloseEvent`'ten (ya da sahte soketin `{ code, reason }`'ından) güvenli kapanış özeti (SPEC-0373). */
+function closeInfo(event: unknown): RealtimeCloseInfo {
+  const record = typeof event === "object" && event !== null ? (event as { code?: unknown; reason?: unknown; wasClean?: unknown }) : {};
+  const code = typeof record.code === "number" && Number.isInteger(record.code) && record.code >= 1000 && record.code <= 4999 ? record.code : null;
+  return { code, reason: safeCloseReason(record.reason), wasClean: typeof record.wasClean === "boolean" ? record.wasClean : null, local: false };
 }
 function backpressure(operation?: string): CrxError {
   return new CrxError(ErrorKind.Backpressure, null, 0, operation === undefined ? {} : { operation });
@@ -978,6 +1011,8 @@ export class RealtimeClient implements RealtimeConnection {
   #heartbeatTimer: TimerState | undefined;
   #reconnectTimer: TimerState | undefined;
   #reconnectAttempt = 0;
+  readonly #reconnectBaseMs: number;
+  #lastClose: RealtimeCloseInfo | null = null;
   #disposed = false;
   #connectedOnce = false;
 
@@ -1030,6 +1065,7 @@ export class RealtimeClient implements RealtimeConnection {
     this.#random = options.random ?? Math.random;
     this.#autoReconnect = options.autoReconnect ?? true;
     this.#maxReconnectAttempts = bounded(options.maxReconnectAttempts, 8, 0, 20);
+    this.#reconnectBaseMs = bounded(options.reconnectBaseMs, 1_000, 100, 10_000);
     this.#heartbeatMs = bounded(options.heartbeatMs, 15_000, 10, 60_000);
     this.#authTimeoutMs = bounded(options.authTimeoutMs, 5_000, 1, 5_000);
     this.#commandTimeoutMs = bounded(options.commandTimeoutMs, 15_000, 1, 120_000);
@@ -1041,6 +1077,8 @@ export class RealtimeClient implements RealtimeConnection {
 
   /** Current state machine state; returned object immutable'dir. */
   get state(): RealtimeState { return { ...this.#state }; }
+  /** Son soket kapanışının güvenli özeti; hiç kapanmadıysa null (SPEC-0373). */
+  get lastClose(): RealtimeCloseInfo | null { return this.#lastClose; }
 
   /** Socket hazırsa aynı promise'i paylaşarak authenticated connection döndürür. */
   connect(): Promise<RealtimeConnection> {
@@ -1348,6 +1386,7 @@ export class RealtimeClient implements RealtimeConnection {
 
   #transportFailure(error: CrxError, closeCode: number, reason: string): void {
     if (this.#disposed || this.#state.status === "closed") return;
+    this.#lastClose = { code: closeCode, reason: safeCloseReason(reason), wasClean: true, local: true };
     this.#rejectPendingJoins(error);
     this.#rejectPendingLeaves(error);
     this.#rejectPendingInputs(unknownInputOutcome());
@@ -1362,8 +1401,9 @@ export class RealtimeClient implements RealtimeConnection {
     }
   }
 
-  #onSocketClose(socketGeneration: bigint, ownerGeneration: bigint, _event: unknown): void {
+  #onSocketClose(socketGeneration: bigint, ownerGeneration: bigint, event: unknown): void {
     if (socketGeneration !== this.#socketGeneration) return;
+    this.#lastClose = closeInfo(event);
     this.#clearHeartbeat();
     this.#socket = undefined;
     ++this.#socketGeneration;
@@ -1989,7 +2029,7 @@ export class RealtimeClient implements RealtimeConnection {
   #scheduleReconnect(): void {
     if (!this.#autoReconnect || this.#disposed || this.#reconnectTimer || this.#reconnectAttempt >= this.#maxReconnectAttempts) return;
     this.#reconnectAttempt++;
-    const base = Math.min(1_000 * 2 ** Math.min(this.#reconnectAttempt - 1, 5), 30_000);
+    const base = Math.min(this.#reconnectBaseMs * 2 ** Math.min(this.#reconnectAttempt - 1, 5), 30_000);
     const randomValue = this.#random();
     const random = Number.isFinite(randomValue) ? Math.max(0, Math.min(1, randomValue)) : 0;
     this.#reconnectTimer = { handle: this.#clock.setTimeout(() => {
