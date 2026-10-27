@@ -156,6 +156,17 @@ try {
 
 **Strict input pipelining (Open Play SPEC-0146).** Subscription başına ACK beklemeden en çok `maxPendingInputs` strict input uçuşta olabilir (`createPlayerClient({ realtime: { maxPendingInputs } })` veya `RealtimeClientOptions`; tamsayı 1..8, varsayılan 4, aralık dışı değer `Configuration` hatası). Etkin derinlik `min(maxPendingInputs, descriptor.burst)`'tür. Input descriptor'ı `ratePerSecond` ve `burst` taşıyorsa SDK subscription başına bir istemci token bucket'ı uygular: kapasite `max(1, burst − ceil(ratePerSecond / 2))` (sunucunun bucket'ından 0,5 s daha sıkı), dolum `ratePerSecond` token/s, (yeniden) join'de dolu, zaman enjekte `clock`'tan. Pencere doluysa, token yoksa ya da soket tamponu doluysa `input.send` sıra numarası harcamadan `Backpressure` ile reddeder; bu desync değildir, consumer o tick'i atlar. Frame sokete verilmeden oluşan diğer yerel hatalar da (codec veya frame boyutu `Contract`, soket gönderim hatası) sırayı ve bucket token'ını geri verir: sonraki input aynı `inputSeq`'i taşır, sunucuda sıra boşluğu ve resync oluşmaz. Saat geri adım atarsa (varsayılan `Date.now()`) bucket o adımda dolmaz ama donmaz da; dolum sonraki ilerlemeyle hemen sürer. Uçuştaki bir input sunucuda CAS öncesi reddedilirse (ör. `CapacityExceeded`) yalnız o input reddedilir; sonraki input'ların `ResyncRequired` ACK'leri tek bir full resync'e dönüşür, aynı boşluğun diğer ACK/hataları sonucuyla kapanır ve ikinci resync açmaz. Resync'in kendisi başarısız olursa subscription yine `stale` olur. `maxPendingInputs: 1` eski "ACK gelmeden ikinci input yok" davranışıdır.
 
+**AFK kapanışı (`idleClosed`, SPEC-0374 / Open Play SPEC-0181, 0.1.12).** Sunucu, oyuncudan `CRX_REALTIME_IDLE_TIMEOUT_SECS` (vars. 5 dk) süredir oyuncu etkinliği gelmeyen soketi tipli `Error` çerçevesi olmadan WebSocket kapanış çerçevesiyle kapatır: kod `REALTIME_IDLE_CLOSE_CODE` (`4100`), neden `REALTIME_IDLE_CLOSE_REASON` (`idle_timeout`). Duraklatma (Esc, garaj, menü) keep-alive girdisi gönderdiği için AFK sayılmaz. **Park durumu opt-in'dir:** `RealtimeClientOptions.onIdleClose(info)` verilirse istemci bu kapanışta `state.status === 'idleClosed'` olur (terminal; `autoReconnect` açık olsa da otomatik yeniden bağlanma YOKTUR, `state.error` `null`), geri çağrı bir kez çağrılır ve abonelikler `recovering` kalır; geri çağrı VERİLMEZSE kapanış sıradan bir soket düşmesi gibi işlenir (SDK kendisi yeniden bağlanır, `lastClose` yine kaydedilir), böylece kapanışı ele almayan bir tüketici sürüm yükseltince sessizce takılı kalmaz (yalnız durumu yoklayan uygulama boş bir işlev verebilir). Uygulama "Devam et" gösterir ve kullanıcı onayında `realtime.connect()` çağırır: yeni bilet alınır ve abonelikler cursor'larıyla kurtarılır. Durum yoklayan uygulama aynı bilgiyi `isIdleClose(realtime.lastClose)` ile okur (kod ve neden birlikte aranır; yerel kapanış sayılmaz). Eski SDK (≤ 0.1.11) bu kapanışı sıradan soket düşmesi sayıp yeniden bağlanır.
+
+```ts
+const client = createPlayerClient({
+  baseUrl, environmentId,
+  realtime: { onIdleClose: () => showContinueButton(() => client.realtime.connect()) },
+});
+```
+
+**İlişkisiz `ResyncRequired` (SPEC-0374 / Open Play SPEC-0181, 0.1.12).** Sunucu `ResyncRequired` hatasını yalnız join'in `requestId`'siyle ya da `requestId`'siz durable iletici görevinden yazar. SDK artık tam resync'i yalnız ilgili aboneliğe gönderir: korelasyonlu join/girdi → o abonelik; `requestId` var ama bekleyen hiçbir isteğe bağlanmıyorsa (geç yanıt) yok sayılır; `requestId` yoksa yalnız cursor taşıyan (durable) abonelikler. Başka bir aboneliğin join hatası canlı aboneliklere tam resync yaptırmaz.
+
 `CommandHandle.lookup()` sonucu oyun-bağımsız bir `committed | pending | rejected | notFound | expired` discriminated union'dır. `committed` response schema ile decode edilir; `pending`, `rejected` ve `expired` aynı command'ı tekrar göndermez. `notFound`, backend B3 sözleşmesi exact-key replay'e izin veriyorsa yalnız aynı idempotency key ile `resume()` kapısını açar. Gerçek result endpoint'i descriptor'ın `resultPath` alanından generated binding ile gelir; SDK consumer endpoint'i uydurmaz.
 
 ### Oyun-bağımsız `GameClient` ve public query
@@ -399,5 +410,5 @@ Generated model/operation/schema/API/pin dosyaları `src/generated` içindedir, 
 Paket sürümü `package.json` içindeki semantik sürümdür. Release tag'i aynı sürümün başına `v` eklenmiş biçimde oluşturulur; Actions tag'i doğrular, build/typecheck/test/bundle kapılarını çalıştırır ve `GITHUB_TOKEN` ile GitHub Packages'a yayımlar.
 
 ```bash
-gh release create v0.1.10 --repo ferdiunal/open-play-ts --target main --generate-notes
+gh release create v0.1.12 --repo ferdiunal/open-play-ts --target main --generate-notes
 ```

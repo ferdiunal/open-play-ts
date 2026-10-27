@@ -1,5 +1,78 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.12] — 2026-10-27
+
+**Change ID:** CHG-0374 (Open Play SPEC-0181 K9 + K10 + K11 / CHG-0688: AFK realtime kesmesi + ilişkisiz `ResyncRequired` daraltması)
+**Spec:** `docs/specs/SPEC-0374-realtime-idle-close-resync-narrowing.md`
+**Commit:** `ee9525b`
+
+Sunucunun AFK (boşta) kesmesi artık bir durum + geri çağrı olarak görünür. `RealtimeStatus` yeni üyesi `"idleClosed"` (terminal),
+`RealtimeClientOptions.onIdleClose(info)` (`createPlayerClient({ realtime: { onIdleClose } })` ile de verilir), `isIdleClose(info)` ve
+sabitler `REALTIME_IDLE_CLOSE_CODE` (`4100`) / `REALTIME_IDLE_CLOSE_REASON` (`"idle_timeout"`) `.` ve `./realtime` kökünden dışa açılır.
+İkinci değişiklik: ilişkisiz `ResyncRequired` artık tüm aboneliklere tam resync yaptırmaz.
+
+AFK kapanışı. Sunucu, `CRX_REALTIME_IDLE_TIMEOUT_SECS` (varsayılan 5 dk) boyunca oyuncu etkinliği gelmeyen soketi tipli bir `Error`
+çerçevesi olmadan WebSocket kapanış çerçevesiyle kapatır: kod `4100`, neden `idle_timeout`. Tipli bir `Error` kodu 0.1.11 ve öncesinde
+terminal `upgradeRequired`'a düşerdi; kapanış kodu eski istemci için sıradan bir soket düşmesidir ve yeniden bağlanır. **Park durumu
+opt-in'dir:** `onIdleClose` verilirse istemci `4100`/`idle_timeout` kapanışında `status: "idleClosed"` olur (`autoReconnect` açık olsa
+da otomatik yeniden bağlanma yoktur, `state.error` `null`), geri çağrı bir kez çağrılır (fırlatan geri çağrı yutulur) ve abonelikler
+`recovering` kalır. `onIdleClose` VERİLMEZSE kapanış 0.1.11'deki gibi sıradan bir düşmedir (`backoff`, SDK yeniden bağlanır, `lastClose`
+yine kaydedilir): kapanışı ele almayan bir tüketici sürüm yükseltince sessizce takılı kalmaz. Uygulama "Devam et" gösterip onayda
+`realtime.connect()` çağırır; yeni bilet alınır ve abonelikler cursor'larıyla kurtarılır. Yalnızca durumu yoklayan uygulama
+`isIdleClose(realtime.lastClose)` ile aynı bilgiyi okur (kod ve neden birlikte aranır, yerel kapanış sayılmaz). `1006`, `1001`, `4011`,
+`4100` + başka neden, `4101` + `idle_timeout` ve `1000` + `idle_timeout` yeniden bağlanmaya devam eder. `idleClosed`
+`#updateConnectionStatus` tarafından ezilmez. `RealtimeStatus` üzerinde kapsamlı `switch` yazan tüketicilerin yeni üyeyi ele alması gerekir.
+
+`ResyncRequired` daraltması. Sunucu bu hatayı yalnız join'in `requestId`'siyle ya da `requestId`'siz durable olay iletici görevinden
+yazar; eski SDK korelasyonsuz olanı tüm aboneliklere dağıtıyordu, bir aboneliğin join hatası canlı abonelikleri de tam resync'e
+sokuyordu. Şimdi: korelasyonlu join/girdi yalnız o aboneliği; `requestId` var ama bekleyen hiçbir isteğe bağlanmıyorsa (geç yanıt)
+yok sayılır; `requestId` yoksa yalnız cursor taşıyan (durable) abonelikler resync'e girer, efemer snapshot abonelikleri kendi yoluyla
+(ACK) kurtarılır.
+
+Değişmeyen: tel biçimi, üretilmiş REST yüzeyi (`src/generated/*`, `pin.json`), eklenti artefakt sınırı (SPEC-0363) ve varsayılan
+yeniden bağlanma zamanlaması. Kaynak, Open Play repo kopyasının SPEC-0181 değişim kümesidir (`fa0fd7ba` + inceleme düzeltmesi
+`e95b07be`, taban `36778411`): bu paketteki `src/realtime.ts` o tabanla bayt bayt aynı olduğundan `src/realtime.ts` değişikliği
+aynen uygulandı; tek sapma JSDoc'taki ürün adının oyun-bağımsız bir ifadeyle değiştirilmesidir (`test/sdk-boundary.test.mjs` ürün
+adlarını `src` içinde yasaklar). Open Play'in `package-ride` üretilmiş örneği, `pin.json` özeti ve Rust artefakt sözleşme testi
+(SPEC-0179 yenilemeleri; birleşim commit'i `21311c3c` ile gelen 3 dosya) ürün artefaktına bağlıdır ve SPEC-0363 gereği bilerek
+alınmadı. Open Play'in `package.test.mjs` tarball adı düzeltmesi bu pakette zaten vardı (sürüm `package.json`'dan okunur).
+
+**Anlatı:** Open Play'in AFK soket kesmesi (SPEC-0181) için SDK tarafını bu pakete taşıdım: sunucu `4100`/`idle_timeout` koduyla
+kapatınca, tüketici `onIdleClose` verdiyse istemci `idleClosed` durumuna geçip duruyor ve "Devam et"te `connect()` ile cursor'lardan
+devam ediyor; vermediyse hiçbir şey değişmiyor, eskisi gibi yeniden bağlanıyor. Buna ek olarak ilişkisiz `ResyncRequired`
+hatasının canlı abonelikleri toptan resync'e sokmasını kapattım. Open Play'in değişikliğini dosya kopyalamadan, yalnız
+`realtime.ts` yamasını (bu depodaki dosya Open Play'in tabanıyla aynıydı), README bölümünü ve yeni test dosyasını alarak yaptım;
+ürün artefaktına bağlı üç dosyayı SPEC-0363 gereği bilerek almadım. Push ve PR dışında bir şey yapılmadı: birleştirme, tag ve
+yayın Open Play kapıları geçince koordinatörde.
+
+### Affected files
+
+- `src/realtime.ts` — `RealtimeStatus` `"idleClosed"`, `REALTIME_IDLE_CLOSE_CODE`/`REALTIME_IDLE_CLOSE_REASON`, `isIdleClose`,
+  `RealtimeClientOptions.onIdleClose`, `#onSocketClose` park dalı (yalnız `connectedOnce && onIdleClose && isIdleClose`),
+  `#handleErrorFrame` `ResyncRequired` hedef daraltması, `#updateConnectionStatus` `idleClosed` kilidi.
+- `README.md` — "AFK kapanışı (`idleClosed`…)" ve "İlişkisiz `ResyncRequired`" bölümleri, release örneği `v0.1.12`.
+- `test/realtime-idle-close.test.mjs` — yeni, 10 test (S1, S1b, S2, S3, S4, S5, S6, S7, S8, S9); Open Play kopyasıyla aynı, yalnız
+  üst yorum SPEC-0374'e atıf verir.
+- `package.json`, `package-lock.json` — 0.1.12 (yalnız kök sürüm alanları).
+- `docs/specs/SPEC-0374-realtime-idle-close-resync-narrowing.md`, `MEMORY.md`, `CHANGELOG.md` — spec, hafıza ve bu kayıt.
+
+### Verification
+
+Yerel (2026-10-27, Node 22.23.4, npm 10.9.9; her komut `systemd-run --user --scope -p MemoryMax=2G` (Chromium kapıları `3G`),
+`MemorySwapMax=256M`, `taskset -c 2-11`; hosted CI ve yayın çalıştırılmadı).
+
+- Önce kırmızı. `origin/main` (`7fe76e8`) kaynağına yeni test dosyası eklenince dosya yüklenmiyor (`REALTIME_IDLE_CLOSE_CODE` dışa
+  aktarımı yok, 0/1). Yalnız sabitler/`isIdleClose` ve durum birliği eklenince (davranış yok) 10 testten 7'si KIRMIZI (S1, S1b, S2,
+  S4, S5, S6, S8), 3'ü yeşil (S7, S9 ve S3 kontrol testleri); tam port sonrası 10/10 yeşil.
+- publish.yml adımları (`npm publish` öncesi), sırayla: `npm ci --ignore-scripts --no-audit --no-fund` — PASS; tag denetimi
+  `GITHUB_REF_NAME=v0.1.12` (`tag_version` = `package.json` sürümü) — PASS; CHANGELOG sürüm notu çıkarımı `## [0.1.12]` — PASS (boş
+  değil); `npm run build` — PASS; `npm run typecheck` — PASS; `npm test` — 311/311 (301 + 10 yeni); `npm run test:browser` — 33 gerçek
+  Chromium assertion; `npm run test:browser:generic:owned` — 2 profil, 2 sahipli gateway, profil başına 6 assertion;
+  `npm run check:bundle` — PASS: `dist/player.js` 105,229 B minify / 29,638 B gzip (gzip bütçesi 102,400; 0.1.11: 104,877 / 29,497),
+  `dist/realtime.js` 49,092 / 14,419 (0.1.11: 48,653 / 14,254). `npm publish` çalıştırılmadı.
+- İlk tam `npm test` koşusu `test/sdk-boundary.test.mjs`'de 2 test düştü: portlanan JSDoc `src/realtime.ts` içinde bir ürün adı
+  taşıyordu (`/arena.?race/i` yasak); ifade oyun-bağımsız yazıldı, yeniden koşuda 311/311.
+
 ## [0.1.11] — 2026-10-22
 
 **Change ID:** CHG-0373 (Open Play SPEC-0156 takibi / CHG-0592–0593; ArenaRace SPEC-044 S2b–S2c)
