@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0374 (Open Play SPEC-0181 K9 + K10 + K11 / CHG-0688: AFK realtime kesmesi + ilişkisiz `ResyncRequired` daraltması)
 **Spec:** `docs/specs/SPEC-0374-realtime-idle-close-resync-narrowing.md`
-**Commit:** __COMMIT__
+**Commit:** `ee9525b`
 
 Sunucunun AFK (boşta) kesmesi artık bir durum + geri çağrı olarak görünür. `RealtimeStatus` yeni üyesi `"idleClosed"` (terminal),
 `RealtimeClientOptions.onIdleClose(info)` (`createPlayerClient({ realtime: { onIdleClose } })` ile de verilir), `isIdleClose(info)` ve
