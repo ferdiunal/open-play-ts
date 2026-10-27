@@ -1,5 +1,17 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0374 / SPEC-0374 (2026-10-27):** 0.1.12 ready locally on `feat/spec0374-idle-close-0.1.12` (Open Play SPEC-0181
+  K9 + K10 + K11 / CHG-0688): `RealtimeStatus` `"idleClosed"` (terminal), `RealtimeClientOptions.onIdleClose(info)` (also via
+  `createPlayerClient({ realtime: { onIdleClose } })`), `isIdleClose(info)`, `REALTIME_IDLE_CLOSE_CODE` (4100) /
+  `REALTIME_IDLE_CLOSE_REASON` (`idle_timeout`); the park state is opt-in (without `onIdleClose` a 4100 close reconnects like
+  0.1.11); unrelated `ResyncRequired` resyncs only the matching subscription (no `requestId` → only subscriptions with a
+  durable cursor, unmatched `requestId` ignored). Port of the Open Play copy (`fa0fd7ba` + `e95b07be`, base `36778411`):
+  `src/realtime.ts` was byte-identical at that base, so the patch applied as is, except one JSDoc product name (the SPEC-0363
+  boundary test forbids product names in `src`); the SPEC-0179 product-artifact files that came in through the Open Play
+  merge `21311c3c` (`examples/package-ride.generated.ts`, `src/generated/pin.json`, `test/rust-artifact-contract.test.mjs`)
+  are not ported. Local gates green (311/311, 33 Chromium assertions, generic owned gate, bundle 29,638 B gzip). Merge, tag
+  and publish belong to the coordinator after the Open Play gates pass. → CHG-0374
+
 - **CHG-0372 / SPEC-0372 (2026-10-22):** 0.1.10 ready locally on `feat/guest-bootstrap-banned-0.1.10` (Open Play SPEC-0159
   S2, K8g + K9 + B7 / CHG-0580): `signInGuest` persists the guest bootstrap capability (`guestBootstrap`: `localStorage` in a
   browser, memory elsewhere, `false` = never, or a custom `GuestBootstrapStore`) and replays it after a lost session; HTTP 403
@@ -101,4 +113,4 @@
   typecheck, Node test, Chromium browser runtime test, bundle verification and publish.
 - RouteRush still consumes its pinned `@open-play/sdk` vendor tarball. Consumer
   migration is intentionally a separate compatibility change.
-- Son iş: `SPEC-0371` realtime modül state keep-alive/saklama alanları (0.1.9) → `CHG-0371` (branch `feat/state-keepalive-0.1.9`).
+- Son iş: `SPEC-0374` AFK soket kapanışı (`idleClosed`) ve ilişkisiz `ResyncRequired` daraltması (0.1.12) → `CHG-0374` (branch `feat/spec0374-idle-close-0.1.12`).

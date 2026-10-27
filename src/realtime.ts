@@ -70,6 +70,7 @@ export type RealtimeStatus =
   | "backoff"
   | "reauthRequired"
   | "upgradeRequired"
+  | "idleClosed"
   | "closed";
 
 /** Realtime state değişiminde UI'ya verilen güvenli hata durumu. */
@@ -95,6 +96,32 @@ export interface RealtimeCloseInfo {
   readonly wasClean: boolean | null;
   /** `true` ise soketi bu istemci kapattı (protokol ihlali, auth zaman aşımı vb.), `false` ise uzak uç ya da ağ. */
   readonly local: boolean;
+}
+
+/**
+ * Sunucunun AFK (boşta) kesmesinin WebSocket kapanış kodu (Open Play SPEC-0181 K5; Rust `RealtimeCloseReason::IdleTimeout::code`).
+ * Tipli bir `Error` çerçevesi DEĞİLDİR: 0.1.11 ve öncesi bilinmeyen hata kodunda terminal `upgradeRequired`'a düşerdi; kapanış kodu
+ * eski istemci için sıradan bir soket düşmesidir (yeniden bağlanır).
+ */
+export const REALTIME_IDLE_CLOSE_CODE = 4100;
+/** AFK kesmesinin WebSocket kapanış nedeni (Rust `RealtimeCloseReason::IdleTimeout::as_str`); kodla BİRLİKTE eşlenir. */
+export const REALTIME_IDLE_CLOSE_REASON = "idle_timeout";
+
+/**
+ * Soket kapanışının sunucunun AFK kesmesi olup olmadığını söyler (SPEC-0181 K9).
+ *
+ * **Neden yazıldı:** Oyun istemcisi ("Devam et" katmanı) `lastClose`'u sınıflayabilsin; kod ve neden birlikte aranır ki
+ * gelecekte 4100 aralığında başka bir neden eklenirse yanlışlıkla AFK sayılmasın. Yerel kapanış (`local: true`, istemcinin kendi
+ * protokol/zaman aşımı kapatması) sunucu kapanışı değildir.
+ *
+ * # Parametreler
+ * - `info: RealtimeCloseInfo | null` — `RealtimeClient.lastClose` ya da `onIdleClose`'a verilen özet
+ *
+ * # Dönüş
+ * - `boolean` — `true` ise uzak uç soketi `4100` / `idle_timeout` ile kapattı
+ */
+export function isIdleClose(info: RealtimeCloseInfo | null): boolean {
+  return info !== null && !info.local && info.code === REALTIME_IDLE_CLOSE_CODE && info.reason === REALTIME_IDLE_CLOSE_REASON;
 }
 
 /** Host ACK durumları; Rust enum serileştirmesiyle aynı değerlerdir. */
@@ -264,6 +291,17 @@ export interface RealtimeClientOptions {
   readonly csrfExchange?: RealtimeCsrfExchange;
   /** Host auth rejection'ı session façade'ına bildirir. */
   readonly onAuthFailure?: () => void;
+  /**
+   * Sunucu soketi AFK (boşta) kesmesiyle kapattığında bir kez çağrılır (SPEC-0181 K9): `4100` / `idle_timeout`. İstemci `idleClosed`
+   * durumuna geçer ve OTOMATİK yeniden bağlanmaz; uygulama "Devam et" gösterip kullanıcı onayında `connect()` çağırır (abonelikler
+   * cursor'larıyla kurtarılır). Hata fırlatan geri çağrı yutulur. Durum yoklayan uygulama `state.status === "idleClosed"` ve
+   * `lastClose` (`isIdleClose`) ile aynı bilgiyi okur.
+   *
+   * **Park durumu bu geri çağrıya bağlıdır (opt-in, SPEC-0181 inceleme F3):** geri çağrı VERİLMEZSE `4100` kapanışı sıradan bir soket
+   * düşmesi gibi işlenir (`backoff`, SDK kendisi yeniden bağlanır; `lastClose` yine kaydedilir). Terminal durumu ele almayan bir
+   * tüketici sürüm yükseltince sessizce takılı kalmasın diye böyledir; yalnız durumu yoklayan uygulama da boş bir işlev verebilir.
+   */
+  readonly onIdleClose?: (info: RealtimeCloseInfo) => void;
   /** Native/fake WebSocket factory. */
   readonly webSocket?: RealtimeWebSocketFactory;
   /** İsimlendirme uyumluluğu için factory alias'ı. */
@@ -977,6 +1015,7 @@ export class RealtimeClient implements RealtimeConnection {
   readonly #csrfExchange: RealtimeCsrfExchange | undefined;
   readonly #onCsrfToken: ((token: string) => void) | undefined;
   readonly #onAuthFailure: (() => void) | undefined;
+  readonly #onIdleClose: ((info: RealtimeCloseInfo) => void) | undefined;
   readonly #socketFactory: RealtimeWebSocketFactory;
   readonly #commandExecutor: PluginLogicalCommandExecutor;
   readonly #clock: RealtimeClock;
@@ -1047,6 +1086,7 @@ export class RealtimeClient implements RealtimeConnection {
     this.#csrfExchange = options.csrfExchange;
     this.#onCsrfToken = options.onCsrfToken;
     this.#onAuthFailure = options.onAuthFailure;
+    this.#onIdleClose = options.onIdleClose;
     const fetcher = options.fetch ?? globalThis.fetch;
     if (typeof fetcher !== "function") throw configuration();
     this.#fetch = fetcher.bind(globalThis);
@@ -1415,6 +1455,20 @@ export class RealtimeClient implements RealtimeConnection {
     this.#rejectPendingInputs(unknownInputOutcome());
     this.#rejectPendingCommands();
     for (const subscription of this.#subscriptions) subscription.markRecovering(true);
+    const closeInfoForIdle = this.#lastClose;
+    const onIdleClose = this.#onIdleClose;
+    if (this.#connectedOnce && onIdleClose !== undefined && isIdleClose(closeInfoForIdle)) {
+      // SPEC-0181 K9: sunucu AFK kesmesi. Otomatik yeniden bağlanma KURULMAZ (her bağlanma 5 dk sonra yine kapanırdı ve
+      // "Devam et" anlamsızlaşırdı); abonelikler `recovering` kalır, `connect()` onları cursor'larıyla kurtarır.
+      // İnceleme F3: park durumu YALNIZ uygulama `onIdleClose` verdiyse (kapanışı ele alacağını söylediyse) kurulur; vermeyen
+      // tüketici 0.1.11'deki gibi sıradan bir soket düşmesi görür ve SDK kendisi yeniden bağlanır (sessizce takılı kalmaz).
+      this.#reconnectAttempt = 0;
+      this.#setState({ status: "idleClosed", attempt: 0, error: null });
+      if (closeInfoForIdle !== null) {
+        try { onIdleClose({ ...closeInfoForIdle }); } catch { /* uygulama geri çağrısı SDK durumunu bozamaz */ }
+      }
+      return;
+    }
     if (this.#connectedOnce) {
       this.#setState({ status: "recovering", attempt: this.#reconnectAttempt, error: realtimeError(null, "socket") });
       this.#scheduleReconnect();
@@ -1668,7 +1722,18 @@ export class RealtimeClient implements RealtimeConnection {
     } else if (code === RealtimeErrorCode.PayloadTooLarge || code === RealtimeErrorCode.CapacityExceeded) {
       this.#setState({ status: this.#state.status, attempt: this.#reconnectAttempt, error: backpressure("realtime") });
     } else if (code === RealtimeErrorCode.ResyncRequired) {
-      const targets = resyncTargets.size > 0 || resyncInputCorrelated ? resyncTargets : new Set(this.#subscriptions);
+      // SPEC-0181 K10: tam resync yalnız hatanın GERÇEKTEN ilgilendirdiği aboneliklere gider.
+      // - korelasyonlu girdi: yalnız o abonelik (`resyncTargets`);
+      // - korelasyonlu join (yeni abonelik, yeniden deneme ya da tükenmiş deneme) yukarıda ele alındı: hiçbiri tüm
+      //   abonelikleri sürüklemez (sunucu bu hatayı join'in `request_id`'siyle yazar);
+      // - `requestId` var ama bekleyen hiçbir isteğe bağlanmıyorsa (geç/mezar taşlı yanıt) yok sayılır;
+      // - `requestId` yok: sunucuda tek kaynak durable iletici görevidir (boşluk/sıra penceresi aşımı) ve yalnız cursor
+      //   taşıyan (durable) abonelikleri ilgilendirir; efemer snapshot abonelikleri kendi yoluyla (Ack) kurtarılır.
+      const targets: Iterable<RealtimeSubscriptionImpl> = resyncTargets.size > 0 || resyncInputCorrelated
+        ? resyncTargets
+        : requestId !== undefined
+          ? []
+          : [...this.#subscriptions].filter((subscription) => subscription.cursor !== null);
       for (const subscription of targets) {
         if (retriedJoins.has(subscription) || subscription.state === "stale" || exhaustedResync.has(subscription)) continue;
         this.#requestFullResync(subscription);
@@ -2180,7 +2245,7 @@ export class RealtimeClient implements RealtimeConnection {
   #setState(state: RealtimeState): void { this.#state = Object.freeze({ ...state }); }
 
   #updateConnectionStatus(): void {
-    if (this.#disposed || this.#state.status === "closed" || this.#state.status === "reauthRequired" || this.#state.status === "upgradeRequired") return;
+    if (this.#disposed || this.#state.status === "closed" || this.#state.status === "reauthRequired" || this.#state.status === "upgradeRequired" || this.#state.status === "idleClosed") return;
     const recovering = [...this.#subscriptions].some((subscription) => subscription.state === "recovering");
     this.#setState({ status: recovering ? "recovering" : this.#subscriptions.size > 0 ? "live" : "ready", attempt: this.#reconnectAttempt, error: null });
   }
