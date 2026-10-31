@@ -56,7 +56,7 @@ export interface GuestBootstrapScope {
  * **Sözleşme:** Üç metot da senkron ya da `Promise` döndürebilir; hata fırlatabilir (SDK yutar ve
  * o istemci için belleğe düşer). Depo yalnız verilen ölçek için tek bir sır tutar; `get`
  * bilinmeyen ölçek için `null`/`undefined` döndürür. Sır uygulamanın JS'inden okunabilir bir
- * yetenektir: kayıtlı hesaba geçildiğinde (e-posta girişi/kaydı, `logout`) SDK `clear` çağırır.
+ * yetenektir: kayıtlı hesaba geçildiğinde (`isGuest: false` oturum, `logout`) SDK `clear` çağırır.
  */
 export interface GuestBootstrapStore {
   /**

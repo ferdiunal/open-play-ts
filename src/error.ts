@@ -10,7 +10,7 @@ export enum ErrorKind {
   /** Pin/üretim/dosya reddi. */ Codegen = "codegen",
   /** Oyuncu oturumu yeniden doğrulama istiyor. */ Auth = "auth",
   /** Ağ cevabı gelmeden önce sunucu commit etmiş olabilir. */ UnknownOutcome = "unknown_outcome",
-  /** Journal veya browser koordinasyon katmanı kullanılamıyor. */ Storage = "storage",
+  /** Journal, browser koordinasyon katmanı ya da OAuth bağ deposu (`sessionStorage`, SPEC-0196) kullanılamıyor. */ Storage = "storage",
   /** Realtime soket/protokol yaşam döngüsü hatası. */ Realtime = "realtime",
   /** Kuyruk/buffer kapasitesi dolu; sessiz drop yapılmadı. */ Backpressure = "backpressure",
   /** Plugin schema/protocol pin'i host ile uyuşmuyor. */ UpgradeRequired = "upgrade_required",

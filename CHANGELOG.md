@@ -1,5 +1,56 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.13] — 2026-11-01
+
+**Change ID:** CHG-0375 (Open Play SPEC-0196 S1 / CHG-0767 + CHG-0774 + CHG-0783: Google OAuth tarayıcı bağı, e-posta/parola yüzeyinin geri gelişi, `invalid_payload` kimlik hatası değildir sabitlemesi)
+**Spec:** `docs/specs/SPEC-0375-sdk-0.1.13-oauth-binding-email-auth.md`
+**Commit:** `PENDING`
+
+0.1.13, Open Play `sdks/typescript` kopyasının (main `592353df`) 0.1.12'den sonraki GENEL (oyun-bağımsız) değişimlerini taşır. Open Play
+kopyası 0.1.13'ü CHG-0694'te yükseltmişti ama bu pakete hiç yayımlanmamıştı; bu kayıt o sürümü bütün içeriğiyle yayımlar.
+
+- **Google OAuth tarayıcı bağı (CHG-0767, SPEC-0196 G10).** `startOAuth`/`startGoogleOAuth`/`linkOAuth` sunucu `{url, state}`
+  döndürünce `sessionStorage`'a (`crx-oauth-pending:v1`, `OAUTH_PENDING_STORAGE_KEY`) `{state, provider, intent, startedAt}` yazar;
+  `completeOAuth`/`completeGoogleOAuth` ağdan ÖNCE kaydı doğrular (yok/10 dk'dan eski/bozuk/uyuşmuyor/depo yok → ağ isteği yok,
+  `CrxError(Auth, code: oauth_binding_missing | oauth_binding_mismatch)`, depo hatası `ErrorKind.Storage`). Yeni dışa açılanlar:
+  `OAUTH_PENDING_STORAGE_KEY`, `OAUTH_PENDING_TTL_MS`, `OAuthBindingCode`, `OAuthIntent`; yeni modül `src/oauth-binding.ts`.
+  `listIdentities()` + `PlayerIdentities`/`LinkedIdentity` ve `startIdentityTransfer` (ölü yüzey, kullanmayın) dahildir.
+- **E-posta/parola yüzeyi (CHG-0774).** `signUpEmail`, `signInEmail`, `upgradeGuest` (5xx ve yanıt kaybında en çok bir session probe'u,
+  belirsiz sonuç `UnknownOutcome`), `changePassword`, `requestPasswordReset`, `resetPassword`; yeni tipler `SignUpEmailInput`,
+  `SignInEmailInput`, `UpgradeGuestInput`, `PasswordResetRequestInput`, `ResetPasswordInput`. Magic link SDK'da yoktur. `session.rename`
+  (0.1.8'den) korunur; Open Play kopyasında `rename` yoktur, bu paketin kendi yüzeyidir ve kaldırılmadı.
+- **`invalid_payload` kimlik hatası değildir (CHG-0783).** Sohbet susturma reddi (`Error{InvalidPayload, retryable:false}`) SDK'da
+  `ErrorKind.Realtime` kalır, terminal `Auth`/`reauthRequired` üretmez; yalnız iki test eklendi, davranış değişmedi.
+- **Daha dar metin değişiklikleri.** `ErrorKind.Storage` açıklaması OAuth bağ deposunu da kapsar; `guest-bootstrap.ts` belge cümlesi.
+
+Bilerek alınmayanlar (SPEC-0363 ürün artefakt sınırı): Open Play'in `package-ride` üretilmiş örneği ve test fixture'ları, `pin.json`
+özeti, Rust artefakt sözleşme testi ve `package-ride-*` testleri. Open Play'deki TD-190 dar tel paketi / `period_expired` (CHG-0694),
+performans/FPS rapor tipleri (CHG-0780) ve cüzdan/ağ/oturum özetleri yalnız o üretilmiş ürün artefaktındadır; genel SDK yüzeyini
+değiştirmezler ve bu pakette yoktur. `realtime.ts`, `plugin.ts`, üretilmiş REST yüzeyi ve tel biçimi değişmedi.
+
+**Anlatı:** Open Play'in kopyasını üç ayrı üç-yollu birleştirmeyle (taban `e95b07be`, bizim dosya, Open Play `592353df`) bu pakete
+taşıdım; ürün artefaktına bağlı dosyaları almadım. Çakışmayı `src/player.ts`'te Open Play'in dosyasını esas alıp bu paketin
+`rename`'ini üstüne ekleyerek çözdüm, böylece yayımlanmış 0.1.12 yüzeyinden hiçbir üye kaybolmadı. Sürüm 0.1.13 olarak kaldı çünkü
+0.1.13 hiç yayımlanmamıştı. Yayın GitHub Actions faturalama engeli yüzünden yerelden yapılır.
+
+### Affected files
+
+- `src/player.ts`, `src/index.ts`, `src/error.ts`, `src/guest-bootstrap.ts`, yeni `src/oauth-binding.ts`.
+- `test/player-email-auth.test.mjs`, `test/player-oauth-binding.test.mjs`, `test/fake-session-storage.mjs` (yeni);
+  `test/guest-bootstrap.test.mjs`, `test/player-realtime.test.mjs`, `test/types.ts`, `test/e2e.mjs`.
+- `README.md`, `package.json`, `package-lock.json` (0.1.13), `docs/specs/SPEC-0375-*.md`, `MEMORY.md`, `CHANGELOG.md`.
+
+### Verification
+
+Yerel (2026-11-01, her komut `systemd-run --user --scope -p MemoryMax=2G` (Chromium kapıları `4G`), `MemorySwapMax=256M`,
+`taskset -c 12-15`; hosted CI çalıştırılmadı, faturalama engelli).
+
+- `npm run build` PASS; `npm run typecheck` PASS; `npm test` 396/396 (ilk koşuda 2 test kırmızı: `EMAIL` sabiti birleştirmede
+  düşmüştü, `player-email-auth` yöntem listesi `rename` içermiyordu; ikisi düzeltildi); `npm run test:browser` 33 gerçek Chromium
+  assertion; `npm run test:browser:generic:owned` PASS (2 profil); `npm run check:bundle` PASS (`dist/player.js` 111,438 B / 31,402 B
+  gzip, `dist/realtime.js` 49,092 / 14,419; gzip bütçesi 102,400).
+- `test/e2e.mjs` gerçek API gerektirir ve bu kayıtta çalıştırılmadı.
+
 ## [0.1.12] — 2026-10-27
 
 **Change ID:** CHG-0374 (Open Play SPEC-0181 K9 + K10 + K11 / CHG-0688: AFK realtime kesmesi + ilişkisiz `ResyncRequired` daraltması)

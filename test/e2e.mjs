@@ -1,6 +1,7 @@
 /** Gerçek API/PG/Redis: stub yanıt yok; fixture credential stdin'den, log'a yazılmaz. */
 import assert from 'node:assert/strict';
 import { CrxClient, CrxError, ErrorKind } from '../dist/index.js';
+import { createPlayerClient } from '../dist/player.js';
 import { generateTypes, schemaSha256 } from '../dist/codegen.js';
 import { stringifyJson } from '../dist/json.js';
 import { readFile } from 'node:fs/promises';
@@ -11,7 +12,83 @@ const ok=(value)=>{assert.ok(value);checks++;};
 const status=async(promise,expected)=>{
   await assert.rejects(promise,(error)=>error instanceof CrxError&&error.kind===ErrorKind.Http&&error.status===expected);checks++;
 };
+/** Node'da cookie jar yok: SDK'nın `credentials: include` beklediği tarayıcı davranışını (ad=değer) taklit eder. */
+function jarFetch() {
+  const jar=new Map();
+  return async(input,init={})=>{
+    const headers=new Headers(init.headers);
+    if(jar.size)headers.set('cookie',[...jar].map(([k,v])=>k+'='+v).join('; '));
+    const response=await fetch(input,{...init,headers});
+    for(const line of response.headers.getSetCookie()){
+      const [pair,...attributes]=line.split(';');const at=pair.indexOf('=');const name=pair.slice(0,at).trim(),value=pair.slice(at+1).trim();
+      if(value===''||attributes.some((a)=>/^\s*max-age=0\s*$/i.test(a)))jar.delete(name);else jar.set(name,value);
+    }
+    return response;
+  };
+}
+/** Hata türü + durum + (varsa) operasyon/neden; parola/token bu çıktıya girmez. */
+let seen=null;
+const rejects=async(promise,kind,status,operation,reason)=>{
+  await assert.rejects(promise,(error)=>{
+    seen=error instanceof CrxError?{kind:error.kind,status:error.status,operation:error.operation,reason:error.reason}:'not_crx_error';
+    return error instanceof CrxError&&error.kind===kind&&error.status===status&&error.operation===operation&&(reason===undefined||error.reason===reason);
+  });checks++;
+};
+async function emailScenario(config) {
+  const {email:c,baseUrl,environmentId}=config;
+  const make=()=>createPlayerClient({baseUrl,environmentId,fetch:jarFetch()}).session;
+  if(config.phase==='email-a') {
+    stage='guest-upgrade';
+    const guest=make();
+    const g=await guest.signInGuest();ok(g.status==='authenticated'&&g.isGuest===true);
+    const up=await guest.upgradeGuest({email:c.email,password:c.p1,displayName:'SDK Email'});
+    ok(up.playerId===g.playerId&&up.sessionId!==g.sessionId&&up.isGuest===false);
+    const kept=await guest.restore();ok(kept.status==='authenticated'&&kept.playerId===g.playerId&&kept.isGuest===false&&kept.email===c.email);
+    stage='sign-up';
+    const fresh=make();
+    const su=await fresh.signUpEmail({email:c.second,password:c.p2,displayName:'SDK Two'});
+    ok(su.status==='authenticated'&&su.isGuest!==true&&su.playerId!==g.playerId);
+    stage='sign-up-errors';
+    await rejects(make().signUpEmail({email:c.email,password:c.p3,displayName:'Dup'}),ErrorKind.Http,409,'sign_up_email');
+    await rejects(make().signUpEmail({email:c.weak_target,password:'kisa',displayName:'Weak'}),ErrorKind.Http,400,'sign_up_email');
+    const dupGuest=make();const dg=await dupGuest.signInGuest();
+    await rejects(dupGuest.upgradeGuest({email:c.email,password:c.p3,displayName:'Dup'}),ErrorKind.Http,409,'upgrade_guest');
+    seen={state:dupGuest.state.status,sameUser:dupGuest.state.playerId===dg.playerId,guest:dupGuest.state.isGuest};
+    ok(dupGuest.state.status==='authenticated'&&dupGuest.state.playerId===dg.playerId&&dupGuest.state.isGuest===true);
+    stage='sign-in';
+    const player=make();
+    const si=await player.signInEmail({email:c.email,password:c.p1});
+    ok(si.status==='authenticated'&&si.playerId===g.playerId&&si.isGuest!==true);
+    await rejects(make().signInEmail({email:c.email,password:c.wrong}),ErrorKind.Auth,403,'sign_in_email');
+    await rejects(make().signInEmail({email:c.unknown,password:c.wrong}),ErrorKind.Auth,403,'sign_in_email');
+    stage='change-password';
+    await rejects(player.changePassword({currentPassword:c.wrong,newPassword:c.p3}),ErrorKind.Http,403,'change_password','current_password_rejected');
+    ok(player.state.status==='authenticated');
+    await rejects(player.changePassword({currentPassword:c.p1,newPassword:'kisa'}),ErrorKind.Http,400,'change_password');
+    ok(player.state.status==='authenticated');
+    const out=await player.changePassword({currentPassword:c.p1,newPassword:c.p3});
+    assert.equal(out.status,'signedOut');checks++;ok(player.state.status==='signedOut');
+    await rejects(make().signInEmail({email:c.email,password:c.p1}),ErrorKind.Auth,403,'sign_in_email');
+    const again=await make().signInEmail({email:c.email,password:c.p3});ok(again.playerId===g.playerId);
+    stage='request-reset';
+    const anon=make();
+    assert.equal(await anon.requestPasswordReset({email:c.email}),undefined);checks++;
+    assert.equal(await anon.requestPasswordReset({email:c.unknown}),undefined);checks++;
+    ok(anon.state.status==='signedOut');
+    return {status:'PASS',checks};
+  }
+  stage='reset-password';
+  const anon=make();
+  await rejects(anon.resetPassword({token:c.token,newPassword:'kisa'}),ErrorKind.Http,400,'reset_password');
+  await rejects(anon.resetPassword({token:'0'.repeat(64),newPassword:c.p4}),ErrorKind.Http,403,'reset_password','reset_token_rejected');
+  assert.equal(await anon.resetPassword({token:c.token,newPassword:c.p4}),undefined);checks++;
+  await rejects(make().signInEmail({email:c.email,password:c.p3}),ErrorKind.Auth,403,'sign_in_email');
+  const back=await make().signInEmail({email:c.email,password:c.p4});ok(back.status==='authenticated');
+  await rejects(anon.resetPassword({token:c.token,newPassword:c.p3}),ErrorKind.Http,403,'reset_password','reset_token_rejected');
+  return {status:'PASS',checks};
+}
 async function scenario(config) {
+  if(config.phase==='email-a'||config.phase==='email-b')return emailScenario(config);
   stage=config.phase==='restart'?'restart':'main';
   const baseUrl=config.baseUrl;
   const address=new URL(baseUrl);
@@ -149,5 +226,5 @@ try {
   let raw='';for await(const chunk of process.stdin){raw+=chunk;if(raw.length>65536)throw Error('input size');}
   const result=await scenario(JSON.parse(raw));process.stdout.write(JSON.stringify(result)+'\n');
 } catch(error) {
-  process.stderr.write(JSON.stringify({status:'FAIL',checks,stage,kind:error instanceof CrxError?error.kind:'assertion',httpStatus:error instanceof CrxError?error.status:null})+'\n');process.exitCode=1;
+  process.stderr.write(JSON.stringify({status:'FAIL',checks,stage,kind:error instanceof CrxError?error.kind:'assertion',httpStatus:error instanceof CrxError?error.status:null,lastRejection:seen,assertion:error instanceof assert.AssertionError?String(error.message).slice(0,200):null,errorName:error?.name??null,errorMessage:error instanceof CrxError?null:String(error?.message).slice(0,200)})+'\n');process.exitCode=1;
 }

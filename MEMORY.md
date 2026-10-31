@@ -1,5 +1,10 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0375 / SPEC-0375 (2026-11-01):** 0.1.13 (never published before) = Open Play `592353df` generic SDK changes ported on
+  `feat/spec0375-sdk-0.1.13`: OAuth browser binding (CHG-0767), e-mail/password surface (CHG-0774), `invalid_payload` tests
+  (CHG-0783). `session.rename` stays (own surface; Open Play copy has none). Product-artifact files not ported (SPEC-0363).
+  Local gates green (396/396). Publish is local (`npm publish`, Actions billing-blocked). → CHG-0375
+
 - **CHG-0374 / SPEC-0374 (2026-10-27):** 0.1.12 ready locally on `feat/spec0374-idle-close-0.1.12` (Open Play SPEC-0181
   K9 + K10 + K11 / CHG-0688): `RealtimeStatus` `"idleClosed"` (terminal), `RealtimeClientOptions.onIdleClose(info)` (also via
   `createPlayerClient({ realtime: { onIdleClose } })`), `isIdleClose(info)`, `REALTIME_IDLE_CLOSE_CODE` (4100) /
