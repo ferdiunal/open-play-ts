@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0375 (Open Play SPEC-0196 S1 / CHG-0767 + CHG-0774 + CHG-0783: Google OAuth tarayıcı bağı, e-posta/parola yüzeyinin geri gelişi, `invalid_payload` kimlik hatası değildir sabitlemesi)
 **Spec:** `docs/specs/SPEC-0375-sdk-0.1.13-oauth-binding-email-auth.md`
-**Commit:** `PENDING`
+**Commit:** `8544297`
 
 0.1.13, Open Play `sdks/typescript` kopyasının (main `592353df`) 0.1.12'den sonraki GENEL (oyun-bağımsız) değişimlerini taşır. Open Play
 kopyası 0.1.13'ü CHG-0694'te yükseltmişti ama bu pakete hiç yayımlanmamıştı; bu kayıt o sürümü bütün içeriğiyle yayımlar.
