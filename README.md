@@ -1,6 +1,6 @@
 # Open Play TypeScript SDK — v0 + SPEC-0054
 
-**Durum:** SPEC-0015'in v0 REST yüzeyi korunuyor; SPEC-0054 S1–S5 çekirdeği (player cookie/session, guest bootstrap/upgrade, oturum sahibinin görünen ad ve parola değişimi, plugin codegen ve typed binding, command journal, browser adapter, authenticated generic realtime), generic public-query/`GameClient` composition yüzeyi ve backend'den bağımsız paket kalite kapıları uygulandı. Google OAuth authorize başlangıcı ve callback/session completion typed olarak hazırdır; provider doğrulaması, state/nonce/PKCE ve gerçek session kanıtı backend'e aittir. Ürün consumer geçişi, parity ve gerçek izole backend/browser kanıtı bu paketin release kapısı değildir; bu nedenle P0 spec kapanışı iddia edilmez. Paket `@ferdiunal/open-play-ts` adıyla GitHub Packages'a tag tabanlı Actions akışıyla yayımlanır. C#/Unity uygulanmadı ve açık backlog olarak kalır.
+**Durum:** SPEC-0015'in v0 REST yüzeyi korunuyor; SPEC-0054 S1–S5 çekirdeği (player cookie/session, plugin codegen ve typed binding, command journal, browser adapter, authenticated generic realtime), generic public-query/`GameClient` composition yüzeyi ve backend'den bağımsız paket kalite kapıları uygulandı. Oyuncu misafir, e-posta + parola (kayıt, giriş, misafir terfisi, parola değiştirme, parola sıfırlama) ya da Google OAuth ile girer (SPEC-0196 S3/S4 iptal edildi; e-posta/parola kullanıcı kararıyla korunur, CHG-0774): authorize başlangıcı (giriş, bağlama), `sessionStorage` ile tarayıcıya bağlı callback tamamlama ve `listIdentities` typed olarak hazırdır; provider doğrulaması, nonce/PKCE ve gerçek session kanıtı backend'e aittir. Gerçek izole backend/browser kanıtı ve P0 spec kapanışı hâlâ açık. Paket `private: true`; registry yayını/lisans kararı yok. C#/Unity uygulanmadı ve açık backlog olarak kalır.
 
 ## Gereksinimler ve yerel geliştirme
 
@@ -96,7 +96,7 @@ const browser = createBrowserAdapter({ journal: 'indexeddb', allowMemoryFallback
 const client = createPlayerClient({ baseUrl, environmentId, browser, csrf: { channel: true } });
 await client.session.restore(); // session yoksa signedOut; guest yaratmaz
 if (client.session.state.status !== 'authenticated') {
-  await client.session.signInGuest();
+  await client.session.signInGuest(); // ya da startGoogleOAuth(...) ile Google girişi
 }
 
 const plugin = client.plugin(PluginBinding);
@@ -132,15 +132,15 @@ await browser.dispose();
 
 **Ticket CSRF şeridi (SPEC-0370, Open Play SPEC-0147 D1).** Strict CSRF token'ı tek kullanımlıktır. `PlayerClient`, realtime ticket isteğini (`POST /v1/realtime/tickets`) mutation'larla aynı origin kilidinde gönderir: ticket ve eşzamanlı bir command aynı token'ı asla birlikte harcamaz, ticket yanıtının döndürdüğü `x-csrf-token` kilit bırakılmadan benimsenir. Ticket 403 alırsa SDK aynı kilit bölümünde token'ı temizler, `GET /v1/auth/csrf` ile taze grant alır ve ticket'ı tam bir kez yeniden gönderir; grant ile yeniden gönderim arasına başka sekmenin grant'i girip tek CSRF çerezini değiştiremez. Her mutation'ın 403 kurtarması da aynı biçimde tek kilit bölümündedir. Oyuncu oturumu `authenticated` kalır. İkinci 403 ve her 401 gerçek kimlik reddidir: realtime ve oturum `reauthRequired` olur, 401 hiç yeniden denenmez. Çağıran, şerit beklemesi dahil `authTimeoutMs` içinde sonuç alır; deadline dolarsa `Timeout` olur ve oturum düşmez. Kilit alındığında, grant'ten ve ticket'tan önce deadline ve oturum scope'u denetlenir: deadline dolmuş ya da çıkış, yenileme veya `dispose` ile scope değişmişse ne grant ne ticket isteği gönderilir. Deadline'dan önce başlamış bir grant isteği kendi istek deadline'ıyla biter; ardından ticket gönderilmez. Bu kanca (`RealtimeClientOptions.csrfExchange`) PlayerClient'a aittir ve `createPlayerClient({ realtime })` ile verilemez; 0.1.7'ye kadar PlayerClient'ın kullandığı kilitsiz `getCsrfToken`/`refreshCsrfToken` yolunun (SPEC-0362) yerini alır. Bağımsız `RealtimeClient` kullanımı `getCsrfToken`/`refreshCsrfToken`/`onCsrfToken` ile eski davranışı korur (kilit yok; `refreshCsrfToken` verilmişse tek 403 yeniden denemesi).
 
-**Oturum profil alanları (SPEC-0370, Open Play SPEC-0147 D3).** `AuthenticatedSession` isteğe bağlı `displayName?: string` ve `email?: string | null` taşır; değerler `GET /v1/auth/session` yanıtının `displayName` ve `email` alanlarından `restore`, e-posta giriş/kayıt, misafir girişi, `upgradeGuest` ve OAuth tamamlama sonrası doldurulur (misafir/e-postasız hesapta `email: null`). Başarılı `rename` adı aynı state'e yazar; `generation` değişmez, yeni oturum `generation` ile ayırt edilir. Bozuk değer (yanlış tip, `displayName` 1..256 veya `email` 3..320 karakter dışı, kontrol karakteri) yok sayılır, oturum düşmez. Alan yoksa veya bozuksa aynı oyuncunun son geçerli değeri korunur (ör. `refresh`); başka oyuncuya ve `logout`/`changePassword`/`signedOut` sonrasına taşınmaz. E-posta yalnız oyuncunun kendi UI'ı içindir; log'a/telemetriye yazmayın.
+**Oturum profil alanları (SPEC-0147 D3).** `AuthenticatedSession` isteğe bağlı `displayName?: string` ve `email?: string | null` taşır; değerler `GET /v1/auth/session` yanıtının `displayName` ve `email` alanlarından `restore`, misafir girişi, `refresh` ve OAuth tamamlama sonrası doldurulur (misafir/e-postasız hesapta `email: null`). Bozuk değer (yanlış tip, `displayName` 1..256 veya `email` 3..320 karakter dışı, kontrol karakteri) yok sayılır, oturum düşmez. Alan yoksa veya bozuksa aynı oyuncunun son geçerli değeri korunur (ör. `refresh`); başka oyuncuya ve `logout`/`signedOut` sonrasına taşınmaz. E-posta yalnız oyuncunun kendi UI'ı içindir; log'a/telemetriye yazmayın.
 
-**Misafir kimliği saklama (SPEC-0372, Open Play SPEC-0159 K8g).** `signInGuest` 32 baytlık bir bootstrap sırrı üretir ve sunucuya gönderir; sır istekten **önce** saklanır, böylece kayıp yanıt ya da silinen çerez sonrasında aynı sır aynı misafire döner. Varsayılan depo tarayıcıda `localStorage` (anahtar `crx-guest-bootstrap:v1:` + origin + küçük harfli ortam kimliği; erişilemezse bellek), SSR/Node'da bellektir: SDK ortam `localStorage`'ını yalnız pencere bağlamında (`typeof window !== 'undefined'`) kullanır, çünkü Node `--localstorage-file` ya da Deno gibi sunucu çalışma zamanlarının süreç genelinde paylaşılan deposu sırrı başka oyuncuların istemcilerine sızdırırdı; SSR'da kalıcı misafir kimliği isteyen uygulama istek başına kendi deposunu (`guestBootstrap: store`) vermelidir. `createPlayerClient({ guestBootstrap: false })` hiç saklamaz (her `signInGuest` yeni misafir doğurur); `guestBootstrap: store` (`GuestBootstrapStore`: `get`/`set`/`clear`, senkron ya da `Promise`; Keychain, IndexedDB, dosya) özel depodur; `createMemoryGuestBootstrapStore()` ve `createStorageGuestBootstrapStore(storage)` hazır depolardır. Sır uygulamanın JS'inden okunabilen bir yetenektir (capability): `SessionState`'e, `CrxError`'a, JSON ve `util.inspect` çıktısına girmez; e-posta girişi/kaydı, başarılı `upgradeGuest`, `logout` ve `restore` ile `isGuest: false` görülmesi saklı sırrı siler; banlı durumdan (`banned`) yapılan `logout` istisnadır ve sırrı silmez (banlı oyuncu çıkış yapıp yeni misafir açarak kaçamaz). **Yalnız uç işleyicisinin reddi** (HTTP 403, CSRF kapısı geçilmiş, `account_banned` değil: emekli, süresi dolmuş ya da silinmiş sahipli misafir) saklı sırrı bir kez siler ve yeni sırla tek yeniden deneme yapar; 401 ve CSRF/origin katmanı 403'ü sırrı değiştirmez. `logout` 401 dönerse sır silinir, 403 (belirsiz) dönerse korunur. Döndürme karşılaştır-ve-değiştirdir: iki sekme aynı eski sırrı sunup ikisi de reddedilirse ikincisi, birincinin yazdığı sırrı olduğu gibi kullanır (tek misafir; depo tek bir atomik işlem sunmadığından aynı anda yazan iki sekme için bu en iyi çabadır). Depo hata verirse (kota, izin) ya da bir asenkron özel depo 3 sn içinde yanıt vermezse SDK o istemci için belleğe düşer ve silinemeyen bayat sırrı bir daha okumaz; `signInGuest` depo beklerken de çağrının `timeoutMs` ve `signal` değerine uyar (süre dolarsa `Timeout`, iptalde `Cancelled`, oturum durumu değişmez).
+**Misafir kimliği saklama (SPEC-0159 K8g).** `signInGuest` 32 baytlık bir bootstrap sırrı üretir ve sunucuya gönderir; sır istekten **önce** saklanır, böylece kayıp yanıt ya da silinen çerez sonrasında aynı sır aynı misafire döner. Varsayılan depo tarayıcıda `localStorage` (anahtar `crx-guest-bootstrap:v1:` + origin + küçük harfli ortam kimliği; erişilemezse bellek), SSR/Node'da bellektir: SDK ortam `localStorage`'ını yalnız pencere bağlamında (`typeof window !== 'undefined'`) kullanır, çünkü Node `--localstorage-file` ya da Deno gibi sunucu çalışma zamanlarının süreç genelinde paylaşılan deposu sırrı başka oyuncuların istemcilerine sızdırırdı; SSR'da kalıcı misafir kimliği isteyen uygulama istek başına kendi deposunu (`guestBootstrap: store`) vermelidir. `createPlayerClient({ guestBootstrap: false })` hiç saklamaz (her `signInGuest` yeni misafir doğurur); `guestBootstrap: store` (`GuestBootstrapStore`: `get`/`set`/`clear`, senkron ya da `Promise`; Keychain, IndexedDB, dosya) özel depodur. Sır uygulamanın JS'inden okunabilen bir yetenektir (capability): `SessionState`'e, `CrxError`'a, JSON ve `util.inspect` çıktısına girmez, `logout`, başarılı e-posta girişi/kaydı, `upgradeGuest` ve `isGuest: false` görülen oturum (`restore`, OAuth tamamlama) saklı sırrı siler; banlı durumdan (`banned`) yapılan `logout` istisnadır ve sırrı silmez (banlı oyuncu çıkış yapıp yeni misafir açarak kaçamaz). **Yalnız uç işleyicisinin reddi** (HTTP 403, CSRF kapısı geçilmiş, `account_banned` değil: emekli, süresi dolmuş ya da silinmiş sahipli misafir) saklı sırrı bir kez siler ve yeni sırla tek yeniden deneme yapar; 401 ve CSRF/origin katmanı 403'ü sırrı değiştirmez. `logout` 401 dönerse sır silinir, 403 (belirsiz) dönerse korunur. Döndürme karşılaştır-ve-değiştirdir: iki sekme aynı eski sırrı sunup ikisi de reddedilirse ikincisi, birincinin yazdığı sırrı olduğu gibi kullanır (tek misafir; depo tek bir atomik işlem sunmadığından aynı anda yazan iki sekme için bu en iyi çabadır). Depo hata verirse ya da bir asenkron özel depo 3 sn içinde yanıt vermezse SDK o istemci için belleğe düşer; `signInGuest` depo beklerken de çağrının `timeoutMs` ve `signal` değerine uyar (süre dolarsa `Timeout`, iptalde `Cancelled`, oturum durumu değişmez).
 
 **Cross-origin ve sıfırlama.** Saklı sırrın reddi ile CSRF katmanının reddini ayırmak yanıttaki `x-csrf-token` başlığına dayanır; API ayrı bir origin'deyse tarayıcı bu başlığı yalnız sunucu `Access-Control-Expose-Headers: x-csrf-token` verirse okuyabilir. Başlık gizliyse SDK emekli bir sırrı hiç döndürmez (kodsuz 403 CSRF reddi sayılır, sır korunur) ve `signInGuest` aynı sırla reddedilmeye devam eder. Böyle bir sırrı elle sıfırlamak için: `createStorageGuestBootstrapStore(localStorage).clear({ origin, environmentId })` (`environmentId` küçük harfle).
 
 **Güvenlik notu.** Varsayılan `localStorage` deposu aynı origin'deki her betiğe okunabilir; bir XSS açığı sırrı çalıp misafir hesabını devralabilir. Yüksek değerli hesaplarda `guestBootstrap: false` ya da platformun güvenli deposunu (`GuestBootstrapStore`) kullanın.
 
-**Banlı hesap (`banned`, SPEC-0372, Open Play SPEC-0159 K9).** `signInGuest` ve `signInEmail` (sunucu ayrımı yalnız parola ya da bootstrap sahipliği kanıtlandıktan sonra yapar; refresh, OAuth ve magic link ayrım yapmaz) HTTP 403 + JSON `{ "code": "account_banned" }` alırsa oturum durumu `signedOut` yerine `{ status: 'banned' }` olur ve çağırana `CrxError(kind: Auth, status: 403, code: ACCOUNT_BANNED_CODE)` fırlatılır; SDK aynı eşlemeyi `signUpEmail`, `upgradeGuest` ve `refresh` için de uygular. İstek yeniden gönderilmez, saklı misafir sırrı silinmez (banlı oyuncu yeni misafir açarak kaçamaz) ve profil alanları unutulur. Ayrım yalnız sahiplik kanıtından sonra yapılır: `restore` ve `GET /v1/auth/session` banlı hesapta 401 verir, yani `signedOut` görünür. `banned` terminaldir; `scopeInvalidated` bu durumu `reauthRequired`'a çevirmez. `banned` yalnız kimlik uçlarından ve `refresh`'ten gelir: oturum ortasında bir plugin komutu 403 + `account_banned` alırsa SDK oturum durumunu değiştirmez (`authenticated` kalır, istek yeniden gönderilmez); tüketici o hatada `error.code === ACCOUNT_BANNED_CODE` kontrolü yapıp kendi ekranını göstermelidir. Uygulama bu durumda oyuncuya hesabın askıya alındığını gösterir; yeniden deneme döngüsü kurmaz.
+**Banlı hesap (`banned`, SPEC-0159 K9).** `signInGuest`, `signInEmail` ve `signUpEmail`/`upgradeGuest` (sunucu ayrımı yalnız parola ya da bootstrap sahipliği kanıtlandıktan sonra yapar; refresh ve OAuth ayrım yapmaz) HTTP 403 + JSON `{ "code": "account_banned" }` alırsa oturum durumu `signedOut` yerine `{ status: 'banned' }` olur ve çağırana `CrxError(kind: Auth, status: 403, code: ACCOUNT_BANNED_CODE)` fırlatılır; istek yeniden gönderilmez, saklı misafir sırrı silinmez (banlı oyuncu yeni misafir açarak kaçamaz) ve profil alanları unutulur. Ayrım yalnız sahiplik kanıtından sonra yapılır: `restore` ve `GET /v1/auth/session` banlı hesapta 401 verir, yani `signedOut` görünür. `banned` terminaldir; `scopeInvalidated` bu durumu `reauthRequired`'a çevirmez. `banned` yalnız `signInGuest`, `signInEmail`, `signUpEmail`, `upgradeGuest` ile `refresh`'ten gelir: oturum ortasında bir plugin komutu 403 + `account_banned` alırsa SDK oturum durumunu değiştirmez (`authenticated` kalır, istek yeniden gönderilmez); tüketici o hatada `error.code === ACCOUNT_BANNED_CODE` kontrolü yapıp kendi ekranını göstermelidir. Uygulama bu durumda oyuncuya hesabın askıya alındığını gösterir; yeniden deneme döngüsü kurmaz.
 
 ```ts
 import { CrxError, ACCOUNT_BANNED_CODE } from '@ferdiunal/open-play-ts';
@@ -214,31 +214,75 @@ await browser.dispose();
 
 `publicGame.queries` compile-time olarak yalnız public query anahtarlarını taşır; private query runtime'da da capability hatası verir. `publicPlugin` anonymous çalışabilir, ancak public read player session veya guest yaratmaz. `dispose()` child binding'leri ve GameClient'ın sahip olduğu PlayerClient'ı kapatır; server logout için ayrıca `game.session.logout()` çağrılır. Dışarıdan verilen `PlayerClient` GameClient tarafından sahiplenilmez.
 
-### Google OAuth başlangıcı
+### E-posta ve parola, misafir terfisi, parola değiştirme ve sıfırlama (CHG-0774)
 
-SDK provider motoru, Google credential'ı veya callback/session exchange'i sahiplenmez. Hazır Open Play auth backend'inden güvenli authorize URL'i almak için provider adı sabitlenmiş convenience method kullanılabilir:
+SPEC-0196 S3/S4 iptal edildi: kullanıcı kararıyla (2026-10-30) e-posta/parola, parola değiştirme ve parola sıfırlama oyuncuya açık bir giriş seçeneği olarak kalır ve sunucu uçları yerindedir. Magic link bu karara dahil değildir (spec'i yok, sunucu e-postasındaki bağlantı API'nin kendi adresine gider) ve SDK'da yöntemi yoktur; sunucu ucu yerinde durur. Operatör destekli kimlik devri (SPEC-0196 S3) iptal edildi; bkz. aşağıdaki Google bölümündeki not. Her metot sunucunun gerçekten sunduğu bir uca karşılık gelir ve Open Play sunucusunun bugünkü sözleşmesini kullanır:
+
+| Metot | Uç | Oturum | Başarıda |
+|---|---|---|---|
+| `signUpEmail({ email, password, displayName })` | `POST /v1/auth/sign-up/email` | gerekmez | `authenticated` (cookie session probe'u) |
+| `signInEmail({ email, password })` | `POST /v1/auth/sign-in/email` | gerekmez | `authenticated` |
+| `upgradeGuest({ email, password, displayName })` | `POST /v1/auth/guest/upgrade/email` | `authenticated` (misafir) | aynı `playerId`, yeni `sessionId`, `isGuest: false` |
+| `changePassword({ currentPassword, newPassword })` | `POST /v1/auth/change-password` | `authenticated` | `signedOut` (sunucu TÜM oturumları düşürür) |
+| `requestPasswordReset({ email })` | `POST /v1/auth/forgot-password` | gerekmez | `void`; hesabın varlığı sızmaz |
+| `resetPassword({ token, newPassword })` | `POST /v1/auth/reset-password` | gerekmez | `void`; tek kullanımlık token, tüm oturumlar düşer |
+
+```ts
+await client.session.signUpEmail({ email, password, displayName }); // ya da signInEmail({ email, password })
+// misafir ilerlemesini koruyarak kalıcı hesaba geçiş:
+await client.session.signInGuest();
+await client.session.upgradeGuest({ email, password, displayName }); // 409 = adres kayıtlı: misafir oturumu bozulmaz
+// parolasını unutan oyuncu (oturum yok):
+await client.session.requestPasswordReset({ email });
+await client.session.resetPassword({ token: tokenFromEmailLink, newPassword });
+```
+
+**Sızdırmama ve yeniden gönderim.** Parola ve token yalnız istek gövdesine yazılır; `SessionState`'e, dinleyicilere, `CrxError`'a, `BroadcastChannel`'a ve günlüğe girmez. Her POST kimlik ve kurtarma ucunda 403 yalnız CSRF katmanı reddiyse (yanıtta döndürülmüş `x-csrf-token` yoksa) bir kez taze grant ile yeniden gönderilir; yanlış parola, geçersiz token ya da banlı hesap ikinci kez denenmez (sunucu tarafı oran sınırları ve kilitler yarıya inmesin). `changePassword` yanlış mevcut parolayı `CrxError(Http, 403, reason: 'current_password_rejected')`, `resetPassword` reddedilen token'ı `CrxError(Http, 403, reason: 'reset_token_rejected')` olarak verir (oturum durumu değişmez). Her hata `operation` etiketi taşır: `sign_up_email`, `sign_in_email`, `upgrade_guest`, `change_password`, `forgot_password`, `reset_password`.
+
+**Belirsiz sonuç.** İstek gönderildikten sonra bağlantı/zaman aşımı/iptal kaybı kör tekrar yaratmaz: giriş uçları (`signUpEmail`, `signInEmail`, `upgradeGuest`) en çok bir session probe'u yapar (cookie varsa `authenticated`; yoksa `reauthRequired` + `UnknownOutcome`); çağrının kendi iptal sinyali tetiklendiyse probe istemciden çıkamaz ve durum `reauthRequired` olur. `upgradeGuest` için 5xx de belirsizdir (sunucu commit'ten sonra da 500 verebilir, geçidin 502/504'ü commit edilmiş yanıtı yutabilir): aynı tek probe yapılır, `is_guest = false` oturum başarıdır; probe'un bulduğu hâlâ-misafir oturum başarı sayılmaz, oturum canlı kalır ve `UnknownOutcome` döner (`status` 5xx olarak görünür). `changePassword`, `resetPassword` ve `requestPasswordReset` probe yapmaz, `UnknownOutcome` döner; gerçek durumu uygulamanın `restore()` çağrısı belirler. Gönderimden önce biten çağrı (CSRF grant hatası, önceden iptal edilmiş sinyal) sunucuda hiçbir şeyi değiştirmemiştir: durum çağrıdan önceki haline döner, `UnknownOutcome` verilmez.
+
+**Durum davranışı.** `upgradeGuest` SDK `authenticated` değilse ağsız `CrxError(Auth)` verir; sunucunun kesin retleri (4xx: 400/409/422/429…) misafir oturumunu düşürmez (durum çağrıdan öncekine döner), 401/403 `signedOut` yapar. `changePassword` başarıda `logout` ile aynı geçişi uygular (generation +1, `scopeInvalidated`, realtime fence'i, CSRF token temizliği) ve `{ status: 'signedOut' }` döner. `resetPassword` oturum durumunu değiştirmez: sıfırlanan hesap bu istemcinin oyuncusu olabilir de olmayabilir de, sunucu o oyuncunun oturumlarını iptal eder; bu istemci o oyuncuyla girişliyse `restore()` çağrılır. Forgot/reset isteklerinin sunucu yanıtı gövdesiz `200`'dür; SDK yalnız bu uçlarda gövdesiz 200'ü başarı sayar, beklenmeyen gövde `Contract` olur.
+
+**Yerel doğrulama (istek yok).** E-posta 3..320, parola 1..1024, görünen ad 1..256 UTF-16 birimi, C0 kontrol karakteri ve DEL yok; token 1..512 karakter `[A-Za-z0-9_-]` (gerçek biçim 64 küçük hex). Parola politikası (8..128), e-posta biçimi ve normalizasyon sunucudadır. Sınır dışı girdi `CrxError(Contract)` ile ağsız reddedilir ve hata girdiyi göstermez.
+
+### Google ile giriş ve bağlama (SPEC-0196)
+
+Oyuncu **misafir** (`signInGuest`), **e-posta + parola** (yukarıdaki bölüm) ya da **Google** ile girer; Google yolu e-postayı okumaz, saklamaz ve e-postayla birleştirmez (SPEC-0196 S1). SDK provider credential'ını, `code`'u veya callback gövdesini sahiplenmez; backend'den güvenli authorize URL'i alır ve callback'i cookie session'a çevirir.
 
 ```ts
 const callbackUrl = `${location.origin}/auth/callback`;
-const { url, state } = await client.session.startGoogleOAuth(callbackUrl);
-// state kısa ömürlü callback akışında uygulamanın auth katmanına aittir;
-// provider token'ı parse etmeyin veya SDK/player state'ine yazmayın.
-rememberPendingOAuthState(state);
-window.location.assign(url);
+const { url } = await client.session.startGoogleOAuth(callbackUrl); // ya da startOAuth('google', callbackUrl)
+window.location.assign(url); // state'i saklamanız gerekmez: SDK sessionStorage'a bağlar
 ```
 
-Callback route'u aynı browser cookie jar'ı ve canlı PlayerClient ile kodu tamamlar:
+**Tarayıcıya bağ (G10).** `startOAuth` ve `linkOAuth` (ve ölü `startIdentityTransfer`; aşağıdaki nota bakın) sunucu `{url, state}` döndürdükten sonra `sessionStorage`'a (`crx-oauth-pending:v1`, `OAUTH_PENDING_STORAGE_KEY`) tam olarak `{state, provider, intent, startedAt}` yazar (`intent`: `signin` | `link` | `transfer`; `OAuthIntent`). Yalnız en son başlatılan akış tutulur; 10 dakikadan (`OAUTH_PENDING_TTL_MS`, sunucu state TTL'si) eski kayıt yok sayılır. `sessionStorage` yoksa ya da yazılamıyorsa (SSR/Node, pencere bağlamı yok, izin reddi) başlatma **ağ isteği göndermeden** `CrxError(Storage, code: oauth_storage_unavailable)` ile reddedilir.
+
+Callback route'u akışı başlatan **aynı sekmede** çalışır:
 
 ```ts
-const code = new URL(location.href).searchParams.get('code');
-const state = new URL(location.href).searchParams.get('state');
-if (!code || !state || state !== readPendingOAuthState()) throw new Error('OAuth callback state missing');
+const params = new URL(location.href).searchParams;
+const code = params.get('code');
+const state = params.get('state');
+history.replaceState(null, '', location.pathname); // code/state URL'de kalmasın
+if (!code || !state) throw new Error('OAuth callback missing code or state');
 
-const session = await client.session.completeGoogleOAuth(code, state);
-renderAuthenticatedPlayer(session.playerId);
+try {
+  const session = await client.session.completeGoogleOAuth(code, state); // completeOAuth({ provider, code, state })
+  renderAuthenticatedPlayer(session.playerId);
+} catch (error) {
+  if (error instanceof CrxError && error.code === OAuthBindingCode.Mismatch) showWrongBrowserScreen();
+  else if (error instanceof CrxError && error.code === OAuthBindingCode.Missing) showExpiredScreen(); // yeniden başlatın
+  else throw error;
+}
 ```
 
-`completeOAuth({ provider, code, state })` aynı generic yüzeydir. SDK callback yanıt gövdesini auth state'e yükseltmez; yalnız cookie ile doğrulanmış `/v1/auth/session` sonucunu yayınlar. Callback yanıtı kaybolursa code/state yeniden gönderilmez, en fazla bir session probe yapılır ve kesinleşmeyen sonuç `UnknownOutcome` olur. Replay/state/nonce/PKCE doğrulaması, cookie session restore ve guest→registered mapping B1 backend sözleşmesidir; backend kanıtı gelmeden consumer readiness `not_ready` kalır.
+`completeOAuth` ağdan önce `provider` ve `state`'i bekleyen kayıtla eşleştirir; **kayıt yoksa, 10 dakikadan eskiyse, bozuksa, `provider`/`state` uyuşmuyorsa ya da depo erişilemezse ağ isteği hiç gönderilmez ve oturum durumu değişmez.** Hata türü tutarlıdır: kayıt yok/süresi dolmuş/bozuk → `CrxError(Auth, code: oauth_binding_missing)`; `provider`/`state` uyuşmuyor → `CrxError(Auth, code: oauth_binding_mismatch)`; depo yok/okunamıyor/silinemiyor → `CrxError(Storage, code: oauth_storage_unavailable)` (`OAuthBindingCode`; `status === null`, `attempts === 0`). Eşleşen kayıt ağ isteğinden **önce** silinir (tek kullanım): aynı çağrının tekrarı yerelde `oauth_binding_missing` ile reddedilir. Eşleşmeyen (sahte) bir callback gerçek kaydı silmez. Callback yanıtı kaybolursa code/state yeniden gönderilmez, en fazla bir session probe yapılır ve kesinleşmeyen sonuç `UnknownOutcome` olur. SDK callback yanıt gövdesini auth state'e yükseltmez; yalnız cookie ile doğrulanmış `/v1/auth/session` sonucunu yayınlar. Replay, nonce ve PKCE doğrulaması backend'e aittir.
+
+**Misafir ilerlemesini Google'a bağlama.** Oturumdaki oyuncu (misafir ya da kayıtlı) için `linkOAuth(provider, callbackUrl)` (`POST /v1/auth/link/{provider}`) kullanılır; SDK `authenticated` değilse ağsız `CrxError(Auth)` fırlatır. Tamamlama yine `completeOAuth` ile yapılır ve callback isteği başlatan oturumun çerezini taşımalıdır (sunucu yoksa/farklıysa 403). Sunucunun kesin retleri mevcut oturumu düşürmez, durum çağrıdan önceki haline döner: HTTP **409** = bu Google kimliği başka bir sürücüye bağlı (birleştirme yok, misafir ilerlemesi bozulmaz), HTTP **422** = oyuncuda bu sağlayıcı zaten bağlı, HTTP **429** = oran sınırı. SDK hata gövdesinin `message`'ını taşımaz; ayrım `CrxError.status` ile yapılır.
+
+**Operatör destekli kimlik devri iptal edildi (SPEC-0196 S3, kullanıcı kararı 2026-10-30).** Sunucuda `POST /v1/auth/identity-transfer/start/{provider}` ucu yoktur (404) ve yapılması planlanmıyor; e-postasız kurtarma için kod verilmez. `startIdentityTransfer` ve `OAuthIntent.Transfer` S1'den kalma ölü yüzeydir: **kullanmayın**, çağrı sunucuda 404 döner. Kaldırılması TD-842'dedir; o zamana kadar yöntem imzası bilerek yerinde bırakıldı.
+
+**Bağlı kimlikler.** `listIdentities()` (`GET /v1/auth/identities`) `{ playerId, identities: [{ provider, linkedAt }] }` döndürür (camelCase; `linkedAt` RFC 3339 metni). Yanıt sıkı doğrulanır (tip, UUID, sağlayıcı adı, tarih biçimi, en çok 64 kayıt): beklenmeyen biçim `CrxError(Contract)`, oturum yoksa 401 `CrxError(Auth)` olur; çağrı sürerken oturum değişirse `ScopeChanged`. `unlinkOAuth` bu sürümde yoktur.
 
 ### Görünen ad ve parola
 
@@ -410,5 +454,5 @@ Generated model/operation/schema/API/pin dosyaları `src/generated` içindedir, 
 Paket sürümü `package.json` içindeki semantik sürümdür. Release tag'i aynı sürümün başına `v` eklenmiş biçimde oluşturulur; Actions tag'i doğrular, build/typecheck/test/bundle kapılarını çalıştırır ve `GITHUB_TOKEN` ile GitHub Packages'a yayımlar.
 
 ```bash
-gh release create v0.1.12 --repo ferdiunal/open-play-ts --target main --generate-notes
+gh release create v0.1.13 --repo ferdiunal/open-play-ts --target main --generate-notes
 ```

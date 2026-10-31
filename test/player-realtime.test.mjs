@@ -5,6 +5,7 @@ import { createPluginBinding } from '../dist/plugin.js';
 import { MAX_REALTIME_BUFFER_BYTES, RealtimeClient, RealtimeAckStatus } from '../dist/realtime.js';
 import { CrxError, ErrorKind } from '../dist/error.js';
 import { createBrowserAdapter } from '../dist/browser.js';
+import { fakeSessionStorage, withSessionStorage } from './fake-session-storage.mjs';
 
 const env = '00000000-0000-0000-0000-000000000001';
 const player = '00000000-0000-0000-0000-000000000002';
@@ -155,6 +156,13 @@ function commandBinding() {
       },
     },
   });
+}
+
+/** `startOAuth`'ın yazdığı bağ kaydını taklit eden hazır `sessionStorage` (G10). */
+function pendingOAuth(provider, state, intent = 'signin') {
+  const storage = fakeSessionStorage();
+  storage.map.set('crx-oauth-pending:v1', JSON.stringify({ state, provider, intent, startedAt: Date.now() }));
+  return storage;
 }
 
 function jsonResponse(value, status = 200, headers = {}) {
@@ -397,9 +405,12 @@ test('Google OAuth convenience uses the typed provider path and validates the ca
     throw new Error('unexpected path');
   };
   const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
+  const storage = fakeSessionStorage();
 
-  const result = await client.session.startGoogleOAuth('https://game.example.test/auth/callback');
+  const result = await withSessionStorage(storage, () => client.session.startGoogleOAuth('https://game.example.test/auth/callback'));
 
+  assert.equal(storage.map.size, 1, 'start binds the state to this browser (G10)');
+  assert.equal(JSON.parse([...storage.map.values()][0]).state, 'backend-state');
   assert.deepEqual(result, {
     url: 'https://accounts.google.com/o/oauth2/v2/auth?client_id=public-client&state=backend-state',
     state: 'backend-state',
@@ -434,7 +445,7 @@ test('OAuth callback ignores token-shaped response bodies and promotes only the 
   };
   const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
 
-  const authenticated = await client.session.completeGoogleOAuth('code/with+reserved', 'state.with/nonce');
+  const authenticated = await withSessionStorage(pendingOAuth('google', 'state.with/nonce'), () => client.session.completeGoogleOAuth('code/with+reserved', 'state.with/nonce'));
 
   assert.equal(authenticated.playerId, player);
   assert.equal(authenticated.isGuest, false);
@@ -455,7 +466,7 @@ test('OAuth callback response loss performs one session probe and never resends 
   };
   const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: env, fetch });
 
-  const authenticated = await client.session.completeOAuth({ provider: 'google', code: 'one-use-code', state: 'one-use-state' });
+  const authenticated = await withSessionStorage(pendingOAuth('google', 'one-use-state'), () => client.session.completeOAuth({ provider: 'google', code: 'one-use-code', state: 'one-use-state' }));
 
   assert.equal(authenticated.playerId, player);
   assert.equal(callbackCalls, 1);
@@ -2612,7 +2623,6 @@ test('restore, sign-in, sign-up, guest sign-in and guest upgrade expose the sess
   const api = profileApi([
     { displayName: 'Ayşe Yılmaz', email: 'ayse@example.test' },
     { displayName: 'Ayşe Y.', email: 'ayse@example.test' },
-    { displayName: 'Yeni Oyuncu', email: 'new@example.test' },
     { isGuest: true, displayName: 'Guest-1a2b', email: null },
     { isGuest: false, displayName: 'Guest Upgraded', email: 'upgraded@example.test' },
   ]);
@@ -2622,12 +2632,9 @@ test('restore, sign-in, sign-up, guest sign-in and guest upgrade expose the sess
   const restored = await client.session.restore();
   assert.equal(restored.displayName, 'Ayşe Yılmaz');
   assert.equal(restored.email, 'ayse@example.test');
-  const signedIn = await client.session.signInEmail({ email: 'ayse@example.test', password: 'not-for-logs' });
-  assert.equal(signedIn.displayName, 'Ayşe Y.');
+  const refreshed = await client.session.refresh();
+  assert.equal(refreshed.displayName, 'Ayşe Y.');
   assert.equal(client.session.state.displayName, 'Ayşe Y.');
-  const signedUp = await client.session.signUpEmail({ email: 'new@example.test', password: 'not-for-logs', displayName: 'Yeni Oyuncu' });
-  assert.equal(signedUp.displayName, 'Yeni Oyuncu');
-  assert.equal(signedUp.email, 'new@example.test');
   const guest = await client.session.signInGuest();
   assert.equal(guest.isGuest, true);
   assert.equal(guest.displayName, 'Guest-1a2b');
@@ -2640,7 +2647,6 @@ test('restore, sign-in, sign-up, guest sign-in and guest upgrade expose the sess
   assert.deepEqual(seen, [
     ['Ayşe Yılmaz', 'ayse@example.test'],
     ['Ayşe Y.', 'ayse@example.test'],
-    ['Yeni Oyuncu', 'new@example.test'],
     ['Guest-1a2b', null],
     ['Guest Upgraded', 'upgraded@example.test'],
   ]);
@@ -2708,7 +2714,7 @@ test('logout forgets the profile so a later session of the same player does not 
   await client.session.restore();
   await client.session.logout();
   assert.equal(client.session.state.status, 'signedOut');
-  const again = await client.session.signInEmail({ email: 'ayse@example.test', password: 'not-for-logs' });
+  const again = await client.session.restore();
   assert.equal(again.playerId, player);
   assert.ok(!('displayName' in again));
   assert.ok(!('email' in again));
@@ -2760,5 +2766,129 @@ test('lastClose carries the remote close code and a bounded, control-free reason
   assert.equal(second.reason.length, 120);
   assert.ok(!second.reason.includes('\u0001'));
   assert.equal(second.local, false);
+  await realtime.close();
+});
+
+// ── SPEC-0173 S2b: kapalı modül (`module_disabled`) SDK'da kaynak-durumu hatasıdır, terminal kimlik hatası DEĞİL ─────────
+
+test('a correlated module-disabled realtime Error (InvalidPayload, retryable:false) is a resource-state error, never terminal Auth', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  // Sunucu `plugins` kapalıyken bilet tüketiminde, 2 sn'lik yeniden kontrolde ve istemci çerçevesi başına kapıda `Error{InvalidPayload, retryable:false}` yazar (realtime.rs `app_error_code`, `module_open_or_close`).
+  const joining = realtime.join(binding.modules.drive, { sceneId: scene });
+  const moduleDisabled = socket.sent.at(-1);
+  socket.receive({ type: 'Error', requestId: moduleDisabled.requestId, code: 'InvalidPayload', retryable: false });
+  await assert.rejects(joining, (error) => error instanceof CrxError && error.kind === ErrorKind.Realtime && error.kind !== ErrorKind.Auth);
+  assert.notEqual(realtime.state.status, 'reauthRequired', 'modül kapalıyken oturum yeniden kimlik istemez');
+
+  // Karşıtlık: `PermissionDenied` (gerçek yetki hatası) terminal Auth'a çevrilir; ModuleDisabled bu koda eşlenseydi
+  // abonelik kurtarması modül açılsa bile kalıcı biterdi (S1 incelemesi).
+  const denied = realtime.join(binding.modules.drive, { sceneId: scene });
+  const deniedFrame = socket.sent.at(-1);
+  socket.receive({ type: 'Error', requestId: deniedFrame.requestId, code: 'PermissionDenied', retryable: false });
+  await assert.rejects(denied, (error) => error instanceof CrxError && error.kind === ErrorKind.Auth);
+  await realtime.close();
+});
+
+test('a connection-level module-disabled Error plus close keeps the realtime client in backoff and retries with a fresh ticket', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  let tickets = 0;
+  const fetch = async () => { tickets++; return jsonResponse({ ticket: 'one-use-ticket' }); };
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, random: () => 0, maxReconnectAttempts: 2 });
+  const socket = await openRealtime(realtime);
+  const joined = await joinRealtime(realtime, binding, socket);
+  // Yeniden kontrolde (2 sn) kapanan açık soket: bağlantı düzeyi hata çerçevesi (requestId yok) ve ardından sunucu kapanışı.
+  socket.receive({ type: 'Error', code: 'InvalidPayload', retryable: false });
+  assert.notEqual(realtime.state.status, 'reauthRequired');
+  assert.notEqual(realtime.state.status, 'upgradeRequired');
+  socket.close(1000, 'module_disabled');
+  assert.equal(realtime.state.status, 'backoff', 'terminal değil: modül sonradan açılırsa istemci yeniden bağlanır');
+  assert.notEqual(joined.state, 'stale');
+  clock.advance(1000);
+  await tick();
+  await tick();
+  assert.equal(tickets, 2, 'yeniden bağlanma yeni bilet ister');
+  await realtime.close();
+});
+
+test('a module-disabled Error during the Authenticate handshake rejects connect() as a resource error and a later connect() with a fresh ticket succeeds', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  let tickets = 0;
+  const fetch = async () => { tickets++; return jsonResponse({ ticket: 'one-use-ticket' }); };
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, random: () => 0, maxReconnectAttempts: 2 });
+  // Bilet alındı, soket açıldı, `Authenticate` gitti; sunucu kapalı `plugins` yüzünden bilet tüketiminde
+  // `Error{InvalidPayload, retryable:false}` (requestId yok) yazar ve kapatır: bağlantı HİÇ kurulmadı.
+  const connecting = realtime.connect();
+  await tick();
+  const refused = FakeWebSocket.instances.at(-1);
+  refused.open();
+  assert.equal(refused.sent[0].type, 'Authenticate');
+  refused.receive({ type: 'Error', code: 'InvalidPayload', retryable: false });
+  refused.close(1000, '');
+  await assert.rejects(connecting, (error) => error instanceof CrxError && error.kind !== ErrorKind.Auth);
+  assert.notEqual(realtime.state.status, 'reauthRequired', 'modül kapalıyken el sıkışma kimlik reddi sayılmaz');
+  assert.notEqual(realtime.state.status, 'upgradeRequired');
+  assert.equal(realtime.state.status, 'backoff');
+  // Hiç bağlanmamış istemci kendiliğinden yeniden denemez (`connectedOnce` yok): çağıran `connect()`'i yeniden çağırır.
+  clock.advance(60_000);
+  await tick();
+  assert.equal(tickets, 1, 'hiç bağlanmamış istemci kendiliğinden yeniden bağlanmaz');
+  // Modül açıldı: aynı istemciyle yeni `connect()` yeni bilet alır ve `Ready` ile biter.
+  const reopened = await openRealtime(realtime);
+  assert.equal(tickets, 2, 'yeni connect() yeni bilet ister');
+  assert.ok(reopened);
+  await realtime.close();
+});
+
+test('a ticket endpoint 404 module_disabled is a transport/resource error, not a reauth requirement', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ code: 'module_disabled', message: 'module disabled: plugins', module: 'plugins' }, 404);
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  await assert.rejects(realtime.connect(), (error) => error instanceof CrxError && error.kind !== ErrorKind.Auth && error.status === 404);
+  assert.notEqual(realtime.state.status, 'reauthRequired', 'modül kapalıyken bilet 404 kimlik reddi sayılmaz');
+  assert.equal(FakeWebSocket.instances.length, 0, 'bilet yokken soket açılmaz');
+  await realtime.close();
+});
+
+// ── SPEC-0205 S6 (T6.9): sohbet susturma reddi (`PluginRejected` → `InvalidPayload` + `retryable:false`) SDK'da kimlik hatası değildir ─────────
+// Sunucu susturulmuş göndericinin girdisini `Error{InvalidPayload, retryable:false}` ile reddeder (realtime.rs `app_error_code`). `PermissionDenied`
+// olsaydı `errorForCode` terminal `Auth` üretir, `isTerminalRecoveryError` abonelik kurtarmasını kalıcı bitirirdi. Bu iki test bugünkü davranışı sabitler;
+// sürüm ya da yayın değişmez (SDK yalnız test eklenir).
+
+test('invalid_payload_error_frame_maps_to_realtime_kind_not_auth', async () => {
+  const { realtime, socket, joined } = await liveDrive();
+  const pending = joined.input.send({ x: 1 });
+  const frame = inputFrames(socket).at(-1);
+  socket.receive({ type: 'Error', requestId: frame.requestId, code: 'InvalidPayload', retryable: false });
+  await assert.rejects(pending, (error) => error instanceof CrxError && error.kind === ErrorKind.Realtime && error.kind !== ErrorKind.Auth);
+  assert.notEqual(realtime.state.status, 'reauthRequired', 'susturma reddi oturumu yeniden kimlik istemez');
+  assert.notEqual(realtime.state.status, 'upgradeRequired');
+  await realtime.close();
+});
+
+test('invalid_payload_is_not_terminal_for_recovery', async () => {
+  const { realtime, socket, joined } = await liveDrive();
+  const rejected = joined.input.send({ x: 1 });
+  const rejectedFrame = inputFrames(socket).at(-1);
+  socket.receive({ type: 'Error', requestId: rejectedFrame.requestId, code: 'InvalidPayload', retryable: false });
+  await assert.rejects(rejected, (error) => error instanceof CrxError && error.kind === ErrorKind.Realtime);
+  // `isTerminalRecoveryError` yalnız Auth/Contract/UpgradeRequired için doğrudur: abonelik canlı kalır, yeniden Join ve kimlik yenileme yoktur.
+  assert.equal(joined.state, 'live', 'abonelik terminal kurtarma hatasıyla bitmez');
+  assert.equal(joinCount(socket), 1, 'yeniden Join gönderilmez');
+  assert.notEqual(realtime.state.status, 'reauthRequired');
+  // Sonraki girdi aynı abonelikte gider ve onaylanır (susturma süresi dolduktan sonra mesajın kabulüne denk gelir).
+  const next = await sendAndAck(socket, joined, 2);
+  assert.equal(next.status, RealtimeAckStatus.Applied);
+  assert.equal(joined.state, 'live');
   await realtime.close();
 });

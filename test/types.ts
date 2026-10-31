@@ -14,7 +14,7 @@ import {
   type RenameResult,
   type SessionState,
 } from '../src/index.js';
-import type { AuthenticatedSession, PlayerClient, PlayerClientOptions, PluginStateKeepalive } from '../src/player.js';
+import type { AuthenticatedSession, OAuthStartResult, PlayerClient, PlayerClientOptions, PlayerIdentities, PluginStateKeepalive, SignInEmailInput, SignUpEmailInput, UpgradeGuestInput } from '../src/player.js';
 import type { BoundCommandMap, BoundQueryMap, PluginCommandDefinition, PluginModuleDefinition, PluginQueryDefinition, PublicBoundQueryMap } from '../src/plugin.js';
 import type { CommandLookupResult, PluginCommandAttempt, PluginLogicalCommandExecutor, PluginRequestExecutor } from '../src/plugin.js';
 import type { GameClient, PluginCompatibilityPin } from '../src/game.js';
@@ -76,6 +76,55 @@ void playerClient.session.rename('Nova');
 // @ts-expect-error rename session state döndürmez
 const renameState: Promise<SessionState> = playerClient.session.rename(renameInput);
 void renameState;
+// SPEC-0196: link, identity transfer and identity listing are typed; the e-mail/password surface is gone.
+const linkStart: Promise<OAuthStartResult> = playerClient.session.linkOAuth('google', 'https://game.example.test/auth/callback');
+const transferStart: Promise<OAuthStartResult> = playerClient.session.startIdentityTransfer('google', 'https://game.example.test/auth/callback', 'transfer-code');
+const identityList: Promise<PlayerIdentities> = playerClient.session.listIdentities();
+void linkStart;
+void transferStart;
+void identityList;
+// @ts-expect-error identity transfer needs the operator code
+void playerClient.session.startIdentityTransfer('google', 'https://game.example.test/auth/callback');
+// @ts-expect-error linkOAuth takes provider and callback URL
+void playerClient.session.linkOAuth('google');
+// CHG-0774: SPEC-0196 S3/S4 were cancelled; the e-mail/password surface is typed again next to guest and OAuth.
+const signedUp: Promise<AuthenticatedSession> = playerClient.session.signUpEmail({ email: 'x@example.test', password: 'p', displayName: 'x' });
+const signedIn: Promise<AuthenticatedSession> = playerClient.session.signInEmail({ email: 'x@example.test', password: 'p' });
+const upgraded: Promise<AuthenticatedSession> = playerClient.session.upgradeGuest({ email: 'x@example.test', password: 'p', displayName: 'x' });
+const changed: Promise<SessionState> = playerClient.session.changePassword({ currentPassword: 'a', newPassword: 'b' });
+const resetRequested: Promise<void> = playerClient.session.requestPasswordReset({ email: 'x@example.test' });
+const resetDone: Promise<void> = playerClient.session.resetPassword({ token: 'a'.repeat(64), newPassword: 'b' });
+void [signedUp, signedIn, upgraded, changed, resetRequested, resetDone];
+const signUpInput: SignUpEmailInput = { email: 'x@example.test', password: 'p', displayName: 'x' };
+const signInInput: SignInEmailInput = { email: 'x@example.test', password: 'p' };
+const upgradeInput: UpgradeGuestInput = { email: 'x@example.test', password: 'p', displayName: 'x' };
+void [signUpInput, signInInput, upgradeInput];
+// @ts-expect-error sign-up needs a display name
+void playerClient.session.signUpEmail({ email: 'x@example.test', password: 'p' });
+// @ts-expect-error sign-in takes email and password
+void playerClient.session.signInEmail({ email: 'x@example.test' });
+// @ts-expect-error upgradeGuest takes the credentials, not options only
+void playerClient.session.upgradeGuest();
+// @ts-expect-error changePassword takes currentPassword and newPassword
+void playerClient.session.changePassword({ old_password: 'a', new_password: 'b' });
+// @ts-expect-error resetPassword needs the e-mailed token
+void playerClient.session.resetPassword({ newPassword: 'b' });
+// @ts-expect-error requestPasswordReset takes an object, not a bare address
+void playerClient.session.requestPasswordReset('x@example.test');
+// @ts-expect-error magic link is outside the user decision of 2026-10-30 and has no SDK method
+void playerClient.session.requestMagicLink({ email: 'x@example.test' });
+// @ts-expect-error magic link is outside the user decision of 2026-10-30 and has no SDK method
+void playerClient.session.verifyMagicLink({ token: 'a'.repeat(64) });
+// @ts-expect-error unlinkOAuth does not exist
+void playerClient.session.unlinkOAuth('google');
+declare const identities: PlayerIdentities;
+const linkedAt: string | undefined = identities.identities[0]?.linkedAt;
+const identityPlayer: string = identities.playerId;
+void linkedAt;
+void identityPlayer;
+// @ts-expect-error linkedAt is the RFC 3339 text, not a number
+const badLinkedAt: number | undefined = identities.identities[0]?.linkedAt;
+void badLinkedAt;
 
 type PublicQueryFixture = {
   readonly city: PluginQueryDefinition<{ readonly slug: string }, { readonly id: string }> & { readonly access: 'public' };
