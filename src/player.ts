@@ -53,6 +53,7 @@ import {
   type LockCoordinator,
 } from "./browser.js";
 import type { RequestOptions } from "./transport.js";
+import { createPlayerCatalog, type Catalog, type PlayerCatalogEntry } from "./catalog.js";
 import {
   RealtimeClient,
   type RealtimeClientOptions,
@@ -411,6 +412,11 @@ export interface PlayerClient {
   >(binding: PluginBinding<TQueries, TCommands, TModules>): PublicBoundPlugin<TQueries, TCommands, TModules>;
   /** Authenticated native realtime transport; connect öncesi session gerekir. */
   readonly realtime: RealtimeClient;
+  /**
+   * Katalog okuması (SPEC-0197 S3b): oyuncu kitlesi, çerez oturumuyla; yalnız oyuncu satırları, `contentRevision` ve `visibility` yoktur.
+   * Oturum yoksa 401 (`CrxError`, `Auth`). Koşullu GET: `ifNoneMatch` eşitse `{ status: 304 }`.
+   */
+  readonly catalog: Catalog<PlayerCatalogEntry>;
   /** Local client kaynaklarını kapatır; server logout değildir. */
   dispose(): Promise<void>;
 }
@@ -796,6 +802,30 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
 
   /** Realtime façade; aynı PlayerClient için tek soket sahibi. */
   get realtime(): RealtimeClient { return this.#realtimeClient; }
+
+  /** Katalog yüzeyi; her okuma çerez oturumuyla `#request` üzerinden gider ve 304'ü kabul eder. */
+  readonly catalog: Catalog<PlayerCatalogEntry> = createPlayerCatalog({
+    resolve: (path: string): string => {
+      if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path)) throw contract();
+      return this.#root + path;
+    },
+    conditional: async (path, options) => {
+      const headers: Record<string, string> = {};
+      if (options.ifNoneMatch !== undefined) headers["If-None-Match"] = options.ifNoneMatch;
+      try {
+        const result = await this.#request(path, "GET", undefined, {
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+          ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+        }, undefined, headers, "include", [304]);
+        const etag = result.headers.get("etag");
+        if (result.status === 304) return { status: 304, etag, body: null };
+        if (result.status !== 200) throw contract();
+        return { status: 200, etag, body: result.body };
+      } catch (error: unknown) {
+        throw normalizePlayerError(error);
+      }
+    },
+  });
 
   /** Current generation'ı internal transport fence'i için verir. */
   get generation(): bigint { return this.#generation; }

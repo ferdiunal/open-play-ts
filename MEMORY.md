@@ -1,5 +1,9 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0376 / SPEC-0376 (2026-11-01):** 0.1.14 = Open Play `d45682cc` catalog client (`PlayerClient.catalog`, `CrxClient.catalog`,
+  `watchCatalogEntry`, `examples/catalog-viewer`) on `feat/spec0376-sdk-0.1.14-catalog`; golden at `contract/catalog-golden.json`;
+  two Open-Play-path tests dropped. Local gates green (413/413). Publish is local (`npm publish`). → CHG-0376
+
 - **CHG-0375 / SPEC-0375 (2026-11-01):** 0.1.13 (never published before) = Open Play `592353df` generic SDK changes ported on
   `feat/spec0375-sdk-0.1.13`: OAuth browser binding (CHG-0767), e-mail/password surface (CHG-0774), `invalid_payload` tests
   (CHG-0783). `session.rename` stays (own surface; Open Play copy has none). Product-artifact files not ported (SPEC-0363).

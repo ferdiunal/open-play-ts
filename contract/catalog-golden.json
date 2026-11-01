@@ -1,0 +1,257 @@
+{
+  "version": 1,
+  "description": "SPEC-0197 S3a katalog manifesti altın vektörleri: env 0192f3a0-0000-7000-8000-00000000e001; her vaka girdi (definition, content) ve kitle başına kanonik gövde ile etag taşır. Rust (crx-domain catalog_golden) ve SDK testleri aynı dosyayı okur.",
+  "cases": [
+    {
+      "name": "item_with_model_and_mixed_visibility",
+      "definition": {
+        "kind": "item",
+        "key": "kilic",
+        "name": "Kılıç",
+        "definition_version": 3
+      },
+      "content": {
+        "revision": 5,
+        "data": [
+          {
+            "key": "hasar",
+            "kind": "int",
+            "value": 40,
+            "visibility": "player"
+          },
+          {
+            "key": "denge",
+            "kind": "int",
+            "value": 7,
+            "visibility": "server"
+          },
+          {
+            "key": "agirlik",
+            "kind": "decimal",
+            "value": "1.25",
+            "visibility": "player"
+          }
+        ],
+        "model": {
+          "id": "0192f3a0-0000-7000-8000-00000000a001",
+          "version": 2,
+          "glb_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "glb_bytes": 40960,
+          "facts": {
+            "triangles": 1200,
+            "vertices": 1200,
+            "nodes": 12,
+            "bones": 24,
+            "materials": 2,
+            "textures": 1,
+            "images": 1,
+            "clips": [
+              {
+                "name": "Idle",
+                "duration_ms": 1000
+              },
+              {
+                "name": "Walk",
+                "duration_ms": 1500
+              }
+            ],
+            "bounds_mm": {
+              "min": [
+                -250,
+                0,
+                -50
+              ],
+              "max": [
+                250,
+                1800,
+                50
+              ]
+            }
+          }
+        }
+      },
+      "player": {
+        "body": "{\"content_sha256\":\"d90bdd9461e3d5fd7d34e5db82670cee53f1aec054c3b0fdb21e8afdef45a85c\",\"data\":[{\"key\":\"hasar\",\"kind\":\"int\",\"value\":40},{\"key\":\"agirlik\",\"kind\":\"decimal\",\"value\":\"1.25\"}],\"definition_version\":3,\"key\":\"kilic\",\"kind\":\"item\",\"model\":{\"facts\":{\"bones\":24,\"bounds_mm\":{\"max\":[250,1800,50],\"min\":[-250,0,-50]},\"clips\":[{\"duration_ms\":1000,\"name\":\"Idle\"},{\"duration_ms\":1500,\"name\":\"Walk\"}],\"triangles\":1200},\"glb\":{\"byte_size\":40960,\"sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"url\":\"/v1/model-files/1111111111111111111111111111111111111111111111111111111111111111?env=0192f3a0-0000-7000-8000-00000000e001\"},\"id\":\"0192f3a0-0000-7000-8000-00000000a001\",\"version\":2},\"name\":\"Kılıç\"}",
+        "etag": "\"b61c4a97cf59c07e88bc24c489a59e63397e94b61b6a4db6905c8308a57bd4a2\""
+      },
+      "server": {
+        "body": "{\"content_revision\":5,\"content_sha256\":\"6ec342abe412bea71d738aa012b3531b73d5927ff55f21c5c6d900f18bb5dbee\",\"data\":[{\"key\":\"hasar\",\"kind\":\"int\",\"value\":40,\"visibility\":\"player\"},{\"key\":\"denge\",\"kind\":\"int\",\"value\":7,\"visibility\":\"server\"},{\"key\":\"agirlik\",\"kind\":\"decimal\",\"value\":\"1.25\",\"visibility\":\"player\"}],\"definition_version\":3,\"key\":\"kilic\",\"kind\":\"item\",\"model\":{\"facts\":{\"bones\":24,\"bounds_mm\":{\"max\":[250,1800,50],\"min\":[-250,0,-50]},\"clips\":[{\"duration_ms\":1000,\"name\":\"Idle\"},{\"duration_ms\":1500,\"name\":\"Walk\"}],\"triangles\":1200},\"glb\":{\"byte_size\":40960,\"sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"url\":\"/v1/model-files/1111111111111111111111111111111111111111111111111111111111111111?env=0192f3a0-0000-7000-8000-00000000e001\"},\"id\":\"0192f3a0-0000-7000-8000-00000000a001\",\"version\":2},\"name\":\"Kılıç\"}",
+        "etag": "\"7d406fcaedf842540d4166ede233a3030b5fe0d342f53532ed1e31e918ce58b0\""
+      }
+    },
+    {
+      "name": "item_without_model",
+      "definition": {
+        "kind": "item",
+        "key": "kalkan",
+        "name": "Kalkan",
+        "definition_version": 1
+      },
+      "content": {
+        "revision": 1,
+        "data": [
+          {
+            "key": "direnc",
+            "kind": "int",
+            "value": 120,
+            "visibility": "player"
+          }
+        ],
+        "model": null
+      },
+      "player": {
+        "body": "{\"content_sha256\":\"c2874de3437f97693a173c78feea54607497eb4d6ec7b8277c3ccc85ed0e2929\",\"data\":[{\"key\":\"direnc\",\"kind\":\"int\",\"value\":120}],\"definition_version\":1,\"key\":\"kalkan\",\"kind\":\"item\",\"model\":null,\"name\":\"Kalkan\"}",
+        "etag": "\"12a77fdcea313452272761b06c5f5a884dc6d65fdf400a16294a0fd5fe96c7ad\""
+      },
+      "server": {
+        "body": "{\"content_revision\":1,\"content_sha256\":\"fbb2bb1bbf6246c322183316f8980344fcd93e9162a8484ca6a61d9633bea913\",\"data\":[{\"key\":\"direnc\",\"kind\":\"int\",\"value\":120,\"visibility\":\"player\"}],\"definition_version\":1,\"key\":\"kalkan\",\"kind\":\"item\",\"model\":null,\"name\":\"Kalkan\"}",
+        "etag": "\"af613518ab826b7538d79a6054e8334cafe8d4c6f91e68494eeb47e44c626b14\""
+      }
+    },
+    {
+      "name": "character_name_is_null",
+      "definition": {
+        "kind": "character",
+        "key": "bekci",
+        "name": null,
+        "definition_version": 2
+      },
+      "content": {
+        "revision": 2,
+        "data": [
+          {
+            "key": "ad",
+            "kind": "text",
+            "value": "Bekçi ş😀",
+            "visibility": "player"
+          },
+          {
+            "key": "boss",
+            "kind": "bool",
+            "value": true,
+            "visibility": "server"
+          }
+        ],
+        "model": {
+          "id": "0192f3a0-0000-7000-8000-00000000a001",
+          "version": 2,
+          "glb_sha256": "abababababababababababababababababababababababababababababababab",
+          "glb_bytes": 40960,
+          "facts": {
+            "triangles": 800,
+            "vertices": 800,
+            "nodes": 12,
+            "bones": 0,
+            "materials": 2,
+            "textures": 1,
+            "images": 1,
+            "clips": [],
+            "bounds_mm": null
+          }
+        }
+      },
+      "player": {
+        "body": "{\"content_sha256\":\"97fd8ae71ad28f156b2ba448b74a494662bbc99f3358199dbbe6a22652746663\",\"data\":[{\"key\":\"ad\",\"kind\":\"text\",\"value\":\"Bekçi ş😀\"}],\"definition_version\":2,\"key\":\"bekci\",\"kind\":\"character\",\"model\":{\"facts\":{\"bones\":0,\"bounds_mm\":null,\"clips\":[],\"triangles\":800},\"glb\":{\"byte_size\":40960,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"url\":\"/v1/model-files/abababababababababababababababababababababababababababababababab?env=0192f3a0-0000-7000-8000-00000000e001\"},\"id\":\"0192f3a0-0000-7000-8000-00000000a001\",\"version\":2},\"name\":null}",
+        "etag": "\"ab8585ff6406263dc8181766746ca327529e28384557887ffbd448268f3489dd\""
+      },
+      "server": {
+        "body": "{\"content_revision\":2,\"content_sha256\":\"5b4144805074a9ab496c9972095c52c68d73dda01c4cc1ea389b49fb8f94aa94\",\"data\":[{\"key\":\"ad\",\"kind\":\"text\",\"value\":\"Bekçi ş😀\",\"visibility\":\"player\"},{\"key\":\"boss\",\"kind\":\"bool\",\"value\":true,\"visibility\":\"server\"}],\"definition_version\":2,\"key\":\"bekci\",\"kind\":\"character\",\"model\":{\"facts\":{\"bones\":0,\"bounds_mm\":null,\"clips\":[],\"triangles\":800},\"glb\":{\"byte_size\":40960,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"url\":\"/v1/model-files/abababababababababababababababababababababababababababababababab?env=0192f3a0-0000-7000-8000-00000000e001\"},\"id\":\"0192f3a0-0000-7000-8000-00000000a001\",\"version\":2},\"name\":null}",
+        "etag": "\"998851d2f9aedbcbfb5a0ec4a7c6f7d152ed8f55098fed35046819339aacd910\""
+      }
+    },
+    {
+      "name": "definition_without_content",
+      "definition": {
+        "kind": "item",
+        "key": "bos",
+        "name": "Boş",
+        "definition_version": 1
+      },
+      "content": null,
+      "player": {
+        "body": "{\"content_sha256\":\"0592d8379377c1ea7b33448e783926182068ead2dd0dcdbddb9da3ced2f40e0b\",\"data\":[],\"definition_version\":1,\"key\":\"bos\",\"kind\":\"item\",\"model\":null,\"name\":\"Boş\"}",
+        "etag": "\"64a80e22e0c575593101368bb085d0a842c57b56a4065032417776c3c6d5f560\""
+      },
+      "server": {
+        "body": "{\"content_revision\":0,\"content_sha256\":\"0592d8379377c1ea7b33448e783926182068ead2dd0dcdbddb9da3ced2f40e0b\",\"data\":[],\"definition_version\":1,\"key\":\"bos\",\"kind\":\"item\",\"model\":null,\"name\":\"Boş\"}",
+        "etag": "\"1dc3b312aab8d957a42d923cdb0f2650a1d07660a4c07ad72a62798fe50db45b\""
+      }
+    },
+    {
+      "name": "server_only_rows",
+      "definition": {
+        "kind": "item",
+        "key": "gizli",
+        "name": "Gizli",
+        "definition_version": 4
+      },
+      "content": {
+        "revision": 9,
+        "data": [
+          {
+            "key": "x",
+            "kind": "int",
+            "value": 1,
+            "visibility": "server"
+          },
+          {
+            "key": "y",
+            "kind": "text",
+            "value": "s",
+            "visibility": "server"
+          }
+        ],
+        "model": null
+      },
+      "player": {
+        "body": "{\"content_sha256\":\"0592d8379377c1ea7b33448e783926182068ead2dd0dcdbddb9da3ced2f40e0b\",\"data\":[],\"definition_version\":4,\"key\":\"gizli\",\"kind\":\"item\",\"model\":null,\"name\":\"Gizli\"}",
+        "etag": "\"e6ae5e58808d0e2f25ae571d56b449d0dbd5b3a5f6d6176c36f24151960572f8\""
+      },
+      "server": {
+        "body": "{\"content_revision\":9,\"content_sha256\":\"5a39578ee61a5045d43b306f6c85e62c528864e4e17ffde74f463a2df5077d5d\",\"data\":[{\"key\":\"x\",\"kind\":\"int\",\"value\":1,\"visibility\":\"server\"},{\"key\":\"y\",\"kind\":\"text\",\"value\":\"s\",\"visibility\":\"server\"}],\"definition_version\":4,\"key\":\"gizli\",\"kind\":\"item\",\"model\":null,\"name\":\"Gizli\"}",
+        "etag": "\"d74dea7fcda0a89c70fd61d01a761d4e4f8645c21a9448099563c36129801585\""
+      }
+    },
+    {
+      "name": "negative_and_zero_values",
+      "definition": {
+        "kind": "item",
+        "key": "sayilar",
+        "name": "Sayılar",
+        "definition_version": 7
+      },
+      "content": {
+        "revision": 3,
+        "data": [
+          {
+            "key": "eksi",
+            "kind": "int",
+            "value": -5,
+            "visibility": "player"
+          },
+          {
+            "key": "sifir",
+            "kind": "decimal",
+            "value": "0.000000",
+            "visibility": "player"
+          },
+          {
+            "key": "bayrak",
+            "kind": "bool",
+            "value": false,
+            "visibility": "player"
+          }
+        ],
+        "model": null
+      },
+      "player": {
+        "body": "{\"content_sha256\":\"7dbf706f68bc5a541c7a4d0923cf064ff4146509cd16fc4f7e45245adc5c5bc8\",\"data\":[{\"key\":\"eksi\",\"kind\":\"int\",\"value\":-5},{\"key\":\"sifir\",\"kind\":\"decimal\",\"value\":\"0.000000\"},{\"key\":\"bayrak\",\"kind\":\"bool\",\"value\":false}],\"definition_version\":7,\"key\":\"sayilar\",\"kind\":\"item\",\"model\":null,\"name\":\"Sayılar\"}",
+        "etag": "\"4559a92fef461339781bf1af4d3e42e3c4f9439ff02a7727af011b5fc5924d7a\""
+      },
+      "server": {
+        "body": "{\"content_revision\":3,\"content_sha256\":\"b195db1413676bad491a613f6d305fbe4c0459a519f577a19a81048e0ea95ac0\",\"data\":[{\"key\":\"eksi\",\"kind\":\"int\",\"value\":-5,\"visibility\":\"player\"},{\"key\":\"sifir\",\"kind\":\"decimal\",\"value\":\"0.000000\",\"visibility\":\"player\"},{\"key\":\"bayrak\",\"kind\":\"bool\",\"value\":false,\"visibility\":\"player\"}],\"definition_version\":7,\"key\":\"sayilar\",\"kind\":\"item\",\"model\":null,\"name\":\"Sayılar\"}",
+        "etag": "\"a2dc031d9f3ee087a96dfaf78b28556c927d419b47c4115ae3e90504d1b83b70\""
+      }
+    }
+  ]
+}
