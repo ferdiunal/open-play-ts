@@ -41,6 +41,7 @@ function safeSegment(value: unknown): string {
 function headerValue(name: string, value: unknown): string {
   if (typeof value !== "string" || !/^[\x21-\x7e]+$/.test(value)) throw contractError();
   if (name === "Idempotency-Key" && value.length > 200) throw contractError();
+  if (name === "If-None-Match" && !/^(?:W\/)?"[\x21\x23-\x7e]{1,128}"$/.test(value)) throw contractError();
   if (name === "If-Match") {
     const decimal = value.startsWith('"') && value.endsWith('"') ? value.slice(1, -1) : value;
     if (!/^\+?[0-9]+$/.test(decimal) || decimal.length > 21 || BigInt(decimal) > (1n << 63n) - 1n) throw contractError();
@@ -142,7 +143,7 @@ export class Transport {
       }
       const headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${this.#key}` });
       for (const [name, value] of Object.entries(customHeaders)) {
-        if (name !== "Idempotency-Key" && name !== "If-Match") throw contractError();
+        if (name !== "Idempotency-Key" && name !== "If-Match" && name !== "If-None-Match") throw contractError();
         headers.set(name, headerValue(name, value));
       }
       const payload = prepared.body === undefined ? undefined : stringifyJson(prepared.body as Parameters<typeof stringifyJson>[0]);
@@ -195,6 +196,73 @@ export class Transport {
       if (controller.signal.aborted) throw new CrxError(interruption, null, attempts);
       if (error instanceof CrxError) throw new CrxError(error.kind, error.status, attempts, { code: error.code, reason: error.reason });
       throw new CrxError(ErrorKind.Contract, null, attempts);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      external?.removeEventListener("abort", cancel);
+    }
+  }
+  /** Göreli yolu API köküne göre mutlak adrese çevirir (katalogdaki göreli glb adresi için); kök dışına çıkan yol reddedilir. */
+  resolve(path: string): string {
+    if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || /[\u0000-\u001f\u007f\\]/.test(path)) throw contractError();
+    const url = new URL(this.#root + path);
+    if (url.origin !== new URL(this.#root).origin || url.username || url.password || url.hash) throw contractError();
+    return url.href;
+  }
+  /**
+   * Koşullu GET (katalog okuması): `If-None-Match` ile sorar; 304 gövdesiz döner ve gövde çözülmez.
+   * Üretilmiş `request()` 304'ü hata sayar ve katıdır; bu yol yalnız `/v1/catalog/` altındadır, yeniden denemez ve sunucu anahtarını taşır.
+   * @param path `/v1/catalog/` altında göreli yol (sorgu dahil).
+   * @param options `ifNoneMatch` (tırnaklı ETag), iptal ve toplam süre sınırı.
+   * @returns 200 ya da 304; diğer durumlar CrxError (404 dahil).
+   */
+  async conditional(path: string, options: { readonly ifNoneMatch?: string; readonly signal?: AbortSignal; readonly timeoutMs?: number } = {}): Promise<{ readonly status: 200 | 304; readonly etag: string | null; readonly body: unknown }> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
+    let interruption = ErrorKind.Cancelled;
+    const external = options.signal;
+    const cancel = () => { if (!controller.signal.aborted) { interruption = ErrorKind.Cancelled; controller.abort(); } };
+    try {
+      const timeout = bounded(options.timeoutMs, this.#timeout, 1, 120000);
+      if (typeof path !== "string" || !path.startsWith("/v1/catalog/")) throw contractError();
+      if (external?.aborted) cancel();
+      external?.addEventListener("abort", cancel, { once: true });
+      timer = setTimeout(() => { if (!controller.signal.aborted) { interruption = ErrorKind.Timeout; controller.abort(); } }, timeout);
+      if (controller.signal.aborted) throw new CrxError(interruption);
+      const url = new URL(this.resolve(path));
+      const headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${this.#key}` });
+      if (options.ifNoneMatch !== undefined) headers.set("If-None-Match", headerValue("If-None-Match", options.ifNoneMatch));
+      let response: Response;
+      try {
+        response = await abortable(this.#fetch(url.href, {
+          method: "GET", headers, redirect: "error", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer", signal: controller.signal,
+        }), controller.signal);
+      } catch {
+        if (controller.signal.aborted) throw new CrxError(interruption, null, 1);
+        throw new CrxError(ErrorKind.Network, null, 1);
+      }
+      if (response.redirected || response.status === 0) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new CrxError(ErrorKind.Contract, response.status || null, 1);
+      }
+      const etag = response.headers.get("etag");
+      if (response.status === 304) {
+        void response.body?.cancel().catch(() => undefined);
+        return { status: 304, etag, body: null };
+      }
+      if (response.status !== 200) throw new CrxError(ErrorKind.Http, response.status, 1, await readErrorEnvelope(response, controller.signal));
+      try {
+        if (response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") throw contractError();
+        const text = await readBody(response, this.#maximum, controller.signal);
+        return { status: 200, etag, body: parseJson(text, this.#maximum) };
+      } catch {
+        if (controller.signal.aborted) throw new CrxError(interruption, null, 1);
+        void response.body?.cancel().catch(() => undefined);
+        throw new CrxError(ErrorKind.Contract, response.status, 1);
+      }
+    } catch (error: unknown) {
+      if (controller.signal.aborted) throw new CrxError(interruption, null, 1);
+      if (error instanceof CrxError) throw new CrxError(error.kind, error.status, error.attempts || 1, { code: error.code, reason: error.reason });
+      throw new CrxError(ErrorKind.Contract, null, 1);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       external?.removeEventListener("abort", cancel);

@@ -18,6 +18,7 @@ import type { AuthenticatedSession, OAuthStartResult, PlayerClient, PlayerClient
 import type { BoundCommandMap, BoundQueryMap, PluginCommandDefinition, PluginModuleDefinition, PluginQueryDefinition, PublicBoundQueryMap } from '../src/plugin.js';
 import type { CommandLookupResult, PluginCommandAttempt, PluginLogicalCommandExecutor, PluginRequestExecutor } from '../src/plugin.js';
 import type { GameClient, PluginCompatibilityPin } from '../src/game.js';
+import type { PlayerCatalogEntry, ServerCatalogEntry } from '../src/index.js';
 import {
   RealtimeAckStatus,
   RealtimeClient,
@@ -236,3 +237,15 @@ void noGuestBootstrap;
 void customGuestBootstrap;
 void invalidGuestBootstrap;
 void incompleteStore;
+
+// SPEC-0197 S3b: oyuncu katalog türünde sunucuya özel alanlar yoktur; sunucu türünde vardır.
+declare const playerCatalogEntry: PlayerCatalogEntry;
+declare const serverCatalogEntry: ServerCatalogEntry;
+// @ts-expect-error oyuncu satırında içerik revizyonu yok
+void playerCatalogEntry.contentRevision;
+// @ts-expect-error oyuncu veri satırında görünürlük alanı yok
+void playerCatalogEntry.data[0]?.visibility;
+const serverRevision: number = serverCatalogEntry.contentRevision; void serverRevision;
+const serverVisibility: 'player' | 'server' | undefined = serverCatalogEntry.data[0]?.visibility; void serverVisibility;
+// @ts-expect-error catalog.items.get oyuncu istemcisinde PlayerCatalogEntry döndürür, sunucu türü değil
+void playerClient.catalog.items.get('k').then((result) => { if (result.status === 200) { const wrong: ServerCatalogEntry = result.value; void wrong; } });

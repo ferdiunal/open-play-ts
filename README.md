@@ -432,6 +432,20 @@ node dist/cli.js types generate --input definition.json --version 1 --schema-sha
 
 Üretilen Attributes/Resources/Derived ve DefinitionState'e ek olarak yalnız int alanlarının adlarını kabul eden DefinitionCommand üretilir. FieldType int/timestamp → bigint, bool → boolean, string/enum → string. Eleman/ref ayrıntısı olmayan list/map/ref **JsonValue** olarak açık bırakılır; uydurma tip yoktur. Property adları quoted/escaped'dir; OpenAPI runtime tablo üretiminde özel `__proto__` literal anahtarı fail-closed, dinamik JSON/CLI property verisi ise güvenli data olarak ele alınır.
 
+## Katalog (SPEC-0197 S3b, SDK 0.1.14)
+
+Oyun, panelden yönetilen eşya/karakter tanımını, yazılı veri satırlarını ve modelin güncel glb adresini katalogdan okur; panelde yapılan değişiklik yeniden yayım olmadan herkese yansır. İki kitle ayrı türlerle gelir: `PlayerClient.catalog` (çerez oturumu; yalnız oyuncu satırları, `contentRevision` ve satır `visibility` yok) ve `CrxClient.catalog` (sunucu anahtarı; her satır `visibility` ve `contentRevision` ile). Okumalar koşulludur: `ifNoneMatch` önceki yanıtın `etag`'iyse sonuç `{ status: 304, etag }` olur ve gövde çözülmez.
+
+```ts
+const hit = await player.catalog.items.get("kilic");                      // { status: 200, etag, value }
+const again = await player.catalog.items.get("kilic", { ifNoneMatch: hit.etag }); // { status: 304, etag }
+if (hit.status === 200 && hit.value.model) fetch(player.catalog.modelUrl(hit.value.model)); // glb, içerik adresli
+const stop = new AbortController();
+watchCatalogEntry((o) => player.catalog.items.get("kilic", o), { onChange: (entry) => apply(entry), signal: stop.signal }); // en az 15 sn, sekme gizliyken durur
+```
+
+Çözücüler toleranslıdır: bilinmeyen alan yok sayılır, bilinmeyen `kind` (ve sunucu kitlesinde bilinmeyen `visibility`) satırı atlanır; bilinmeyen görünürlük asla oyuncu sayılmaz. Katalog uçları `outside_slice`'tır (üretilmiş `request()` değil, `Transport.conditional()` kullanılır); altın dosya `contract/catalog-golden.json`, Open Play Rust altın dosyasının bayt kopyasıdır (kayma denetimi Open Play tarafındadır).
+
 ## Yeniden üretim ve kalite kapıları
 
 Repo kökünde:
@@ -454,5 +468,5 @@ Generated model/operation/schema/API/pin dosyaları `src/generated` içindedir, 
 Paket sürümü `package.json` içindeki semantik sürümdür. Release tag'i aynı sürümün başına `v` eklenmiş biçimde oluşturulur; Actions tag'i doğrular, build/typecheck/test/bundle kapılarını çalıştırır ve `GITHUB_TOKEN` ile GitHub Packages'a yayımlar.
 
 ```bash
-gh release create v0.1.13 --repo ferdiunal/open-play-ts --target main --generate-notes
+gh release create v0.1.14 --repo ferdiunal/open-play-ts --target main --generate-notes
 ```

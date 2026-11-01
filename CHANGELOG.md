@@ -1,5 +1,43 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.14] — 2026-11-01
+
+**Change ID:** CHG-0376 (Open Play SPEC-0197 S3b/S3c: 3D model `catalog` istemcisi ve başvuru tüketici sayfası)
+**Spec:** `docs/specs/SPEC-0376-sdk-0.1.14-catalog.md`
+**Commit:** `d051496`
+
+- **Katalog (SPEC-0197 S3b).** `PlayerClient.catalog` (çerez oturumu; yalnız oyuncu satırları, `contentRevision` ve satır `visibility` yok)
+  ve `CrxClient.catalog` (sunucu anahtarı; her satır `visibility` ve `contentRevision` ile). Koşullu okuma: `ifNoneMatch` eşleşirse
+  `{ status: 304, etag }`. `watchCatalogEntry` (en az 15 sn, sekme gizliyken durur), `catalog.modelUrl` (içerik adresli glb). Çözücüler
+  toleranslıdır (bilinmeyen alan yok sayılır, bilinmeyen `kind`/`visibility` satırı atlanır; bilinmeyen görünürlük oyuncu sayılmaz).
+  Yeni modül `src/catalog.ts`, `Transport.conditional()`.
+- **Başvuru sayfası (S3c).** `examples/catalog-viewer` (three.js); esbuild ile yalnız SDK girişi ve `three` içe aktarır.
+
+Bilerek alınmayanlar (SPEC-0363): Open Play `src/generated/pin.json` özeti; Rust altın dosyasına bayt bayt bakan test ve Open Play'in Türkçe
+entegrasyon rehberini okuyan test (bu pakette o yollar yok; altın dosya `contract/catalog-golden.json` olarak alındı).
+
+**Anlatı:** Open Play'in `sdks/typescript` kopyasının 0.1.13 tabanından (`592353df`) `d45682cc`'ye farkını dosya başına üç-yollu birleştirdim;
+yalnız `package.json`, `package-lock.json` ve `test/types.ts` çakıştı: ilk ikisinde bu paketin adı/yayın alanları kaldı ve sürüm 0.1.14
+yapıldı, `test/types.ts`'te iki taraf da korundu. Open Play yoluna bağlı iki testi çıkardım. Yayın GitHub Actions faturalama engeli
+yüzünden yerelden yapılır.
+
+### Affected files
+
+- Yeni: `src/catalog.ts`, `examples/catalog-viewer/*`, `contract/catalog-golden.json`, `test/catalog.test.mjs`, `test/example-build.test.mjs`,
+  `docs/specs/SPEC-0376-*.md`.
+- Değişen: `src/index.ts`, `src/player.ts`, `src/transport.ts`, `test/types.ts`, `tsconfig.test.json`, `README.md`, `package.json`,
+  `package-lock.json` (0.1.14), `MEMORY.md`, `CHANGELOG.md`.
+
+### Verification
+
+Yerel (2026-11-01, her komut `systemd-run --user --scope -p MemoryMax=2G` (Chromium kapıları `4G`), `MemorySwapMax=256M`, `taskset -c 12-15`;
+hosted CI çalıştırılmadı).
+
+- `npm run build` PASS; `npm run typecheck` PASS; `npm test` 413/413; `npm run test:browser` 33 gerçek Chromium assertion;
+  `npm run test:browser:generic:owned` PASS (2 profil); `npm run check:bundle` PASS (`dist/player.js` 116,141 B / 33,108 B gzip,
+  `dist/realtime.js` 49,092 / 14,419; gzip bütçesi 102,400).
+- `test/e2e.mjs` gerçek API gerektirir ve çalıştırılmadı.
+
 ## [0.1.13] — 2026-11-01
 
 **Change ID:** CHG-0375 (Open Play SPEC-0196 S1 / CHG-0767 + CHG-0774 + CHG-0783: Google OAuth tarayıcı bağı, e-posta/parola yüzeyinin geri gelişi, `invalid_payload` kimlik hatası değildir sabitlemesi)
