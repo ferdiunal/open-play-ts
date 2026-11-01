@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0376 (Open Play SPEC-0197 S3b/S3c: 3D model `catalog` istemcisi ve başvuru tüketici sayfası)
 **Spec:** `docs/specs/SPEC-0376-sdk-0.1.14-catalog.md`
-**Commit:** `PENDING`
+**Commit:** `d051496`
 
 - **Katalog (SPEC-0197 S3b).** `PlayerClient.catalog` (çerez oturumu; yalnız oyuncu satırları, `contentRevision` ve satır `visibility` yok)
   ve `CrxClient.catalog` (sunucu anahtarı; her satır `visibility` ve `contentRevision` ile). Koşullu okuma: `ifNoneMatch` eşleşirse
