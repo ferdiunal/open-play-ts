@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0377 (Open Play SPEC-0220…0226 + SPEC-0230: içerik grupları ve tablo alanı, mağaza, ödül tablosu, bildirimler, core leaderboard)
 **Spec:** `docs/specs/SPEC-0377-sdk-0.1.15-content-groups-store.md`
-**Commit:** `PENDING`
+**Commit:** `69f07b5`
 
 0.1.15, Open Play `sdks/typescript` kopyasının (main `1948c12a`, canlı 1.44.0) 0.1.14'ten (main `d45682cc`) sonraki GENEL değişimlerini taşır.
 Kullanıcı yayını 2026-11-02'de onayladı ("Evet, yayınla (Önerilen)"); ArenaRace 0.1.12'de kalır.
