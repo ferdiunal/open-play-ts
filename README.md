@@ -432,6 +432,47 @@ node dist/cli.js types generate --input definition.json --version 1 --schema-sha
 
 Üretilen Attributes/Resources/Derived ve DefinitionState'e ek olarak yalnız int alanlarının adlarını kabul eden DefinitionCommand üretilir. FieldType int/timestamp → bigint, bool → boolean, string/enum → string. Eleman/ref ayrıntısı olmayan list/map/ref **JsonValue** olarak açık bırakılır; uydurma tip yoktur. Property adları quoted/escaped'dir; OpenAPI runtime tablo üretiminde özel `__proto__` literal anahtarı fail-closed, dinamik JSON/CLI property verisi ise güvenli data olarak ele alınır.
 
+## Bildirimler ve web push (SPEC-0224 S6)
+
+`client.notifications` mevcut cihaz ve gelen kutusu uçlarını sarar; panelden bağlanan FCM ya da OneSignal ile tarayıcı bildirimi alırsınız.
+SDK Firebase/OneSignal kütüphanesini yüklemez (yeni bağımlılık yok): token'ı oyununuz üretir, SDK yalnız `GET /v1/push/config` değerlerini verir.
+
+```ts
+const client = createPlayerClient({ baseUrl, environmentId });
+await client.session.signInGuest();
+
+// Kullanıcı dokunuşuyla çağırın (örn. "Bildirimleri aç" düğmesinin click işleyicisi): izin istemi dokunuş ister.
+const result = await client.notifications.enableWebPush({
+  // Ortamda tek sağlayıcı açıksa `provider` gerekmez; ikisi açıksa `provider: "fcm" | "one_signal"` verin.
+  tokenSource: async (config) => {
+    const registration = await navigator.serviceWorker.register("/firebase-messaging-sw.js"); // oyunun KENDİ origin'inde
+    const { initializeApp } = await import("firebase/app");
+    const { getMessaging, getToken } = await import("firebase/messaging");
+    const app = initializeApp({
+      apiKey: config.fcm!.apiKey, projectId: config.fcm!.projectId,
+      appId: config.fcm!.appId, messagingSenderId: config.fcm!.messagingSenderId,
+    });
+    return getToken(getMessaging(app), { vapidKey: config.fcm!.vapidPublicKey, serviceWorkerRegistration: registration });
+  },
+});
+// result.status: "registered" | "unchanged" | "unsupported" | "permission_denied" | "needs_user_gesture" | "not_configured" | "provider_required"
+```
+
+Service worker örneği (`/firebase-messaging-sw.js`, oyunun kendi origin'inde ve kök yolda durmalıdır):
+
+```js
+importScripts("https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js");
+importScripts("https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js");
+firebase.initializeApp({ apiKey: "…", projectId: "…", appId: "…", messagingSenderId: "…" }); // GET /v1/push/config değerleri
+firebase.messaging(); // arka plan bildirimini Firebase gösterir
+```
+
+Notlar:
+- iOS Safari'de web push yalnız **iOS 16.4+** ve oyun **ana ekrana eklenmişse** çalışır; aksi halde `unsupported` döner.
+- Aynı token ikinci kez kaydedilmez (`unchanged`); `localStorage` yalnız token'ın SHA-256 parmak izini tutar, erişilemezse her açılışta yeniden kayıt yapılır.
+- `client.session.logout()` bu sayfada kayıtlı web cihazını oturumu kapatmadan önce sunucuda kapatır; silme hatası çıkışı engellemez. `disableWebPush()` aynı kapatmayı çıkışsız yapar.
+- `getPushConfig()` oturum istemez; `registerDevice`, `unregisterDevice`, `inbox` ve `markRead` oturum ister. Gelen kutusu: `inbox({ status?, cursor?, limit? })` → `{ items, nextCursor }`, `markRead(id)`.
+
 ## Katalog (SPEC-0197 S3b, SDK 0.1.14)
 
 Oyun, panelden yönetilen eşya/karakter tanımını, yazılı veri satırlarını ve modelin güncel glb adresini katalogdan okur; panelde yapılan değişiklik yeniden yayım olmadan herkese yansır. İki kitle ayrı türlerle gelir: `PlayerClient.catalog` (çerez oturumu; yalnız oyuncu satırları, `contentRevision` ve satır `visibility` yok) ve `CrxClient.catalog` (sunucu anahtarı; her satır `visibility` ve `contentRevision` ile). Okumalar koşulludur: `ifNoneMatch` önceki yanıtın `etag`'iyse sonuç `{ status: 304, etag }` olur ve gövde çözülmez.
@@ -445,6 +486,74 @@ watchCatalogEntry((o) => player.catalog.items.get("kilic", o), { onChange: (entr
 ```
 
 Çözücüler toleranslıdır: bilinmeyen alan yok sayılır, bilinmeyen `kind` (ve sunucu kitlesinde bilinmeyen `visibility`) satırı atlanır; bilinmeyen görünürlük asla oyuncu sayılmaz. Katalog uçları `outside_slice`'tır (üretilmiş `request()` değil, `Transport.conditional()` kullanılır); altın dosya `contract/catalog-golden.json`, Open Play Rust altın dosyasının bayt kopyasıdır (kayma denetimi Open Play tarafındadır).
+
+## Katalog grupları (SPEC-0221 T10 + SPEC-0230 tablo alanı, SDK 0.1.15)
+
+Operatörün panelden tanımlayıp **yayınladığı** içerik gruplarını (araçlar, polis birimleri, yaya kıyafetleri…) oyun `catalog.groups` ile okur; taslağa yol yoktur, oyun yalnız güncel yayını görür. İki kitle ayrı türlerle gelir: `PlayerClient.catalog.groups` (çerez oturumu; `seq`, alan `visibility`/`locked` ve yalnız-sunucu alanlar yok) ve `CrxClient.catalog.groups` (sunucu anahtarı; tam hâl + `seq`). Oyuncu çözücüsü gövdede `seq` görürse `CrxError` (`Contract`) atar. Tamsayı ve yüzde değerleri `bigint`'tir (ölçekli tamsayı; yüzde baz puan, 10000 = %100); `formatScaled(value, scale)` ondalık metne çevirir.
+
+```ts
+const groups = await player.catalog.groups.list();                       // [{ key, name, entryCount, contentSha256 }]
+const hit = await player.catalog.groups.get("vehicles");                 // { status: 200, etag, value: { group, fields, entries } }
+const again = await player.catalog.groups.get("vehicles", { ifNoneMatch: hit.etag }); // { status: 304, etag }
+if (hit.status === 200) {
+  const sedan = hit.value.entries.find((e) => e.key === "sedan");
+  const speed = sedan?.values.speed;                                     // { kind: "integer", value: 4350n }
+  const field = hit.value.fields.find((f) => f.key === "speed");         // kind "integer" → { scale: 2, unit: "m/s", min, max }
+  if (speed?.kind === "integer" && field?.kind === "integer") console.log(formatScaled(speed.value, field.scale)); // "43.50"
+}
+const one = await player.catalog.groups.entry("vehicles", "sedan");      // { status: 200, etag, value: { group, fields, entry } }
+const stop = new AbortController();
+watchCatalogGroup((o) => player.catalog.groups.get("vehicles", o), { onChange: (snapshot) => apply(snapshot), signal: stop.signal }); // en az 15 sn, sekme gizliyken durur
+```
+
+Çözücüler toleranslıdır: bilinmeyen alan türü olan alan ve değerleri atlanır; sunucu kitlesinde bilinmeyen görünürlük atlanır ve asla oyuncu sayılmaz; bilinen türde yanlış değer tipi sözleşme ihlalidir. Uçlar `outside_slice`'tır (`Transport.conditional()`); `groups.list()` `ETag` taşımaz ve koşullu değildir. Altın dosyalar `contract/content-group-golden.json` ve `contract/content-group-table-golden.json`, Open Play Rust altın dosyalarının bayt kopyasıdır (kayma denetimi Open Play tarafındadır).
+
+## Kullanımdan kalkan uçlar
+
+Oyuncu organizasyonları kullanımdan kalkıyor (SPEC-0220 D3, 2026-11-01): 19 `/v1/auth/organization/*` ucu çalışmaya devam eder, davranışı değişmez; OpenAPI belgesinde `deprecated: true` işaretlidir ve her yanıtı RFC 9745 `Deprecation: @1793491200` başlığını taşır. Bu SDK'nın yüzeyi o uçları sarmaz; ham `Transport` ile çağıran istemci başlığı izlemeli ve oyuncu grupları için Klanlar'a (`/v1/clans`) geçmelidir.
+
+## Sıralama tablosu ve `@deprecated` (SPEC-0225, SDK 0.1.15)
+
+Oyun günlük sıralamayı çekirdek (core) leaderboard'dan, sunucu anahtarı olmadan, oyuncu oturumuyla okur:
+
+```ts
+const board = await player.leaderboard("my-game.daily-earnings", { limit: 10 });
+board.leaderboard.unit;            // "money" (en küçük birim, örn. kuruş); unitSuffix "$"
+board.entries[0].score;            // bigint: 2^53 üstü de kayıpsız
+board.me?.rank;                    // bigint | null; null = bu sezonda puanın yok
+```
+
+`limit` 1…50'dir (aksi `CrxError(Contract)`, istek gönderilmez). Hatalar: oturum yok `Auth` (401), tablo yok/oyuncuya kapalı/Competition modülü kapalı `Http` 404, ağ `Network`, iptal `Cancelled`, bozuk gövde `Contract`. `rank` ve `score` JSON'da ondalık metindir ve `bigint` olur; yasaklı/silinmiş oyuncular satırlardan süzülür ve sıra sayfa içinde yoğun numaralanır (`me.rank` kanonik kalır). Çözücü toleranslıdır: bilinmeyen ek alan yok sayılır, zorunlu alan eksikse `Contract`.
+
+Üreteç, artifact'ta `deprecated` işaretli işlemin üyesine `/** @deprecated <yerine geçen yüzey> */` yazar (örn. bir eklentinin eski `getLeaderboard` sorgusu → "core Leaderboard — Günlük kazanç"); işaretsiz işlemde üretilen kaynak bayt-aynı kalır. `replacement` metni JSDoc'u kapatamaz (kapatan çift kaçırılır).
+
+## Mağaza (SPEC-0222 T1.8, SDK 0.1.15)
+
+Operatörün panelden yönettiği vitrin ve ürünleri oyuncu `player.store.catalog()` ile okur, kendi oturumuyla `player.store.buy()` ile satın alır. Kimlik yalnız çerez oturumundan gelir; istek gövdesinde oyuncu kimliği ya da fiyat yoktur, fiyatı sunucu ürünün güncel sürümünden hesaplar. Tutarlar en küçük birimde ve **her zaman `bigint`**'tir (float yok); gösterim `price.displayDecimals` ile tamsayıdan metne çevrilir. Görsel adresleri API köküne göre mutlaklaştırılır, başka kaynaklı ya da biçimsiz adres `CrxError` (`Contract`) atar. Sunucu yeni alanları yalnız ekler: gelmeyen zengin alan (`title`, `imageUrl`, `price`, `model`, `stockRemaining`…) `null` olur.
+
+```ts
+import { createPlayerClient, storeBuyErrorCode, StoreBuyErrorCode } from "@ferdiunal/open-play-ts";
+
+const garage = await player.store.catalog({ page: "garaj" });      // { version: 9n, pages: [{ key, title, bannerUrl, listings }] }
+const listing = garage.pages[0]?.listings[0];
+if (listing?.version != null && listing.price !== null) {
+  try {
+    // Oyuncunun gördüğü sürüm `expectedVersion` olarak gider; fiyat o arada değiştiyse 409 `listing_changed`.
+    const bought = await player.store.buy(listing.id, { expectedVersion: listing.version, quantity: 1 });
+    console.log(bought.balanceAfter, bought.itemInstanceIds, bought.replayed); // balanceAfter: bigint
+  } catch (error) {
+    switch (storeBuyErrorCode(error)) {
+      case StoreBuyErrorCode.OutOfStock: /* "Stok tükendi" */ break;
+      case StoreBuyErrorCode.ListingChanged: /* kataloğu yenile */ break;
+      default: throw error;                                          // bilinmeyen kod genel CrxError olarak kalır
+    }
+  }
+}
+```
+
+`buy` her çağrıda BİR `Idempotency-Key` üretir ve CSRF yeniden gönderiminde aynısını kullanır; ağ kopmasından sonra kullanıcı yeniden dener ve ikinci tahsilat olmasın istiyorsa aynı `idempotencyKey`'i kendiniz verin (`replayed: true` döner). Tipli retler: `not_visible` (404), `listing_changed` (409), `out_of_stock`, `limit_reached`, `insufficient_funds`, `inventory_full` (422; envanter doluysa işlem tamamen geri alınır). Uygulama içi (gerçek para) ürün bu uçla satın alınamaz (422). Uçlar `outside_slice`'tır; `CrxClient` (sunucu anahtarı dilimi) mağaza işlemi taşımaz. Örnek: `examples/store-buy.ts`.
+
+**Değişiklik notu (SDK):** `player.store` eklendi (yeni, geriye uyumlu); `PlayerClient` arayüzüne `store` üyesi geldiği için arayüzü kendi sahtelerinde uygulayanlar bu üyeyi eklemelidir.
 
 ## Yeniden üretim ve kalite kapıları
 

@@ -1,5 +1,9 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0377 / SPEC-0377 (2026-11-02):** 0.1.15 = Open Play `1948c12a` content groups + table field, store, reward tables, notifications,
+  core leaderboard on `feat/spec0377-sdk-0.1.15-content-groups`; goldens at `contract/content-group*-golden.json`; Open Play pin
+  checks and product artifacts dropped. Local gates green (475/475). Publish is local (`npm publish`). → CHG-0377
+
 - **CHG-0376 / SPEC-0376 (2026-11-01):** 0.1.14 = Open Play `d45682cc` catalog client (`PlayerClient.catalog`, `CrxClient.catalog`,
   `watchCatalogEntry`, `examples/catalog-viewer`) on `feat/spec0376-sdk-0.1.14-catalog`; golden at `contract/catalog-golden.json`;
   two Open-Play-path tests dropped. Local gates green (413/413). Publish is local (`npm publish`). → CHG-0376

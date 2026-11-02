@@ -11,6 +11,12 @@
  */
 import { CrxError, ErrorKind, contractError } from "./error.js";
 import { dataRecord } from "./json.js";
+import {
+  createPlayerCatalogGroups,
+  createServerCatalogGroups,
+  type PlayerCatalogGroups,
+  type ServerCatalogGroups,
+} from "./catalog-groups.js";
 
 /** Katalogdaki tanım türü. */
 export type CatalogEntryKind = "item" | "character";
@@ -109,7 +115,7 @@ export interface ConditionalTransport {
   resolve(path: string): string;
 }
 
-const HEX64 = /^[0-9a-f]{64}$/;
+export const HEX64 = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ETAG = /^(?:W\/)?"[\x21\x23-\x7e]{1,128}"$/;
 const MODEL_FILE_PATH = /^\/v1\/model-files\/[0-9a-f]{64}\?env=[0-9a-f-]{36}$/;
@@ -118,17 +124,17 @@ const MAX_PAGE = 200;
 const MIN_WATCH_INTERVAL_MS = 15_000;
 const DEFAULT_WATCH_INTERVAL_MS = 60_000;
 
-function safeInt(value: unknown, minimum = 0, maximum = Number.MAX_SAFE_INTEGER): number {
+export function safeInt(value: unknown, minimum = 0, maximum = Number.MAX_SAFE_INTEGER): number {
   const number = typeof value === "bigint" ? Number(value) : value;
   if (typeof number !== "number" || !Number.isSafeInteger(number) || number < minimum || number > maximum) throw contractError();
   if (typeof value === "bigint" && BigInt(number) !== value) throw contractError();
   return number;
 }
-function safeText(value: unknown, maximum: number): string {
+export function safeText(value: unknown, maximum: number): string {
   if (typeof value !== "string" || value.length > maximum) throw contractError();
   return value;
 }
-function safeKey(value: unknown): string {
+export function safeKey(value: unknown): string {
   const key = safeText(value, 256);
   if (key.length === 0 || /[\u0000-\u001f\u007f]/.test(key)) throw contractError();
   return key;
@@ -162,7 +168,8 @@ function decodeFacts(value: unknown): CatalogModelFacts {
   };
 }
 
-function decodeModel(value: unknown): CatalogModel | null {
+/** Model manifestini çözer (`null`/`undefined` → `null`); katalog ve içerik grubu çözücüleri ortak kullanır. */
+export function decodeCatalogModel(value: unknown): CatalogModel | null {
   if (value === null || value === undefined) return null;
   const model = dataRecord(value);
   const glb = dataRecord(model.glb);
@@ -225,7 +232,7 @@ function decodeCommon(record: Record<string, unknown>): Omit<PlayerCatalogEntry,
     kind,
     name,
     definitionVersion: safeInt(record.definition_version, 0, 2_147_483_647),
-    model: decodeModel(record.model),
+    model: decodeCatalogModel(record.model),
     contentSha256,
   };
 }
@@ -262,37 +269,62 @@ function decodePage<E>(body: unknown, decode: (value: unknown) => E | null): Cat
   return { items, nextCursor: typeof next === "string" ? safeText(next, 512) : null };
 }
 
-function validEtag(value: string | null | undefined): string | null {
+export function validEtag(value: string | null | undefined): string | null {
   return typeof value === "string" && ETAG.test(value) ? value : null;
 }
-function checkedIfNoneMatch(value: string | undefined): string | undefined {
+export function checkedIfNoneMatch(value: string | undefined): string | undefined {
   if (value === undefined) return undefined;
   if (validEtag(value) === null) throw contractError();
   return value;
 }
-function segment(key: string): string {
+export function segment(key: string): string {
   if (typeof key !== "string" || key === "." || key === ".." || key.length === 0 || key.length > 256 || /[\u0000-\u001f\u007f\\]/.test(key)) throw contractError();
   return encodeURIComponent(key);
 }
 
+/**
+ * Koşullu GET okur ve gövdeyi `build` ile çözer; katalog ve içerik grubu okumaları aynı kuralı paylaşır.
+ *
+ * **Neden yazıldı:** 304 gövdesizdir ve gövde çözülmez; 200'de geçerli `ETag` zorunludur. Bozuk `If-None-Match` ağa çıkmadan reddedilir.
+ *
+ * # Parametreler
+ * - `transport` — koşullu GET taşıması
+ * - `path` — `/v1/catalog/` altında göreli yol
+ * - `options` — `ifNoneMatch`, iptal ve süre sınırı
+ * - `build` — 200 gövdesini çözen işlev
+ *
+ * # Dönüş
+ * - `Promise<CatalogResult<T>>` — 200 (çözülmüş değer + `ETag`) ya da 304 (elindeki doğrulayıcı)
+ *
+ * # Hatalar
+ * - `CrxError` (`Contract`) — bozuk `If-None-Match`, eksik/bozuk `ETag` ya da gövde
+ */
+export async function conditionalRead<T>(
+  transport: ConditionalTransport,
+  path: string,
+  options: CatalogReadOptions,
+  build: (body: unknown) => T,
+): Promise<CatalogResult<T>> {
+  const ifNoneMatch = checkedIfNoneMatch(options.ifNoneMatch);
+  const result = await transport.conditional(path, {
+    ...(ifNoneMatch === undefined ? {} : { ifNoneMatch }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+  });
+  const etag = validEtag(result.etag);
+  if (result.status === 304) {
+    // 304 ETag taşımayabilir; geçerli doğrulayıcı elimizdeki kopyanınkidir.
+    const kept = etag ?? ifNoneMatch ?? null;
+    if (kept === null) throw contractError();
+    return { status: 304, etag: kept };
+  }
+  if (etag === null) throw contractError();
+  return { status: 200, etag, value: build(result.body) };
+}
+
 function collection<E>(transport: ConditionalTransport, base: string, decode: (value: unknown) => E | null): CatalogCollection<E> {
-  const run = async <T>(path: string, options: CatalogReadOptions, build: (body: unknown) => T): Promise<CatalogResult<T>> => {
-    const ifNoneMatch = checkedIfNoneMatch(options.ifNoneMatch);
-    const result = await transport.conditional(path, {
-      ...(ifNoneMatch === undefined ? {} : { ifNoneMatch }),
-      ...(options.signal === undefined ? {} : { signal: options.signal }),
-      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-    });
-    const etag = validEtag(result.etag);
-    if (result.status === 304) {
-      // 304 ETag taşımayabilir; geçerli doğrulayıcı elimizdeki kopyanınkidir.
-      const kept = etag ?? ifNoneMatch ?? null;
-      if (kept === null) throw contractError();
-      return { status: 304, etag: kept };
-    }
-    if (etag === null) throw contractError();
-    return { status: 200, etag, value: build(result.body) };
-  };
+  const run = <T>(path: string, options: CatalogReadOptions, build: (body: unknown) => T): Promise<CatalogResult<T>> =>
+    conditionalRead(transport, path, options, build);
   return {
     list(options: CatalogListOptions = {}) {
       const query: string[] = [];
@@ -327,13 +359,24 @@ function build<E>(transport: ConditionalTransport, decode: (value: unknown) => E
   };
 }
 
+/** Oyuncu kitlesinin katalog yüzeyi: eşya/karakter okumaları + içerik grupları (`PlayerClient.catalog`). */
+export type PlayerCatalog = Catalog<PlayerCatalogEntry> & {
+  /** İçerik grupları (SPEC-0221): oyuncu kitlesi; `seq`, alan görünürlüğü ve yalnız-sunucu alanları yoktur. */
+  readonly groups: PlayerCatalogGroups;
+};
+/** Sunucu kitlesinin katalog yüzeyi: eşya/karakter okumaları + içerik grupları (`CrxClient.catalog`). */
+export type ServerCatalog = Catalog<ServerCatalogEntry> & {
+  /** İçerik grupları (SPEC-0221): sunucu kitlesi; `seq` ve alan başına `visibility`/`locked` ile tam hâl. */
+  readonly groups: ServerCatalogGroups;
+};
+
 /** Oyuncu kitlesinin katalog yüzeyini kurar (`PlayerClient.catalog`). */
-export function createPlayerCatalog(transport: ConditionalTransport): Catalog<PlayerCatalogEntry> {
-  return build(transport, decodePlayerCatalogEntry);
+export function createPlayerCatalog(transport: ConditionalTransport): PlayerCatalog {
+  return { ...build(transport, decodePlayerCatalogEntry), groups: createPlayerCatalogGroups(transport) };
 }
 /** Sunucu kitlesinin katalog yüzeyini kurar (`CrxClient.catalog`). */
-export function createServerCatalog(transport: ConditionalTransport): Catalog<ServerCatalogEntry> {
-  return build(transport, decodeServerCatalogEntry);
+export function createServerCatalog(transport: ConditionalTransport): ServerCatalog {
+  return { ...build(transport, decodeServerCatalogEntry), groups: createServerCatalogGroups(transport) };
 }
 
 /** `watchCatalogEntry` seçenekleri. */

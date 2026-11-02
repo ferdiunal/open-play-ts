@@ -1,5 +1,61 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.15] — 2026-11-02
+
+**Change ID:** CHG-0377 (Open Play SPEC-0220…0226 + SPEC-0230: içerik grupları ve tablo alanı, mağaza, ödül tablosu, bildirimler, core leaderboard)
+**Spec:** `docs/specs/SPEC-0377-sdk-0.1.15-content-groups-store.md`
+**Commit:** `PENDING`
+
+0.1.15, Open Play `sdks/typescript` kopyasının (main `1948c12a`, canlı 1.44.0) 0.1.14'ten (main `d45682cc`) sonraki GENEL değişimlerini taşır.
+Kullanıcı yayını 2026-11-02'de onayladı ("Evet, yayınla (Önerilen)"); ArenaRace 0.1.12'de kalır.
+
+- **İçerik grupları (SPEC-0221) ve tablo alanı (SPEC-0230).** `PlayerClient.catalog.groups` ve `CrxClient.catalog.groups`: `list()`, koşullu
+  `get(key, { ifNoneMatch })` (304 → `{ status: 304, etag }`), `entry(group, key)`; `watchCatalogGroup` (en az 15 sn, sekme gizliyken durur),
+  `formatScaled`. Tablo alanı tipleri `TableColumn`, `TableRow`, `TableCell`, `TableFieldSettings`. Çözücüler toleranslıdır (bilinmeyen alan
+  türü/görünürlük atlanır, bilinen türde yanlış tip `Contract`). Yeni modül `src/catalog-groups.ts`; `src/catalog.ts` ortak yardımcıları dışa açar.
+- **Mağaza (SPEC-0222).** `player.store.catalog({ page })`, `player.store.buy(listingId, { expectedVersion, quantity, idempotencyKey? })`
+  (çağrı başına tek `Idempotency-Key`, CSRF yeniden gönderiminde aynısı), `StoreBuyErrorCode` + `storeBuyErrorCode(error)`; örnek
+  `examples/store-buy.ts`. Yeni modül `src/store.ts`.
+- **Ödül tablosu (SPEC-0222, sunucu anahtarı).** `CrxClient.createRewardTable`, `getRewardTable`, `grantRewardTable` (idempotent; yanıtta çekiliş
+  tohumu yok). Yeni modül `src/rewards.ts`; üretilmiş tiplerde `RewardWhat` ve kural eylemi/dry-run alanları.
+- **Bildirimler (SPEC-0224).** `player.notifications`: `getPushConfig`, `enableWebPush({ tokenSource, provider? })`, `disableWebPush`,
+  `registerDevice`, `unregisterDevice`, `inbox`, `markRead`; `session.logout()` kayıtlı web cihazını önce kapatır. Firebase/OneSignal
+  bağımlılığı eklenmedi. Yeni modül `src/notifications.ts`.
+- **Core leaderboard (SPEC-0225).** `player.leaderboard(key, { limit })` (oyuncu oturumu, `score`/`rank` `bigint`); eklenti üreticisi
+  artifact'ta `deprecated` işaretli işleme `/** @deprecated … */` yazar (`PluginDeprecation`). Yeni modül `src/leaderboard.ts`.
+- **README.** Bildirimler, katalog grupları, kullanımdan kalkan oyuncu organizasyonu uçları (SPEC-0220 D3), sıralama ve mağaza bölümleri.
+
+Bilerek alınmayanlar (SPEC-0363): `examples/package-ride.generated.ts`, `examples/two-game-lifecycle.ts`, `package-ride-*` testleri ve Rust
+artefakt sözleşme testindeki değişim; Open Play `src/generated/pin.json` özeti (bu paket kendi pin dosyasını tutar) ve ona bakan iki doğrulama
+(`store.test.mjs`'te yalnız pin testi, `reward-table.test.mjs`'te pin döngüsü; tohum denetimi kaldı). Altın dosyalar `contract/content-group-golden.json`
+ve `contract/content-group-table-golden.json` olarak alındı. Ürün adı geçen örnek anahtar (`player.ts` JSDoc, leaderboard testi, README) genel
+`my-game.daily-earnings` yapıldı; README ve örnekteki `@open-play/sdk` içe aktarımı `@ferdiunal/open-play-ts` oldu.
+
+**Anlatı:** Open Play kopyasının 0.1.14 tabanından (`d45682cc`) `1948c12a`'ya farkını dosya başına üç-yollu birleştirdim; yalnız `package.json`
+ve `package-lock.json` çakıştı, ikisinde de bu paketin adı/yayın alanları kaldı ve sürüm 0.1.15 yapıldı. Ürün artefaktına ve Open Play pin
+dosyasına bağlı parçaları almadım, ürün adlarını SDK sınır testinin istediği gibi genel örneklerle değiştirdim. Yayın GitHub Actions
+faturalama engeli yüzünden yerelden yapılır.
+
+### Affected files
+
+- Yeni: `src/catalog-groups.ts`, `src/store.ts`, `src/rewards.ts`, `src/notifications.ts`, `src/leaderboard.ts`, `examples/store-buy.ts`,
+  `contract/content-group-golden.json`, `contract/content-group-table-golden.json`, `test/catalog-groups.test.mjs`,
+  `test/catalog-groups-table.test.mjs`, `test/store.test.mjs`, `test/reward-table.test.mjs`, `test/notifications.test.mjs`,
+  `test/leaderboard.test.mjs`, `docs/specs/SPEC-0377-*.md`.
+- Değişen: `src/index.ts`, `src/player.ts`, `src/plugin.ts`, `src/codegen.ts`, `src/catalog.ts`, `src/transport.ts`,
+  `src/generated/models.ts`, `src/generated/schemas.ts`, `test/codegen.test.mjs`, `test/types.ts`, `README.md`, `package.json`,
+  `package-lock.json` (0.1.15), `MEMORY.md`, `CHANGELOG.md`.
+
+### Verification
+
+Yerel (2026-11-02, her komut `systemd-run --user --scope -p MemoryMax=2G` (Chromium kapıları `4G`), `MemorySwapMax=256M`, `taskset -c 12-15`;
+hosted CI çalıştırılmadı).
+
+- `npm run build` PASS (temiz `dist`); `npm run typecheck` PASS; `npm test` 475/475 (SDK sınır testi ve `npm pack` taraması dahil);
+  `npm run test:browser` 33 gerçek Chromium assertion; `npm run test:browser:generic:owned` PASS (2 profil); `npm run check:bundle` PASS
+  (`dist/player.js` 132,681 B / 38,229 B gzip, `dist/realtime.js` 49,092 / 14,419; gzip bütçesi 102,400).
+- `test/e2e.mjs` gerçek API gerektirir ve çalıştırılmadı.
+
 ## [0.1.14] — 2026-11-01
 
 **Change ID:** CHG-0376 (Open Play SPEC-0197 S3b/S3c: 3D model `catalog` istemcisi ve başvuru tüketici sayfası)

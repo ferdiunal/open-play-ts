@@ -1,0 +1,5463 @@
+{
+  "version": 1,
+  "description": "SPEC-0230 içerik tablo alanı altın vektörleri. schemas: validate_schema; values: ContentValue::from_json_at + validate_entry (iki kip); evolution: check_schema_revision; budget: tablo bayt ölçüsü ve 128 KiB sınırı (değer satır tarifiyle); snapshots: build_snapshot + values_for_audience (kanonik gövde ve sha256, iki kitle). Üreticiden gelir, elle düzenlenmez.",
+  "schemas": [
+    {
+      "name": "valid_weapon_schema",
+      "fields": [
+        {
+          "key": "damage_curve",
+          "label": "Seviye hasar tablosu",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 100000,
+              "scale": 0,
+              "unit": "hp",
+              "required": true,
+              "unique": false
+            },
+            {
+              "key": "element",
+              "label": "Element",
+              "kind": "select",
+              "options": [
+                {
+                  "key": "fire",
+                  "label": "Fire"
+                },
+                {
+                  "key": "ice",
+                  "label": "Ice"
+                }
+              ],
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "note",
+              "label": "Not",
+              "kind": "text",
+              "max_chars": 8,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 1,
+          "max_rows": 3,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": []
+    },
+    {
+      "name": "eight_columns_pass",
+      "fields": [
+        {
+          "key": "tbl",
+          "label": "Tablo",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "c1",
+              "label": "Sütun 1",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c2",
+              "label": "Sütun 2",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c3",
+              "label": "Sütun 3",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c4",
+              "label": "Sütun 4",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c5",
+              "label": "Sütun 5",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c6",
+              "label": "Sütun 6",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c7",
+              "label": "Sütun 7",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c8",
+              "label": "Sütun 8",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": []
+    },
+    {
+      "name": "nine_columns_too_many",
+      "fields": [
+        {
+          "key": "tbl",
+          "label": "Tablo",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "c1",
+              "label": "Sütun 1",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c2",
+              "label": "Sütun 2",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c3",
+              "label": "Sütun 3",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c4",
+              "label": "Sütun 4",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c5",
+              "label": "Sütun 5",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c6",
+              "label": "Sütun 6",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c7",
+              "label": "Sütun 7",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c8",
+              "label": "Sütun 8",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "c9",
+              "label": "Sütun 9",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/columns",
+          "code": "too_many_columns"
+        }
+      ]
+    },
+    {
+      "name": "zero_columns_range_invalid",
+      "fields": [
+        {
+          "key": "tbl",
+          "label": "Tablo",
+          "kind": "table",
+          "columns": [],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/columns",
+          "code": "range_invalid"
+        }
+      ]
+    },
+    {
+      "name": "max_rows_zero_range_invalid",
+      "fields": [
+        {
+          "key": "tbl",
+          "label": "Tablo",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "c1",
+              "label": "Sütun 1",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 0,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/max_rows",
+          "code": "range_invalid"
+        }
+      ]
+    },
+    {
+      "name": "max_rows_101_range_invalid",
+      "fields": [
+        {
+          "key": "tbl",
+          "label": "Tablo",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "c1",
+              "label": "Sütun 1",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 101,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/max_rows",
+          "code": "range_invalid"
+        }
+      ]
+    },
+    {
+      "name": "min_rows_over_max_rows_range_invalid",
+      "fields": [
+        {
+          "key": "tbl",
+          "label": "Tablo",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "c1",
+              "label": "Sütun 1",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 5,
+          "max_rows": 3,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/min_rows",
+          "code": "range_invalid"
+        }
+      ]
+    },
+    {
+      "name": "list_column_true_range_invalid",
+      "fields": [
+        {
+          "key": "tbl",
+          "label": "Tablo",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "c1",
+              "label": "Sütun 1",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": true,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/list_column",
+          "code": "range_invalid"
+        }
+      ]
+    },
+    {
+      "name": "duplicate_column_key",
+      "fields": [
+        {
+          "key": "tbl",
+          "label": "Tablo",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "level",
+              "label": "Seviye 2",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/columns/1/key",
+          "code": "key_duplicate"
+        }
+      ]
+    },
+    {
+      "name": "second_unique_column_range_invalid",
+      "fields": [
+        {
+          "key": "tbl",
+          "label": "Tablo",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "ca",
+              "label": "A",
+              "kind": "text",
+              "max_chars": 8,
+              "required": false,
+              "unique": true
+            },
+            {
+              "key": "cb",
+              "label": "B",
+              "kind": "text",
+              "max_chars": 8,
+              "required": false,
+              "unique": true
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/columns/1/unique",
+          "code": "range_invalid"
+        }
+      ]
+    },
+    {
+      "name": "bool_column_unique_range_invalid",
+      "fields": [
+        {
+          "key": "tbl",
+          "label": "Tablo",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "flag",
+              "label": "Bayrak",
+              "kind": "bool",
+              "required": false,
+              "unique": true
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/columns/0/unique",
+          "code": "range_invalid"
+        }
+      ]
+    },
+    {
+      "name": "column_setting_errors_use_scalar_codes",
+      "fields": [
+        {
+          "key": "tbl",
+          "label": "Tablo",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "ca",
+              "label": "A",
+              "kind": "integer",
+              "min": 5,
+              "max": 1,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "cb",
+              "label": "B",
+              "kind": "text",
+              "max_chars": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "cc",
+              "label": "C",
+              "kind": "select",
+              "options": [],
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "cd",
+              "label": "D",
+              "kind": "percent",
+              "min_bp": 0,
+              "max_bp": 10000,
+              "default_bp": 20000,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "ce",
+              "label": "E",
+              "kind": "text",
+              "max_chars": 513,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/columns/0/min",
+          "code": "range_invalid"
+        },
+        {
+          "path": "fields/0/columns/1/max_chars",
+          "code": "range_invalid"
+        },
+        {
+          "path": "fields/0/columns/2/options",
+          "code": "range_invalid"
+        },
+        {
+          "path": "fields/0/columns/3/default",
+          "code": "default_out_of_range"
+        },
+        {
+          "path": "fields/0/columns/4/max_chars",
+          "code": "range_invalid"
+        }
+      ]
+    },
+    {
+      "name": "column_label_empty_and_over_96",
+      "fields": [
+        {
+          "key": "tbl",
+          "label": "Tablo",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "ca",
+              "label": "",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "cb",
+              "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+              "kind": "integer",
+              "min": 0,
+              "max": 9,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/columns/0/label",
+          "code": "label_empty"
+        },
+        {
+          "path": "fields/0/columns/1/label",
+          "code": "text_too_long"
+        }
+      ]
+    }
+  ],
+  "values": [
+    {
+      "name": "valid_two_rows_draft",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "level": 1,
+          "damage": 120,
+          "element": "fire"
+        },
+        {
+          "level": 2,
+          "damage": 150
+        }
+      ],
+      "issues": []
+    },
+    {
+      "name": "valid_two_rows_publish",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "publish",
+      "json": [
+        {
+          "level": 1,
+          "damage": 120,
+          "element": "fire"
+        },
+        {
+          "level": 2,
+          "damage": 150
+        }
+      ],
+      "issues": []
+    },
+    {
+      "name": "float_cell_40_0_rejected",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "level": 1,
+          "damage": 40.0
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/0/damage",
+          "code": "value_kind_mismatch"
+        }
+      ]
+    },
+    {
+      "name": "exponent_cell_rejected",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "publish",
+      "json": [
+        {
+          "level": 1,
+          "damage": 1e+22
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/0/damage",
+          "code": "value_kind_mismatch"
+        }
+      ]
+    },
+    {
+      "name": "null_cell_rejected",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "level": 1,
+          "damage": null
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/0/damage",
+          "code": "value_kind_mismatch"
+        }
+      ]
+    },
+    {
+      "name": "unknown_column_key",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "level": 1,
+          "damage": 5,
+          "ghost": 1
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/0/ghost",
+          "code": "key_invalid"
+        }
+      ]
+    },
+    {
+      "name": "non_grammar_column_key",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "Bad-Key": 1
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/0",
+          "code": "key_invalid"
+        }
+      ]
+    },
+    {
+      "name": "value_not_array",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": {
+        "level": 1
+      },
+      "issues": [
+        {
+          "path": "values/damage_curve",
+          "code": "value_kind_mismatch"
+        }
+      ]
+    },
+    {
+      "name": "row_not_object",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        3
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/0",
+          "code": "value_kind_mismatch"
+        }
+      ]
+    },
+    {
+      "name": "text_cell_newline_rejected",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "level": 1,
+          "damage": 1,
+          "note": "a\nb"
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/0/note",
+          "code": "value_kind_mismatch"
+        }
+      ]
+    },
+    {
+      "name": "cells_out_of_range",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "level": 100,
+          "damage": 100001
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/0/level",
+          "code": "value_out_of_range"
+        },
+        {
+          "path": "values/damage_curve/0/damage",
+          "code": "value_out_of_range"
+        }
+      ]
+    },
+    {
+      "name": "option_unknown",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "level": 1,
+          "damage": 1,
+          "element": "zz"
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/0/element",
+          "code": "option_unknown"
+        }
+      ]
+    },
+    {
+      "name": "text_cell_too_long",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "level": 1,
+          "damage": 1,
+          "note": "123456789"
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/0/note",
+          "code": "text_too_long"
+        }
+      ]
+    },
+    {
+      "name": "too_many_rows_reported_before_cells",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "level": "x"
+        },
+        {
+          "level": "x"
+        },
+        {
+          "level": "x"
+        },
+        {
+          "level": "x"
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve",
+          "code": "too_many_rows"
+        }
+      ]
+    },
+    {
+      "name": "row_count_101_reported_before_cells",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 0,
+        "max_rows": 100,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "publish",
+      "json": [
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        },
+        {
+          "level": null
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve",
+          "code": "too_many_rows"
+        }
+      ]
+    },
+    {
+      "name": "unique_duplicate_on_third_row_draft",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "level": 1,
+          "damage": 5
+        },
+        {
+          "level": 2,
+          "damage": 6
+        },
+        {
+          "level": 1,
+          "damage": 7
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/2/level",
+          "code": "value_duplicate"
+        }
+      ]
+    },
+    {
+      "name": "unique_duplicate_on_third_row_publish",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "publish",
+      "json": [
+        {
+          "level": 1,
+          "damage": 5
+        },
+        {
+          "level": 2,
+          "damage": 6
+        },
+        {
+          "level": 1,
+          "damage": 7
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/2/level",
+          "code": "value_duplicate"
+        }
+      ]
+    },
+    {
+      "name": "unique_ignores_missing_cells_draft",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 0,
+        "max_rows": 100,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "damage": 1
+        },
+        {
+          "damage": 2
+        }
+      ],
+      "issues": []
+    },
+    {
+      "name": "too_few_rows_publish_only",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 2,
+        "max_rows": 5,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "publish",
+      "json": [
+        {
+          "level": 1,
+          "damage": 1
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve",
+          "code": "too_few_rows"
+        }
+      ]
+    },
+    {
+      "name": "too_few_rows_not_checked_in_draft",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 2,
+        "max_rows": 5,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "level": 1,
+          "damage": 1
+        }
+      ],
+      "issues": []
+    },
+    {
+      "name": "required_cell_missing_publish",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "publish",
+      "json": [
+        {
+          "level": 1
+        }
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/0/damage",
+          "code": "value_missing"
+        }
+      ]
+    },
+    {
+      "name": "required_cell_missing_ok_in_draft",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {
+          "level": 1
+        }
+      ],
+      "issues": []
+    },
+    {
+      "name": "row_without_cells_publish",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "publish",
+      "json": [
+        {}
+      ],
+      "issues": [
+        {
+          "path": "values/damage_curve/0",
+          "code": "value_missing"
+        }
+      ]
+    },
+    {
+      "name": "row_without_cells_ok_in_draft",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 3,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [
+        {}
+      ],
+      "issues": []
+    },
+    {
+      "name": "required_table_empty_publish_gives_only_value_missing",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 5,
+        "required": true,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "publish",
+      "json": [],
+      "issues": [
+        {
+          "path": "values/damage_curve",
+          "code": "value_missing"
+        }
+      ]
+    },
+    {
+      "name": "required_table_empty_draft",
+      "field": {
+        "key": "damage_curve",
+        "label": "Seviye hasar tablosu",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": true,
+            "unique": true
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "unit": "hp",
+            "required": true,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "note",
+            "label": "Not",
+            "kind": "text",
+            "max_chars": 8,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 1,
+        "max_rows": 5,
+        "required": true,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "mode": "draft",
+      "json": [],
+      "issues": []
+    }
+  ],
+  "evolution": [
+    {
+      "name": "column_kind_change_reports_field_kind_changed",
+      "prev": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "next": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "text",
+              "max_chars": 8,
+              "required": true,
+              "unique": false
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/columns/0/kind",
+          "code": "field_kind_changed"
+        }
+      ]
+    },
+    {
+      "name": "optional_column_add_is_free",
+      "prev": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "next": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "note",
+              "label": "Not",
+              "kind": "text",
+              "max_chars": 8,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": []
+    },
+    {
+      "name": "required_column_with_default_is_free",
+      "prev": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "next": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "bonus",
+              "label": "Bonus",
+              "kind": "integer",
+              "min": 0,
+              "max": 10,
+              "scale": 0,
+              "default": 5,
+              "required": true,
+              "unique": false
+            },
+            {
+              "key": "chance",
+              "label": "Şans",
+              "kind": "percent",
+              "min_bp": 0,
+              "max_bp": 10000,
+              "default_bp": 2500,
+              "required": true,
+              "unique": false
+            },
+            {
+              "key": "rare",
+              "label": "Nadir",
+              "kind": "bool",
+              "default": false,
+              "required": true,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": []
+    },
+    {
+      "name": "required_text_column_without_default",
+      "prev": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "next": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "note",
+              "label": "Not",
+              "kind": "text",
+              "max_chars": 8,
+              "required": true,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/columns/2/required",
+          "code": "column_default_required"
+        }
+      ]
+    },
+    {
+      "name": "required_select_and_reference_without_default",
+      "prev": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "next": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "element",
+              "label": "Element",
+              "kind": "select",
+              "options": [
+                {
+                  "key": "fire",
+                  "label": "Fire"
+                },
+                {
+                  "key": "ice",
+                  "label": "Ice"
+                }
+              ],
+              "required": true,
+              "unique": false
+            },
+            {
+              "key": "loot",
+              "label": "Ganimet",
+              "kind": "reference",
+              "target": "builtin_item",
+              "required": true,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/columns/2/required",
+          "code": "column_default_required"
+        },
+        {
+          "path": "fields/0/columns/3/required",
+          "code": "column_default_required"
+        }
+      ]
+    },
+    {
+      "name": "required_integer_without_default",
+      "prev": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "next": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "bonus",
+              "label": "Bonus",
+              "kind": "integer",
+              "min": 0,
+              "max": 10,
+              "scale": 0,
+              "required": true,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/columns/2/required",
+          "code": "column_default_required"
+        }
+      ]
+    },
+    {
+      "name": "column_remove_reorder_relabel_are_free",
+      "prev": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "next": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "damage",
+              "label": "Zarar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": []
+    },
+    {
+      "name": "table_to_scalar_reports_field_kind_changed",
+      "prev": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "next": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "integer",
+          "min": 0,
+          "max": 9,
+          "scale": 0,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/kind",
+          "code": "field_kind_changed"
+        }
+      ]
+    },
+    {
+      "name": "scalar_to_table_reports_field_kind_changed",
+      "prev": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "integer",
+          "min": 0,
+          "max": 9,
+          "scale": 0,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "next": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": [
+        {
+          "path": "fields/0/kind",
+          "code": "field_kind_changed"
+        }
+      ]
+    },
+    {
+      "name": "rows_unique_and_setting_changes_are_free",
+      "prev": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 1000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "next": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 50,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 5,
+              "scale": 0,
+              "required": true,
+              "unique": false
+            }
+          ],
+          "min_rows": 2,
+          "max_rows": 5,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": []
+    },
+    {
+      "name": "columns_of_a_brand_new_table_field_are_unconstrained",
+      "prev": [
+        {
+          "key": "name",
+          "label": "Ad",
+          "kind": "text",
+          "max_chars": 8,
+          "multiline": false,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "next": [
+        {
+          "key": "name",
+          "label": "Ad",
+          "kind": "text",
+          "max_chars": 8,
+          "multiline": false,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "loot",
+          "label": "Ganimet",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "ca",
+              "label": "A",
+              "kind": "text",
+              "max_chars": 8,
+              "required": true,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "issues": []
+    }
+  ],
+  "budget": [
+    {
+      "name": "ints_100x8_48char_keys_longest_integer",
+      "field": {
+        "key": "grid",
+        "label": "Izgara",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "c1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "integer",
+            "min": -9007199254740991,
+            "max": 9007199254740991,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "integer",
+            "min": -9007199254740991,
+            "max": 9007199254740991,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c3xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c3xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "integer",
+            "min": -9007199254740991,
+            "max": 9007199254740991,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "integer",
+            "min": -9007199254740991,
+            "max": 9007199254740991,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c5xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c5xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "integer",
+            "min": -9007199254740991,
+            "max": 9007199254740991,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c6xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c6xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "integer",
+            "min": -9007199254740991,
+            "max": 9007199254740991,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c7xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c7xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "integer",
+            "min": -9007199254740991,
+            "max": 9007199254740991,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c8xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c8xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "integer",
+            "min": -9007199254740991,
+            "max": 9007199254740991,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 0,
+        "max_rows": 100,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "rows": [
+        {
+          "repeat": 100,
+          "cells": {
+            "c1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "int": -9007199254740991
+            },
+            "c2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "int": -9007199254740991
+            },
+            "c3xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "int": -9007199254740991
+            },
+            "c4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "int": -9007199254740991
+            },
+            "c5xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "int": -9007199254740991
+            },
+            "c6xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "int": -9007199254740991
+            },
+            "c7xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "int": -9007199254740991
+            },
+            "c8xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "int": -9007199254740991
+            }
+          }
+        }
+      ],
+      "bytes": 55401,
+      "issues": []
+    },
+    {
+      "name": "select_100x8_64char_option_values",
+      "field": {
+        "key": "grid",
+        "label": "Izgara",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "c1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "select",
+            "options": [
+              {
+                "key": "o1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "label": "O1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "select",
+            "options": [
+              {
+                "key": "o2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "label": "O2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c3xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c3xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "select",
+            "options": [
+              {
+                "key": "o3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "label": "O3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "select",
+            "options": [
+              {
+                "key": "o4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "label": "O4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c5xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c5xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "select",
+            "options": [
+              {
+                "key": "o5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "label": "O5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c6xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c6xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "select",
+            "options": [
+              {
+                "key": "o6aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "label": "O6aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c7xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c7xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "select",
+            "options": [
+              {
+                "key": "o7aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "label": "O7aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ],
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c8xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "label": "c8xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "kind": "select",
+            "options": [
+              {
+                "key": "o8aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "label": "O8aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ],
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 0,
+        "max_rows": 100,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "rows": [
+        {
+          "repeat": 100,
+          "cells": {
+            "c1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "cycle": [
+                "o1aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "c2xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "cycle": [
+                "o2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "c3xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "cycle": [
+                "o3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "c4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "cycle": [
+                "o4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "c5xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "cycle": [
+                "o5aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "c6xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "cycle": [
+                "o6aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "c7xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "cycle": [
+                "o7aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            },
+            "c8xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx": {
+              "cycle": [
+                "o8aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            }
+          }
+        }
+      ],
+      "bytes": 94601,
+      "issues": []
+    },
+    {
+      "name": "ints_100x8_short_keys_4_digit",
+      "field": {
+        "key": "grid",
+        "label": "Izgara",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "c1xx",
+            "label": "c1xx",
+            "kind": "integer",
+            "min": 0,
+            "max": 9999,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c2xx",
+            "label": "c2xx",
+            "kind": "integer",
+            "min": 0,
+            "max": 9999,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c3xx",
+            "label": "c3xx",
+            "kind": "integer",
+            "min": 0,
+            "max": 9999,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c4xx",
+            "label": "c4xx",
+            "kind": "integer",
+            "min": 0,
+            "max": 9999,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c5xx",
+            "label": "c5xx",
+            "kind": "integer",
+            "min": 0,
+            "max": 9999,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c6xx",
+            "label": "c6xx",
+            "kind": "integer",
+            "min": 0,
+            "max": 9999,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c7xx",
+            "label": "c7xx",
+            "kind": "integer",
+            "min": 0,
+            "max": 9999,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c8xx",
+            "label": "c8xx",
+            "kind": "integer",
+            "min": 0,
+            "max": 9999,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 0,
+        "max_rows": 100,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "rows": [
+        {
+          "repeat": 100,
+          "cells": {
+            "c1xx": {
+              "int": 1234
+            },
+            "c2xx": {
+              "int": 1234
+            },
+            "c3xx": {
+              "int": 1234
+            },
+            "c4xx": {
+              "int": 1234
+            },
+            "c5xx": {
+              "int": 1234
+            },
+            "c6xx": {
+              "int": 1234
+            },
+            "c7xx": {
+              "int": 1234
+            },
+            "c8xx": {
+              "int": 1234
+            }
+          }
+        }
+      ],
+      "bytes": 9801,
+      "issues": []
+    },
+    {
+      "name": "text_100x8_40_chars",
+      "field": {
+        "key": "grid",
+        "label": "Izgara",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "c1",
+            "label": "c1",
+            "kind": "text",
+            "max_chars": 40,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c2",
+            "label": "c2",
+            "kind": "text",
+            "max_chars": 40,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c3",
+            "label": "c3",
+            "kind": "text",
+            "max_chars": 40,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c4",
+            "label": "c4",
+            "kind": "text",
+            "max_chars": 40,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c5",
+            "label": "c5",
+            "kind": "text",
+            "max_chars": 40,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c6",
+            "label": "c6",
+            "kind": "text",
+            "max_chars": 40,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c7",
+            "label": "c7",
+            "kind": "text",
+            "max_chars": 40,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c8",
+            "label": "c8",
+            "kind": "text",
+            "max_chars": 40,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 0,
+        "max_rows": 100,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "rows": [
+        {
+          "repeat": 100,
+          "cells": {
+            "c1": {
+              "text": {
+                "char": "a",
+                "count": 40
+              }
+            },
+            "c2": {
+              "text": {
+                "char": "a",
+                "count": 40
+              }
+            },
+            "c3": {
+              "text": {
+                "char": "a",
+                "count": 40
+              }
+            },
+            "c4": {
+              "text": {
+                "char": "a",
+                "count": 40
+              }
+            },
+            "c5": {
+              "text": {
+                "char": "a",
+                "count": 40
+              }
+            },
+            "c6": {
+              "text": {
+                "char": "a",
+                "count": 40
+              }
+            },
+            "c7": {
+              "text": {
+                "char": "a",
+                "count": 40
+              }
+            },
+            "c8": {
+              "text": {
+                "char": "a",
+                "count": 40
+              }
+            }
+          }
+        }
+      ],
+      "bytes": 38601,
+      "issues": []
+    },
+    {
+      "name": "typical_weapon_table_20x4",
+      "field": {
+        "key": "grid",
+        "label": "Izgara",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "level",
+            "label": "Seviye",
+            "kind": "integer",
+            "min": 1,
+            "max": 99,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "damage",
+            "label": "Hasar",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "cooldown",
+            "label": "Bekleme",
+            "kind": "integer",
+            "min": 0,
+            "max": 100000,
+            "scale": 0,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "element",
+            "label": "Element",
+            "kind": "select",
+            "options": [
+              {
+                "key": "fire",
+                "label": "Fire"
+              },
+              {
+                "key": "ice",
+                "label": "Ice"
+              },
+              {
+                "key": "storm",
+                "label": "Storm"
+              }
+            ],
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 0,
+        "max_rows": 20,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "rows": [
+        {
+          "repeat": 20,
+          "cells": {
+            "level": {
+              "seq": {
+                "start": 1,
+                "step": 1
+              }
+            },
+            "damage": {
+              "seq": {
+                "start": 1000,
+                "step": 5
+              }
+            },
+            "cooldown": {
+              "seq": {
+                "start": 1500,
+                "step": -25
+              }
+            },
+            "element": {
+              "cycle": [
+                "fire",
+                "ice",
+                "storm"
+              ]
+            }
+          }
+        }
+      ],
+      "bytes": 1191,
+      "issues": []
+    },
+    {
+      "name": "ascii_text_100x8_512_chars_over_budget",
+      "field": {
+        "key": "grid",
+        "label": "Izgara",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "c1",
+            "label": "c1",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c2",
+            "label": "c2",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c3",
+            "label": "c3",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c4",
+            "label": "c4",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c5",
+            "label": "c5",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c6",
+            "label": "c6",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c7",
+            "label": "c7",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c8",
+            "label": "c8",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 0,
+        "max_rows": 100,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "rows": [
+        {
+          "repeat": 100,
+          "cells": {
+            "c1": {
+              "text": {
+                "char": "a",
+                "count": 512
+              }
+            },
+            "c2": {
+              "text": {
+                "char": "a",
+                "count": 512
+              }
+            },
+            "c3": {
+              "text": {
+                "char": "a",
+                "count": 512
+              }
+            },
+            "c4": {
+              "text": {
+                "char": "a",
+                "count": 512
+              }
+            },
+            "c5": {
+              "text": {
+                "char": "a",
+                "count": 512
+              }
+            },
+            "c6": {
+              "text": {
+                "char": "a",
+                "count": 512
+              }
+            },
+            "c7": {
+              "text": {
+                "char": "a",
+                "count": 512
+              }
+            },
+            "c8": {
+              "text": {
+                "char": "a",
+                "count": 512
+              }
+            }
+          }
+        }
+      ],
+      "bytes": 416201,
+      "issues": [
+        {
+          "path": "values/grid",
+          "code": "table_too_large"
+        }
+      ]
+    },
+    {
+      "name": "four_byte_chars_100x8_512_worst_case_over_budget",
+      "field": {
+        "key": "grid",
+        "label": "Izgara",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "c1",
+            "label": "c1",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c2",
+            "label": "c2",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c3",
+            "label": "c3",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c4",
+            "label": "c4",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c5",
+            "label": "c5",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c6",
+            "label": "c6",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c7",
+            "label": "c7",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "c8",
+            "label": "c8",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 0,
+        "max_rows": 100,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "rows": [
+        {
+          "repeat": 100,
+          "cells": {
+            "c1": {
+              "text": {
+                "char": "😀",
+                "count": 512
+              }
+            },
+            "c2": {
+              "text": {
+                "char": "😀",
+                "count": 512
+              }
+            },
+            "c3": {
+              "text": {
+                "char": "😀",
+                "count": 512
+              }
+            },
+            "c4": {
+              "text": {
+                "char": "😀",
+                "count": 512
+              }
+            },
+            "c5": {
+              "text": {
+                "char": "😀",
+                "count": 512
+              }
+            },
+            "c6": {
+              "text": {
+                "char": "😀",
+                "count": 512
+              }
+            },
+            "c7": {
+              "text": {
+                "char": "😀",
+                "count": 512
+              }
+            },
+            "c8": {
+              "text": {
+                "char": "😀",
+                "count": 512
+              }
+            }
+          }
+        }
+      ],
+      "bytes": 1645001,
+      "issues": [
+        {
+          "path": "values/grid",
+          "code": "table_too_large"
+        }
+      ]
+    },
+    {
+      "name": "boundary_exactly_131072_passes",
+      "field": {
+        "key": "grid",
+        "label": "Izgara",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "ca",
+            "label": "ca",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "cb",
+            "label": "cb",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "cc",
+            "label": "cc",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 0,
+        "max_rows": 100,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "rows": [
+        {
+          "repeat": 99,
+          "cells": {
+            "ca": {
+              "text": {
+                "char": "a",
+                "count": 428
+              }
+            },
+            "cb": {
+              "text": {
+                "char": "a",
+                "count": 428
+              }
+            },
+            "cc": {
+              "text": {
+                "char": "a",
+                "count": 429
+              }
+            }
+          }
+        },
+        {
+          "repeat": 1,
+          "cells": {
+            "ca": {
+              "text": {
+                "char": "a",
+                "count": 418
+              }
+            },
+            "cb": {
+              "text": {
+                "char": "a",
+                "count": 419
+              }
+            },
+            "cc": {
+              "text": {
+                "char": "a",
+                "count": 419
+              }
+            }
+          }
+        }
+      ],
+      "bytes": 131072,
+      "issues": []
+    },
+    {
+      "name": "boundary_131073_reports_table_too_large",
+      "field": {
+        "key": "grid",
+        "label": "Izgara",
+        "kind": "table",
+        "columns": [
+          {
+            "key": "ca",
+            "label": "ca",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "cb",
+            "label": "cb",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          },
+          {
+            "key": "cc",
+            "label": "cc",
+            "kind": "text",
+            "max_chars": 512,
+            "required": false,
+            "unique": false
+          }
+        ],
+        "min_rows": 0,
+        "max_rows": 100,
+        "required": false,
+        "visibility": "player",
+        "list_column": false,
+        "locked": false
+      },
+      "rows": [
+        {
+          "repeat": 99,
+          "cells": {
+            "ca": {
+              "text": {
+                "char": "a",
+                "count": 428
+              }
+            },
+            "cb": {
+              "text": {
+                "char": "a",
+                "count": 428
+              }
+            },
+            "cc": {
+              "text": {
+                "char": "a",
+                "count": 429
+              }
+            }
+          }
+        },
+        {
+          "repeat": 1,
+          "cells": {
+            "ca": {
+              "text": {
+                "char": "a",
+                "count": 418
+              }
+            },
+            "cb": {
+              "text": {
+                "char": "a",
+                "count": 419
+              }
+            },
+            "cc": {
+              "text": {
+                "char": "a",
+                "count": 420
+              }
+            }
+          }
+        }
+      ],
+      "bytes": 131073,
+      "issues": [
+        {
+          "path": "values/grid",
+          "code": "table_too_large"
+        }
+      ]
+    }
+  ],
+  "snapshots": [
+    {
+      "name": "numeric_table_cells_and_rows_in_order",
+      "group": {
+        "key": "weapons",
+        "name": "Silahlar"
+      },
+      "fields": [
+        {
+          "key": "power",
+          "label": "Güç",
+          "kind": "integer",
+          "min": 0,
+          "max": 1000,
+          "scale": 0,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 100000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "element",
+              "label": "Element",
+              "kind": "select",
+              "options": [
+                {
+                  "key": "fire",
+                  "label": "Fire"
+                },
+                {
+                  "key": "ice",
+                  "label": "Ice"
+                }
+              ],
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "entries": [
+        {
+          "key": "sword",
+          "name": "Kılıç",
+          "position": 1,
+          "values": {
+            "power": 10,
+            "curve": [
+              {
+                "damage": 150,
+                "level": 2,
+                "element": "ice"
+              },
+              {
+                "level": 1,
+                "damage": 120
+              }
+            ]
+          },
+          "archived": false
+        },
+        {
+          "key": "axe",
+          "name": "Balta",
+          "position": 0,
+          "values": {
+            "curve": [
+              {
+                "level": 5
+              }
+            ]
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [],
+        "images": [],
+        "entries": []
+      },
+      "expect": {
+        "issues": null,
+        "warnings": [],
+        "player_body": "{\"entries\":[{\"key\":\"axe\",\"name\":\"Balta\",\"position\":0,\"values\":{\"curve\":[{\"level\":5}]}},{\"key\":\"sword\",\"name\":\"Kılıç\",\"position\":1,\"values\":{\"curve\":[{\"damage\":150,\"element\":\"ice\",\"level\":2},{\"damage\":120,\"level\":1}],\"power\":10}}],\"fields\":[{\"key\":\"power\",\"kind\":\"integer\",\"label\":\"Güç\",\"list_column\":false,\"max\":1000,\"min\":0,\"required\":false,\"scale\":0},{\"columns\":[{\"key\":\"level\",\"kind\":\"integer\",\"label\":\"Seviye\",\"max\":99,\"min\":1,\"required\":true,\"scale\":0,\"unique\":true},{\"key\":\"damage\",\"kind\":\"integer\",\"label\":\"Hasar\",\"max\":100000,\"min\":0,\"required\":false,\"scale\":0,\"unique\":false},{\"key\":\"element\",\"kind\":\"select\",\"label\":\"Element\",\"options\":[{\"key\":\"fire\",\"label\":\"Fire\"},{\"key\":\"ice\",\"label\":\"Ice\"}],\"required\":false,\"unique\":false}],\"key\":\"curve\",\"kind\":\"table\",\"label\":\"Eğri\",\"list_column\":false,\"max_rows\":20,\"min_rows\":0,\"required\":false}],\"group\":{\"key\":\"weapons\",\"name\":\"Silahlar\"}}",
+        "server_body": "{\"entries\":[{\"key\":\"axe\",\"name\":\"Balta\",\"position\":0,\"values\":{\"curve\":[{\"level\":5}]}},{\"key\":\"sword\",\"name\":\"Kılıç\",\"position\":1,\"values\":{\"curve\":[{\"damage\":150,\"element\":\"ice\",\"level\":2},{\"damage\":120,\"level\":1}],\"power\":10}}],\"fields\":[{\"key\":\"power\",\"kind\":\"integer\",\"label\":\"Güç\",\"list_column\":false,\"locked\":false,\"max\":1000,\"min\":0,\"required\":false,\"scale\":0,\"visibility\":\"player\"},{\"columns\":[{\"key\":\"level\",\"kind\":\"integer\",\"label\":\"Seviye\",\"max\":99,\"min\":1,\"required\":true,\"scale\":0,\"unique\":true},{\"key\":\"damage\",\"kind\":\"integer\",\"label\":\"Hasar\",\"max\":100000,\"min\":0,\"required\":false,\"scale\":0,\"unique\":false},{\"key\":\"element\",\"kind\":\"select\",\"label\":\"Element\",\"options\":[{\"key\":\"fire\",\"label\":\"Fire\"},{\"key\":\"ice\",\"label\":\"Ice\"}],\"required\":false,\"unique\":false}],\"key\":\"curve\",\"kind\":\"table\",\"label\":\"Eğri\",\"list_column\":false,\"locked\":false,\"max_rows\":20,\"min_rows\":0,\"required\":false,\"visibility\":\"player\"}],\"group\":{\"key\":\"weapons\",\"name\":\"Silahlar\"}}",
+        "player_sha256": "41daedabced3d98cb4f126599308b0f9e4b7429f0800ca89cfe1b1bb6096a3bb",
+        "server_sha256": "efc7b18f2b73f86adc68f8a8512ddc10d7a82e107545ec16a5f8d7844abbc5e3"
+      }
+    },
+    {
+      "name": "reference_column_resolves_to_group_key_link",
+      "group": {
+        "key": "weapons",
+        "name": "Silahlar"
+      },
+      "fields": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 100000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "loot",
+              "label": "Ganimet",
+              "kind": "reference",
+              "target": "builtin_item",
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "element",
+              "label": "Element",
+              "kind": "select",
+              "options": [
+                {
+                  "key": "fire",
+                  "label": "Fire"
+                },
+                {
+                  "key": "ice",
+                  "label": "Ice"
+                }
+              ],
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "entries": [
+        {
+          "key": "sword",
+          "name": "Kılıç",
+          "position": 0,
+          "values": {
+            "curve": [
+              {
+                "level": 1,
+                "damage": 120,
+                "loot": "iron_ore"
+              },
+              {
+                "level": 2,
+                "loot": "iron_ore"
+              }
+            ]
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [],
+        "images": [],
+        "entries": [
+          {
+            "group": "builtin_item",
+            "key": "iron_ore"
+          }
+        ]
+      },
+      "expect": {
+        "issues": null,
+        "warnings": [],
+        "player_body": "{\"entries\":[{\"key\":\"sword\",\"name\":\"Kılıç\",\"position\":0,\"values\":{\"curve\":[{\"damage\":120,\"level\":1,\"loot\":{\"group\":\"builtin_item\",\"key\":\"iron_ore\"}},{\"level\":2,\"loot\":{\"group\":\"builtin_item\",\"key\":\"iron_ore\"}}]}}],\"fields\":[{\"columns\":[{\"key\":\"level\",\"kind\":\"integer\",\"label\":\"Seviye\",\"max\":99,\"min\":1,\"required\":true,\"scale\":0,\"unique\":true},{\"key\":\"damage\",\"kind\":\"integer\",\"label\":\"Hasar\",\"max\":100000,\"min\":0,\"required\":false,\"scale\":0,\"unique\":false},{\"key\":\"loot\",\"kind\":\"reference\",\"label\":\"Ganimet\",\"required\":false,\"target\":\"builtin_item\",\"unique\":false},{\"key\":\"element\",\"kind\":\"select\",\"label\":\"Element\",\"options\":[{\"key\":\"fire\",\"label\":\"Fire\"},{\"key\":\"ice\",\"label\":\"Ice\"}],\"required\":false,\"unique\":false}],\"key\":\"curve\",\"kind\":\"table\",\"label\":\"Eğri\",\"list_column\":false,\"max_rows\":20,\"min_rows\":0,\"required\":false}],\"group\":{\"key\":\"weapons\",\"name\":\"Silahlar\"}}",
+        "server_body": "{\"entries\":[{\"key\":\"sword\",\"name\":\"Kılıç\",\"position\":0,\"values\":{\"curve\":[{\"damage\":120,\"level\":1,\"loot\":{\"group\":\"builtin_item\",\"key\":\"iron_ore\"}},{\"level\":2,\"loot\":{\"group\":\"builtin_item\",\"key\":\"iron_ore\"}}]}}],\"fields\":[{\"columns\":[{\"key\":\"level\",\"kind\":\"integer\",\"label\":\"Seviye\",\"max\":99,\"min\":1,\"required\":true,\"scale\":0,\"unique\":true},{\"key\":\"damage\",\"kind\":\"integer\",\"label\":\"Hasar\",\"max\":100000,\"min\":0,\"required\":false,\"scale\":0,\"unique\":false},{\"key\":\"loot\",\"kind\":\"reference\",\"label\":\"Ganimet\",\"required\":false,\"target\":\"builtin_item\",\"unique\":false},{\"key\":\"element\",\"kind\":\"select\",\"label\":\"Element\",\"options\":[{\"key\":\"fire\",\"label\":\"Fire\"},{\"key\":\"ice\",\"label\":\"Ice\"}],\"required\":false,\"unique\":false}],\"key\":\"curve\",\"kind\":\"table\",\"label\":\"Eğri\",\"list_column\":false,\"locked\":false,\"max_rows\":20,\"min_rows\":0,\"required\":false,\"visibility\":\"player\"}],\"group\":{\"key\":\"weapons\",\"name\":\"Silahlar\"}}",
+        "player_sha256": "87593678295c78def7db139fdeee073ddf45f41e9fbc7651ad25410130d50fb6",
+        "server_sha256": "8bdd8f5e52323bfce1ec0c7de06a369f9f66584814bd19faaa92805c0e74ddcb"
+      }
+    },
+    {
+      "name": "server_only_table_absent_from_player_body",
+      "group": {
+        "key": "weapons",
+        "name": "Silahlar"
+      },
+      "fields": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 100000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "element",
+              "label": "Element",
+              "kind": "select",
+              "options": [
+                {
+                  "key": "fire",
+                  "label": "Fire"
+                },
+                {
+                  "key": "ice",
+                  "label": "Ice"
+                }
+              ],
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "secret_curve",
+          "label": "SUNUCU eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 100000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "element",
+              "label": "Element",
+              "kind": "select",
+              "options": [
+                {
+                  "key": "fire",
+                  "label": "Fire"
+                },
+                {
+                  "key": "ice",
+                  "label": "Ice"
+                }
+              ],
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "server",
+          "list_column": false,
+          "locked": true
+        }
+      ],
+      "entries": [
+        {
+          "key": "sword",
+          "name": "Kılıç",
+          "position": 0,
+          "values": {
+            "curve": [
+              {
+                "level": 1,
+                "damage": 120
+              }
+            ],
+            "secret_curve": [
+              {
+                "level": 1,
+                "damage": 7
+              }
+            ]
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [],
+        "images": [],
+        "entries": []
+      },
+      "expect": {
+        "issues": null,
+        "warnings": [],
+        "player_body": "{\"entries\":[{\"key\":\"sword\",\"name\":\"Kılıç\",\"position\":0,\"values\":{\"curve\":[{\"damage\":120,\"level\":1}]}}],\"fields\":[{\"columns\":[{\"key\":\"level\",\"kind\":\"integer\",\"label\":\"Seviye\",\"max\":99,\"min\":1,\"required\":true,\"scale\":0,\"unique\":true},{\"key\":\"damage\",\"kind\":\"integer\",\"label\":\"Hasar\",\"max\":100000,\"min\":0,\"required\":false,\"scale\":0,\"unique\":false},{\"key\":\"element\",\"kind\":\"select\",\"label\":\"Element\",\"options\":[{\"key\":\"fire\",\"label\":\"Fire\"},{\"key\":\"ice\",\"label\":\"Ice\"}],\"required\":false,\"unique\":false}],\"key\":\"curve\",\"kind\":\"table\",\"label\":\"Eğri\",\"list_column\":false,\"max_rows\":20,\"min_rows\":0,\"required\":false}],\"group\":{\"key\":\"weapons\",\"name\":\"Silahlar\"}}",
+        "server_body": "{\"entries\":[{\"key\":\"sword\",\"name\":\"Kılıç\",\"position\":0,\"values\":{\"curve\":[{\"damage\":120,\"level\":1}],\"secret_curve\":[{\"damage\":7,\"level\":1}]}}],\"fields\":[{\"columns\":[{\"key\":\"level\",\"kind\":\"integer\",\"label\":\"Seviye\",\"max\":99,\"min\":1,\"required\":true,\"scale\":0,\"unique\":true},{\"key\":\"damage\",\"kind\":\"integer\",\"label\":\"Hasar\",\"max\":100000,\"min\":0,\"required\":false,\"scale\":0,\"unique\":false},{\"key\":\"element\",\"kind\":\"select\",\"label\":\"Element\",\"options\":[{\"key\":\"fire\",\"label\":\"Fire\"},{\"key\":\"ice\",\"label\":\"Ice\"}],\"required\":false,\"unique\":false}],\"key\":\"curve\",\"kind\":\"table\",\"label\":\"Eğri\",\"list_column\":false,\"locked\":false,\"max_rows\":20,\"min_rows\":0,\"required\":false,\"visibility\":\"player\"},{\"columns\":[{\"key\":\"level\",\"kind\":\"integer\",\"label\":\"Seviye\",\"max\":99,\"min\":1,\"required\":true,\"scale\":0,\"unique\":true},{\"key\":\"damage\",\"kind\":\"integer\",\"label\":\"Hasar\",\"max\":100000,\"min\":0,\"required\":false,\"scale\":0,\"unique\":false},{\"key\":\"element\",\"kind\":\"select\",\"label\":\"Element\",\"options\":[{\"key\":\"fire\",\"label\":\"Fire\"},{\"key\":\"ice\",\"label\":\"Ice\"}],\"required\":false,\"unique\":false}],\"key\":\"secret_curve\",\"kind\":\"table\",\"label\":\"SUNUCU eğri\",\"list_column\":false,\"locked\":true,\"max_rows\":20,\"min_rows\":0,\"required\":false,\"visibility\":\"server\"}],\"group\":{\"key\":\"weapons\",\"name\":\"Silahlar\"}}",
+        "player_sha256": "a4d6225be4772e6e3184f4ca204474fbcacd7b304ca2e250f6943298f0eff749",
+        "server_sha256": "65ce95fabea5c5debf0fef8605064cdc31e1a3bbd511e4ca82e8c236ab1cd573"
+      }
+    },
+    {
+      "name": "removed_column_cells_leave_the_publication",
+      "group": {
+        "key": "weapons",
+        "name": "Silahlar"
+      },
+      "fields": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "entries": [
+        {
+          "key": "sword",
+          "name": "Kılıç",
+          "position": 0,
+          "values": {
+            "curve": [
+              {
+                "level": 1,
+                "damage": 120
+              },
+              {
+                "level": 2,
+                "damage": 150,
+                "loot": "iron_ore"
+              }
+            ]
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [],
+        "images": [],
+        "entries": []
+      },
+      "expect": {
+        "issues": null,
+        "warnings": [],
+        "player_body": "{\"entries\":[{\"key\":\"sword\",\"name\":\"Kılıç\",\"position\":0,\"values\":{\"curve\":[{\"level\":1},{\"level\":2}]}}],\"fields\":[{\"columns\":[{\"key\":\"level\",\"kind\":\"integer\",\"label\":\"Seviye\",\"max\":99,\"min\":1,\"required\":true,\"scale\":0,\"unique\":true}],\"key\":\"curve\",\"kind\":\"table\",\"label\":\"Eğri\",\"list_column\":false,\"max_rows\":20,\"min_rows\":0,\"required\":false}],\"group\":{\"key\":\"weapons\",\"name\":\"Silahlar\"}}",
+        "server_body": "{\"entries\":[{\"key\":\"sword\",\"name\":\"Kılıç\",\"position\":0,\"values\":{\"curve\":[{\"level\":1},{\"level\":2}]}}],\"fields\":[{\"columns\":[{\"key\":\"level\",\"kind\":\"integer\",\"label\":\"Seviye\",\"max\":99,\"min\":1,\"required\":true,\"scale\":0,\"unique\":true}],\"key\":\"curve\",\"kind\":\"table\",\"label\":\"Eğri\",\"list_column\":false,\"locked\":false,\"max_rows\":20,\"min_rows\":0,\"required\":false,\"visibility\":\"player\"}],\"group\":{\"key\":\"weapons\",\"name\":\"Silahlar\"}}",
+        "player_sha256": "26b7722cf70cbc72c5713170e11ab2974473abf637af72397e22634e89d44d76",
+        "server_sha256": "1102722eb85a09d4ef223cdf2221d6cdd3bf31aae4ff141ce084bffa68982cdd"
+      }
+    },
+    {
+      "name": "unknown_reference_cell_reports_reference_unknown_at_cell_path",
+      "group": {
+        "key": "weapons",
+        "name": "Silahlar"
+      },
+      "fields": [
+        {
+          "key": "curve",
+          "label": "Eğri",
+          "kind": "table",
+          "columns": [
+            {
+              "key": "level",
+              "label": "Seviye",
+              "kind": "integer",
+              "min": 1,
+              "max": 99,
+              "scale": 0,
+              "required": true,
+              "unique": true
+            },
+            {
+              "key": "damage",
+              "label": "Hasar",
+              "kind": "integer",
+              "min": 0,
+              "max": 100000,
+              "scale": 0,
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "loot",
+              "label": "Ganimet",
+              "kind": "reference",
+              "target": "builtin_item",
+              "required": false,
+              "unique": false
+            },
+            {
+              "key": "element",
+              "label": "Element",
+              "kind": "select",
+              "options": [
+                {
+                  "key": "fire",
+                  "label": "Fire"
+                },
+                {
+                  "key": "ice",
+                  "label": "Ice"
+                }
+              ],
+              "required": false,
+              "unique": false
+            }
+          ],
+          "min_rows": 0,
+          "max_rows": 20,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "entries": [
+        {
+          "key": "sword",
+          "name": "Kılıç",
+          "position": 0,
+          "values": {
+            "curve": [
+              {
+                "level": 1,
+                "damage": 120,
+                "loot": "iron_ore"
+              },
+              {
+                "level": 2,
+                "loot": "iron_ore"
+              }
+            ]
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [],
+        "images": [],
+        "entries": []
+      },
+      "expect": {
+        "issues": [
+          {
+            "entry": "sword",
+            "path": "values/curve/0/loot",
+            "code": "reference_unknown"
+          },
+          {
+            "entry": "sword",
+            "path": "values/curve/1/loot",
+            "code": "reference_unknown"
+          }
+        ],
+        "warnings": [],
+        "player_body": null,
+        "server_body": null,
+        "player_sha256": null,
+        "server_sha256": null
+      }
+    }
+  ]
+}

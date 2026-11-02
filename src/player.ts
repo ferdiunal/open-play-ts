@@ -53,7 +53,16 @@ import {
   type LockCoordinator,
 } from "./browser.js";
 import type { RequestOptions } from "./transport.js";
-import { createPlayerCatalog, type Catalog, type PlayerCatalogEntry } from "./catalog.js";
+import { createPlayerCatalog, type PlayerCatalog } from "./catalog.js";
+import { createPlayerNotifications, type PlayerNotifications, type PlayerNotificationsController } from "./notifications.js";
+import {
+  decodePlayerLeaderboardView,
+  PLAYER_LEADERBOARD_MAX_LIMIT,
+  PLAYER_LEADERBOARD_MIN_LIMIT,
+  type PlayerLeaderboardOptions,
+  type PlayerLeaderboardView,
+} from "./leaderboard.js";
+import { createPlayerStore, type PlayerStore } from "./store.js";
 import {
   RealtimeClient,
   type RealtimeClientOptions,
@@ -88,6 +97,7 @@ export type {
   PluginInterestPolicy,
   PluginModuleDefinition,
   PluginModuleMap,
+  PluginDeprecation,
   PluginOperationDefinition,
   PluginQueryDefinition,
   PluginQueryMap,
@@ -414,9 +424,38 @@ export interface PlayerClient {
   readonly realtime: RealtimeClient;
   /**
    * Katalog okuması (SPEC-0197 S3b): oyuncu kitlesi, çerez oturumuyla; yalnız oyuncu satırları, `contentRevision` ve `visibility` yoktur.
-   * Oturum yoksa 401 (`CrxError`, `Auth`). Koşullu GET: `ifNoneMatch` eşitse `{ status: 304 }`.
+   * Oturum yoksa 401 (`CrxError`, `Auth`). Koşullu GET: `ifNoneMatch` eşitse `{ status: 304 }`. `catalog.groups`: operatörün yayınladığı içerik grupları (SPEC-0221).
    */
-  readonly catalog: Catalog<PlayerCatalogEntry>;
+  readonly catalog: PlayerCatalog;
+  /**
+   * Bildirimler (SPEC-0224 S6): cihaz kaydı, tarayıcı web push açma/kapama ve gelen kutusu. `session.logout()` bu sayfada kayıtlı web
+   * cihazını oturumu kapatmadan ÖNCE sunucuda kapatır (hata çıkışı engellemez).
+   */
+  readonly notifications: PlayerNotifications;
+  /**
+   * Çekirdek leaderboard okuması (SPEC-0225 K5): oyuncu oturumuyla tablonun ilk sayfası ve oyuncunun kendi satırı.
+   *
+   * **Neden yazıldı:** Oyun HUD'u günlük sıralamayı sunucu anahtarı olmadan okur. Yalnız oyuncuya açık (`player_visible`)
+   * tablolar görünür; yasaklı/silinmiş oyuncular süzülür. `rank` ve `score` kayıpsız `bigint`'tir.
+   *
+   * # Parametreler
+   * - `key: string` — tablo anahtarı (örn. `my-game.daily-earnings`); URL'e kaçırılarak yazılır
+   * - `options.limit?: number` — satır sayısı, 1…50 (aksi `CrxError(Contract)`, istek gönderilmez)
+   * - `options.signal?: AbortSignal` — iptal
+   *
+   * # Dönüş
+   * - `Promise<PlayerLeaderboardView>` — özet, satırlar ve `me` (`null`: bu sezonda puanı yok)
+   *
+   * # Hatalar
+   * - `CrxError(Auth)` — oturum yok (401); `CrxError(Http)` — tablo yok/görünmez/modül kapalı (404);
+   *   `CrxError(Network|Timeout|Cancelled)`; `CrxError(Contract)` — bozuk gövde
+   */
+  leaderboard(key: string, options?: PlayerLeaderboardOptions): Promise<PlayerLeaderboardView>;
+  /**
+   * Mağaza (SPEC-0222): oyuncunun görebildiği vitrinler (`store.catalog`) ve kendi oturumuyla satın alma (`store.buy`). Kimlik yalnız çerez oturumundan gelir; tutarlar `bigint`'tir.
+   * Satın alma `Idempotency-Key` taşır (verilmezse SDK üretir) ve tipli retleri `storeBuyErrorCode(error)` ile ayrışır.
+   */
+  readonly store: PlayerStore;
   /** Local client kaynaklarını kapatır; server logout değildir. */
   dispose(): Promise<void>;
 }
@@ -804,7 +843,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   get realtime(): RealtimeClient { return this.#realtimeClient; }
 
   /** Katalog yüzeyi; her okuma çerez oturumuyla `#request` üzerinden gider ve 304'ü kabul eder. */
-  readonly catalog: Catalog<PlayerCatalogEntry> = createPlayerCatalog({
+  readonly catalog: PlayerCatalog = createPlayerCatalog({
     resolve: (path: string): string => {
       if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path)) throw contract();
       return this.#root + path;
@@ -821,6 +860,59 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
         if (result.status === 304) return { status: 304, etag, body: null };
         if (result.status !== 200) throw contract();
         return { status: 200, etag, body: result.body };
+      } catch (error: unknown) {
+        throw normalizePlayerError(error);
+      }
+    },
+  });
+
+  readonly #notificationsController: PlayerNotificationsController = createPlayerNotifications({
+    origin: (): string => this.#origin,
+    environmentId: (): string => this.#environmentId as string,
+    read: async (path, options) => {
+      const result = await this.#request(path, "GET", undefined, options);
+      return { status: result.status, body: result.body };
+    },
+    write: async (path, method, body, options) => {
+      const result = await this.#mutation(path, body, options, {}, method);
+      return { status: result.status, body: result.body };
+    },
+  });
+
+  /** Bildirim yüzeyi (cihaz kaydı, web push, gelen kutusu); çıkış kancası `logout` içindedir. */
+  get notifications(): PlayerNotifications { return this.#notificationsController; }
+
+  /** Çekirdek leaderboard okuması; `catalog` gibi çerez oturumuyla tek `#request` GET'idir. */
+  async leaderboard(key: string, options: PlayerLeaderboardOptions = {}): Promise<PlayerLeaderboardView> {
+    if (typeof key !== "string" || key.length < 1 || key.length > 200 || /[\u0000-\u001f\u007f]/.test(key)) throw contract();
+    const limit = options.limit;
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < PLAYER_LEADERBOARD_MIN_LIMIT || limit > PLAYER_LEADERBOARD_MAX_LIMIT)) throw contract();
+    const path = `/v1/player/leaderboards/${encodeURIComponent(key)}${limit === undefined ? "" : `?limit=${limit}`}`;
+    try {
+      const result = await this.#request(path, "GET", undefined, options.signal === undefined ? {} : { signal: options.signal });
+      if (result.status !== 200) throw contract();
+      return decodePlayerLeaderboardView(result.body);
+    } catch (error: unknown) {
+      throw normalizePlayerError(error);
+    }
+  }
+
+  /** Mağaza yüzeyi; okuma çerez oturumuyla `#request`, satın alma CSRF şeridi (`#mutation`) üzerinden gider. */
+  readonly store: PlayerStore = createPlayerStore({
+    resolve: (path: string): string => {
+      if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path)) throw contract();
+      return this.#root + path;
+    },
+    get: async (path, options) => {
+      try {
+        return (await this.#request(path, "GET", undefined, options)).body;
+      } catch (error: unknown) {
+        throw normalizePlayerError(error);
+      }
+    },
+    post: async (path, body, headers, options) => {
+      try {
+        return (await this.#mutation(path, body, options, headers)).body;
       } catch (error: unknown) {
         throw normalizePlayerError(error);
       }
@@ -1861,6 +1953,9 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     this.#assertAlive();
     if (this.#state.status === "signedOut") return this.#state;
     if (this.#state.status === "disposed") throw disposed();
+    // SPEC-0224 T23: the registered web push device is released BEFORE the session ends (the delete needs the session).
+    // Only awaited when a device exists, so the logout timing is unchanged otherwise; no failure here can block the exit.
+    if (this.#notificationsController.hasRegisteredDevice) await this.#notificationsController.releaseForLogout(options);
     // A banned player leaves through logout without the stored guest secret: dropping it would let the same
     // player open a fresh guest and walk around the ban (SPEC-0159 K9h).
     const wasBanned = this.#state.status === "banned";
@@ -2076,7 +2171,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    */
   async #mutation(
     path: string,
-    body: JsonValue,
+    body: JsonValue | undefined,
     options: RequestOptions,
     extraHeaders: Record<string, string> = {},
     method = "POST",

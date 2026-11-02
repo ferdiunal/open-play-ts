@@ -62,6 +62,21 @@ export type PluginSchema =
   | { readonly type: "null" }
   | { readonly oneOf: readonly PluginSchema[]; readonly discriminator?: { readonly propertyName: string } };
 
+/**
+ * Kullanımdan kalkan (deprecated) operasyon işareti (SPEC-0225 K8).
+ *
+ * Artifact'ta yalnız kalkan işlemde bulunur; yoksa alan hiç yazılmaz. Üreteç bunu bağlamadaki üyeye
+ * `@deprecated` JSDoc'u olarak yansıtır.
+ */
+export interface PluginDeprecation {
+  /** Kullanımdan kalkmanın başladığı eklenti sürümü (`"1.44.0"`). */
+  readonly since: string;
+  /** RFC 9745 `Deprecation` başlığının unix saniyesi (UTC). */
+  readonly sinceUnixS: number;
+  /** Yerine geçen yüzeyin adı (1…200 karakter, kontrol karakteri yok). */
+  readonly replacement: string;
+}
+
 /** Bir plugin operasyonunun HTTP ve durable davranış tarifi. */
 export interface PluginOperationDefinition {
   /** Generated map anahtarı; URL segmenti değildir. */
@@ -100,6 +115,8 @@ export interface PluginOperationDefinition {
   readonly receiptRetentionSeconds?: number;
   /** Durable command için aynı logical key ile replay zorunluluğu. */
   readonly idempotencyRequired: boolean;
+  /** Operasyon kullanımdan kalkıyorsa işaret; yoksa alan yoktur (SPEC-0225 K8). */
+  readonly deprecated?: PluginDeprecation;
   /**
    * Operasyonun anonymous, player veya trusted developer-server erişim sınıfı.
    * Eski artifact'larda alan yoksa runtime bunu `player` kabul eder.
@@ -1365,6 +1382,7 @@ function validateOperation(_pluginId: string, name: string, operation: PluginOpe
   if (!MESSAGE.test(operation.requestMessageType) || !MESSAGE.test(operation.responseMessageType) ||
       !operation.requestMessageType.startsWith(`${_pluginId}.`) || !operation.responseMessageType.startsWith(`${_pluginId}.`)) throw codegenError();
   if (typeof operation.idempotencyRequired !== "boolean") throw codegenError();
+  if (operation.deprecated !== undefined) validateDeprecation(operation.deprecated);
   if (operation.receiptRetentionSeconds !== undefined &&
       (!Number.isSafeInteger(operation.receiptRetentionSeconds) || operation.receiptRetentionSeconds < 1)) throw codegenError();
   if (operation.access !== undefined && operation.access !== "public" && operation.access !== "player" && operation.access !== "server") throw codegenError();
@@ -1378,6 +1396,14 @@ function validateOperation(_pluginId: string, name: string, operation: PluginOpe
   if (operation.success !== undefined && (!Number.isSafeInteger(operation.success) || operation.success < 200 || operation.success > 299)) throw codegenError();
   // Operations are already scoped by the artifact map. Message identities,
   // unlike map keys, carry the plugin namespace and are checked separately.
+}
+
+/** `deprecated` işaretinin şekli: `since` sürüm metni, `sinceUnixS` güvenli tamsayı, `replacement` 1…200 karakter ve kontrol karakteri yok. */
+function validateDeprecation(value: unknown): void {
+  if (!isPlainRecord(value) || Object.keys(value).some((key) => key !== "since" && key !== "sinceUnixS" && key !== "replacement")) throw codegenError();
+  const { since, sinceUnixS, replacement } = value as { since?: unknown; sinceUnixS?: unknown; replacement?: unknown };
+  if (typeof since !== "string" || !/^\d+\.\d+\.\d+$/.test(since) || !Number.isSafeInteger(sinceUnixS)) throw codegenError();
+  if (typeof replacement !== "string" || replacement.length < 1 || Array.from(replacement).length > 200 || /[\u0000-\u001f\u007f-\u009f]/.test(replacement)) throw codegenError();
 }
 
 function validateModule(pluginId: string, module: PluginModuleDefinition, schemas: Readonly<Record<string, PluginSchema>>): void {

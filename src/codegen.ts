@@ -4,7 +4,7 @@ import { decodeModel } from "./codec.js";
 import { canonicalJson, parseJson, LosslessNumber, type JsonValue } from "./json.js";
 import { CrxError, ErrorKind } from "./error.js";
 import type { DefinitionResponse, FieldType } from "./generated/models.js";
-import { createPluginBinding, type PluginArtifact, type PluginSchema } from "./plugin.js";
+import { createPluginBinding, type PluginArtifact, type PluginOperationDefinition, type PluginSchema } from "./plugin.js";
 /** Local JSON + açık pinler; latest/network çözümü bilinçli yoktur. */
 export interface GenerateTypesOptions {
   /** getDefinition yanıtının kayıpsız JSON kopyası. */ readonly definitionJson: string;
@@ -169,6 +169,26 @@ function schemaType(schema: PluginSchema, schemaNames: ReadonlyMap<string, strin
   throw new Error();
 }
 
+/**
+ * Kullanımdan kalkan (deprecated) işlem için üyenin önüne yazılan JSDoc satırı (SPEC-0225 K8).
+ *
+ * **Neden yazıldı:** Üretilen bağlamadaki `queries.x`/`commands.x` çağrısı editörde üstü çizili görünür ve yerine geçen
+ * yüzeyi söyler. İşaretsiz işlemde boş metin döner: üretilen kaynak bayt-aynı kalır.
+ * **Kullanım:** `renderPluginBinding` her `Queries`/`Commands` üyesinden önce çağırır; `replacement` JSDoc'u kapatamaz
+ * (kapatan karakter çifti ters eğik çizgiyle kaçırılır).
+ *
+ * # Parametreler
+ * - `operation: PluginOperationDefinition` — artifact işlemi
+ *
+ * # Dönüş
+ * - `string` — bir satırlık `@deprecated` JSDoc'u ya da boş metin
+ */
+function deprecatedDoc(operation: PluginOperationDefinition): string {
+  if (operation.deprecated === undefined) return "";
+  const replacement = operation.deprecated.replacement.replaceAll("*/", "*\\/");
+  return `  /** @deprecated ${replacement} */\n`;
+}
+
 function renderPluginBinding(artifact: PluginArtifact, normalized: JsonValue): string {
   const schemas = artifact.schemas;
   const usedNames = new Set<string>();
@@ -225,12 +245,12 @@ function renderPluginBinding(artifact: PluginArtifact, normalized: JsonValue): s
   source += "export type Queries = {\n";
   for (const [name, operation] of queryEntries) {
     const access = operation.access ?? "player";
-    source += `  readonly ${quotedType(name)}: PluginQueryDefinition<${lookup(queryInputNames, name)}, ${lookup(queryOutputNames, name)}> & { readonly access: ${quoted(access)} };\n`;
+    source += `${deprecatedDoc(operation)}  readonly ${quotedType(name)}: PluginQueryDefinition<${lookup(queryInputNames, name)}, ${lookup(queryOutputNames, name)}> & { readonly access: ${quoted(access)} };\n`;
   }
   source += "};\nexport type Commands = {\n";
   for (const [name, operation] of commandEntries) {
     const access = operation.access ?? "player";
-    source += `  readonly ${quotedType(name)}: PluginCommandDefinition<${lookup(commandInputNames, name)}, ${lookup(commandOutputNames, name)}> & { readonly access: ${quoted(access)} };\n`;
+    source += `${deprecatedDoc(operation)}  readonly ${quotedType(name)}: PluginCommandDefinition<${lookup(commandInputNames, name)}, ${lookup(commandOutputNames, name)}> & { readonly access: ${quoted(access)} };\n`;
   }
   source += "};\n";
   source += "\n";
@@ -263,6 +283,7 @@ function renderPluginBinding(artifact: PluginArtifact, normalized: JsonValue): s
   source += `export const schemaSha256 = ${quoted(artifact.schemaSha256)} as const;\n`;
   return source;
 }
+
 
 function lookup(map: ReadonlyMap<string, string>, key: string): string {
   const value = map.get(key);

@@ -207,3 +207,41 @@ test('plugin codegen geçersiz veya string olmayan pattern üretimde Codegen hat
   const nonString=pluginArtifact();nonString.schemas.Bad={type:'integer',format:'uint32',minimum:0,maximum:1,pattern:'^1$'};
   assert.throws(()=>generatePluginBinding({artifactJson:JSON.stringify(nonString),expectedSchemaSha256:pluginHash}),error=>error instanceof CrxError&&error.kind===ErrorKind.Codegen);
 });
+
+test('SPEC-0225 T12: validateOperation deprecated içeren artifact\'ı kabul eder, bozuk işareti Codegen hatası sayar',()=>{
+  const mark=(extra={})=>({since:'1.44.0',sinceUnixS:1793577600,replacement:'core Leaderboard — Günlük kazanç',...extra});
+  const withMark=(deprecated)=>{const a=pluginArtifact();a.queries.getState.deprecated=deprecated;return a;};
+  const binding=createPluginBinding(withMark(mark()));
+  assert.deepEqual(binding.queries.getState.deprecated,mark());
+  assert.equal(binding.queries.getPrivateState.deprecated,undefined);
+  assert.doesNotThrow(()=>generatePluginBinding({artifactJson:JSON.stringify(withMark(mark())),expectedSchemaSha256:pluginHash}));
+  for(const bad of [mark({replacement:''}),mark({replacement:'x'.repeat(201)}),mark({replacement:'satır\nsonu'}),mark({since:'v1'}),mark({sinceUnixS:1.5}),mark({sinceUnixS:'1793577600'}),mark({extra:true}),'metin',null]){
+    assert.throws(()=>createPluginBinding(withMark(bad)),error=>error instanceof CrxError&&error.kind===ErrorKind.Codegen,JSON.stringify(bad));
+  }
+});
+
+test('SPEC-0225 T14: deprecated işlem üyesine @deprecated JSDoc yazılır; işaretsizde çıktı bayt-aynıdır, */ kaçırılır',()=>{
+  const gen=(artifact)=>generatePluginBinding({artifactJson:JSON.stringify(artifact),expectedSchemaSha256:pluginHash}).source;
+  const baseline=gen(pluginArtifact());
+  assert.ok(!baseline.includes('@deprecated'));
+  const mark={since:'1.44.0',sinceUnixS:1793577600,replacement:'core Leaderboard — Günlük kazanç'};
+  // `deprecated` anahtarı olmayan artifact ile açıkça `undefined` olan artifact aynı kaynağı üretir (bayt-aynı).
+  const explicitUndefined=pluginArtifact();explicitUndefined.queries.getState.deprecated=undefined;
+  assert.equal(gen(explicitUndefined),baseline);
+  const marked=pluginArtifact();marked.queries.getState.deprecated=mark;marked.commands.setState.deprecated={...mark,replacement:'yeni komut'};
+  const source=gen(marked);
+  assert.match(source,/  \/\*\* @deprecated core Leaderboard — Günlük kazanç \*\/\n  readonly "getState": PluginQueryDefinition</);
+  assert.match(source,/  \/\*\* @deprecated yeni komut \*\/\n  readonly "setState": PluginCommandDefinition</);
+  assert.equal(source.split('@deprecated').length-1,2,'yalnız işaretli iki işlem');
+  // Üretilen kaynak, JSDoc satırları ve artifact JSON'u HARİÇ, işaretsiz kaynakla aynıdır.
+  const stripped=source.split('\n').filter((line)=>!line.includes('@deprecated')).join('\n');
+  const baselineStripped=baseline.split('\n').join('\n');
+  const pinLine=(text)=>text.split('\n').filter((line)=>!line.startsWith('export const pluginArtifact =')).join('\n');
+  assert.equal(pinLine(stripped),pinLine(baselineStripped));
+  // `*/` JSDoc'u erken kapatamaz: kaçırılır ve kaynak hâlâ tek yorum satırıdır.
+  const hostile=pluginArtifact();hostile.queries.getState.deprecated=mark;hostile.queries.getState.deprecated={...mark,replacement:'x */ globalThis.pwned=true; /* y'};
+  const hostileSource=gen(hostile);
+  assert.ok(hostileSource.includes('  /** @deprecated x *\\/ globalThis.pwned=true; /* y */\n'));
+  const docLine=hostileSource.split('\n').find((line)=>line.includes('@deprecated'));
+  assert.equal(docLine.indexOf('*/'),docLine.length-2,'yorum satırın sonunda kapanır, ortada değil');
+});

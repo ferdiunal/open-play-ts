@@ -18,7 +18,7 @@ import type { AuthenticatedSession, OAuthStartResult, PlayerClient, PlayerClient
 import type { BoundCommandMap, BoundQueryMap, PluginCommandDefinition, PluginModuleDefinition, PluginQueryDefinition, PublicBoundQueryMap } from '../src/plugin.js';
 import type { CommandLookupResult, PluginCommandAttempt, PluginLogicalCommandExecutor, PluginRequestExecutor } from '../src/plugin.js';
 import type { GameClient, PluginCompatibilityPin } from '../src/game.js';
-import type { PlayerCatalogEntry, ServerCatalogEntry } from '../src/index.js';
+import type { PlayerCatalogEntry, ServerCatalogEntry, GroupValue } from '../src/index.js';
 import {
   RealtimeAckStatus,
   RealtimeClient,
@@ -249,3 +249,16 @@ const serverRevision: number = serverCatalogEntry.contentRevision; void serverRe
 const serverVisibility: 'player' | 'server' | undefined = serverCatalogEntry.data[0]?.visibility; void serverVisibility;
 // @ts-expect-error catalog.items.get oyuncu istemcisinde PlayerCatalogEntry döndürür, sunucu türü değil
 void playerClient.catalog.items.get('k').then((result) => { if (result.status === 200) { const wrong: ServerCatalogEntry = result.value; void wrong; } });
+
+// SPEC-0230 T12: tablo değeri satır dizisidir; hücre yalnız altı skaler türden biri olur ve `GroupValue` daraltması tabloyu ayırır.
+declare const groupValue: GroupValue;
+if (groupValue.kind === 'table') {
+  const level = groupValue.value[0]?.['level'];
+  if (level !== undefined) {
+    if (level.kind === 'integer') { const asBigint: bigint = level.value; void asBigint; }
+    // @ts-expect-error tablo hücresi renk olamaz (v1 sütun türleri altıdır)
+    const colorCell: 'color' = level.kind; void colorCell;
+    // @ts-expect-error tablo hücresi iç içe tablo olamaz
+    const nested: 'table' = level.kind; void nested;
+  }
+}
