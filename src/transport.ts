@@ -201,6 +201,85 @@ export class Transport {
       external?.removeEventListener("abort", cancel);
     }
   }
+  /**
+   * Ödül tablosu uçları (`/v1/reward-tables`) için sunucu anahtarlı JSON isteği (SPEC-0222 K10).
+   *
+   * **Neden yazıldı:** Bu uçlar SDK'nın üretilmiş dilimi dışındadır (`outside_slice`); güvenlik kapıları aynıdır: yalnız
+   * `/v1/reward-tables` yolu, redirect yasağı, toplam süre sınırı, yanıt boyut sınırı. Yeniden deneme yalnız `GET` ve aynı
+   * `Idempotency-Key`'li `POST`'ta yapılır (anahtarsız kayıt `POST`'u asla tekrarlanmaz).
+   * @param method `GET` ya da `POST`.
+   * @param path `/v1/reward-tables[/{key}[/grant]]` göreli yolu.
+   * @param success Beklenen başarı durumu (200 ya da 201).
+   * @param options gövde, `Idempotency-Key`, iptal, süre ve yeniden deneme sınırı.
+   * @returns Çözülmüş JSON gövdesi; diğer durumlar CrxError.
+   */
+  async rewardTable(method: "GET" | "POST", path: string, success: 200 | 201, options: { readonly body?: Parameters<typeof stringifyJson>[0]; readonly idempotencyKey?: string; readonly signal?: AbortSignal; readonly timeoutMs?: number; readonly maxRetries?: number } = {}): Promise<unknown> {
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
+    let interruption = ErrorKind.Cancelled;
+    const external = options.signal;
+    const cancel = () => { if (!controller.signal.aborted) { interruption = ErrorKind.Cancelled; controller.abort(); } };
+    try {
+      const timeout = bounded(options.timeoutMs, this.#timeout, 1, 120000);
+      const retries = bounded(options.maxRetries, this.#retries, 0, 5);
+      if (typeof path !== "string" || !/^\/v1\/reward-tables(?:\/[^/?#\u0000-\u001f\u007f\\]+(?:\/grant)?)?$/.test(path)) throw contractError();
+      if (external?.aborted) cancel();
+      external?.addEventListener("abort", cancel, { once: true });
+      timer = setTimeout(() => { if (!controller.signal.aborted) { interruption = ErrorKind.Timeout; controller.abort(); } }, timeout);
+      if (controller.signal.aborted) throw new CrxError(interruption);
+      const url = new URL(this.resolve(path));
+      const headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${this.#key}` });
+      if (options.idempotencyKey !== undefined) headers.set("Idempotency-Key", headerValue("Idempotency-Key", options.idempotencyKey));
+      const payload = options.body === undefined ? undefined : stringifyJson(options.body);
+      if (payload !== undefined) {
+        if (new TextEncoder().encode(payload).byteLength > 2_097_152) throw contractError();
+        headers.set("Content-Type", "application/json");
+      }
+      const retryable = method === "GET" || headers.has("Idempotency-Key");
+      while (true) {
+        if (controller.signal.aborted) throw new CrxError(interruption);
+        attempts++;
+        let response: Response;
+        try {
+          response = await abortable(this.#fetch(url.href, {
+            method, headers: new Headers(headers), ...(payload === undefined ? {} : { body: payload }),
+            redirect: "error", credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer", signal: controller.signal,
+          }), controller.signal);
+        } catch {
+          if (controller.signal.aborted) throw new CrxError(interruption, null, attempts);
+          if (retryable && attempts <= retries) { await delay(retryDelay(null, attempts), controller.signal); continue; }
+          throw new CrxError(ErrorKind.Network, null, attempts);
+        }
+        if (response.redirected || response.status === 0) {
+          void response.body?.cancel().catch(() => undefined);
+          throw new CrxError(ErrorKind.Contract, response.status || null, attempts);
+        }
+        if (response.status !== success) {
+          if (retryable && attempts <= retries && [408, 429, 500, 502, 503, 504].includes(response.status)) {
+            void response.body?.cancel().catch(() => undefined);
+            await delay(retryDelay(response.headers.get("retry-after"), attempts), controller.signal); continue;
+          }
+          throw new CrxError(ErrorKind.Http, response.status, attempts, await readErrorEnvelope(response, controller.signal));
+        }
+        try {
+          if (response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") throw contractError();
+          return parseJson(await readBody(response, this.#maximum, controller.signal), this.#maximum);
+        } catch {
+          if (controller.signal.aborted) throw new CrxError(interruption, null, attempts);
+          void response.body?.cancel().catch(() => undefined);
+          throw new CrxError(ErrorKind.Contract, response.status, attempts);
+        }
+      }
+    } catch (error: unknown) {
+      if (controller.signal.aborted) throw new CrxError(interruption, null, attempts);
+      if (error instanceof CrxError) throw new CrxError(error.kind, error.status, attempts, { code: error.code, reason: error.reason });
+      throw new CrxError(ErrorKind.Contract, null, attempts);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      external?.removeEventListener("abort", cancel);
+    }
+  }
   /** Göreli yolu API köküne göre mutlak adrese çevirir (katalogdaki göreli glb adresi için); kök dışına çıkan yol reddedilir. */
   resolve(path: string): string {
     if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//") || /[\u0000-\u001f\u007f\\]/.test(path)) throw contractError();

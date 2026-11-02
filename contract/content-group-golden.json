@@ -1,0 +1,1514 @@
+{
+  "version": 1,
+  "description": "SPEC-0221 içerik grupları altın vektörleri. scaled: ölçekli tamsayı biçimi; values: ContentValue::from_json; snapshots: build_snapshot + values_for_audience (kanonik gövde ve sha256, iki kitle). Üreticiden gelir, elle düzenlenmez.",
+  "scaled": [
+    {
+      "value": 4350,
+      "scale": 2,
+      "text": "43.50"
+    },
+    {
+      "value": 5,
+      "scale": 2,
+      "text": "0.05"
+    },
+    {
+      "value": -5,
+      "scale": 2,
+      "text": "-0.05"
+    },
+    {
+      "value": 0,
+      "scale": 0,
+      "text": "0"
+    },
+    {
+      "value": 7,
+      "scale": 0,
+      "text": "7"
+    },
+    {
+      "value": 740,
+      "scale": 3,
+      "text": "0.740"
+    },
+    {
+      "value": 1,
+      "scale": 3,
+      "text": "0.001"
+    },
+    {
+      "value": 100,
+      "scale": 2,
+      "text": "1.00"
+    },
+    {
+      "value": -1234567,
+      "scale": 3,
+      "text": "-1234.567"
+    },
+    {
+      "value": 9007199254740991,
+      "scale": 0,
+      "text": "9007199254740991"
+    },
+    {
+      "value": -9007199254740991,
+      "scale": 0,
+      "text": "-9007199254740991"
+    },
+    {
+      "value": 9007199254740991,
+      "scale": 3,
+      "text": "9007199254740.991"
+    }
+  ],
+  "values": [
+    {
+      "name": "integer_ok",
+      "kind": {
+        "kind": "integer",
+        "min": 0,
+        "max": 100000,
+        "scale": 2
+      },
+      "json": 4350,
+      "code": null
+    },
+    {
+      "name": "integer_float_40_0",
+      "kind": {
+        "kind": "integer",
+        "min": 0,
+        "max": 100000,
+        "scale": 2
+      },
+      "json": 40.0,
+      "code": "value_kind_mismatch"
+    },
+    {
+      "name": "integer_above_range",
+      "kind": {
+        "kind": "integer",
+        "min": 0,
+        "max": 100000,
+        "scale": 2
+      },
+      "json": 100001,
+      "code": "value_out_of_range"
+    },
+    {
+      "name": "integer_string",
+      "kind": {
+        "kind": "integer",
+        "min": 0,
+        "max": 100000,
+        "scale": 2
+      },
+      "json": "40",
+      "code": "value_kind_mismatch"
+    },
+    {
+      "name": "integer_beyond_safe_int_max",
+      "kind": {
+        "kind": "integer",
+        "min": -9223372036854775808,
+        "max": 9223372036854775807,
+        "scale": 0
+      },
+      "json": 9007199254740992,
+      "code": "value_out_of_range"
+    },
+    {
+      "name": "integer_negative_beyond_safe_int_max",
+      "kind": {
+        "kind": "integer",
+        "min": -9223372036854775808,
+        "max": 9223372036854775807,
+        "scale": 0
+      },
+      "json": -9007199254740992,
+      "code": "value_out_of_range"
+    },
+    {
+      "name": "integer_at_safe_int_max",
+      "kind": {
+        "kind": "integer",
+        "min": -9223372036854775808,
+        "max": 9223372036854775807,
+        "scale": 0
+      },
+      "json": 9007199254740991,
+      "code": null
+    },
+    {
+      "name": "percent_ok",
+      "kind": {
+        "kind": "percent",
+        "min_bp": 0,
+        "max_bp": 20000
+      },
+      "json": 8500,
+      "code": null
+    },
+    {
+      "name": "percent_float",
+      "kind": {
+        "kind": "percent",
+        "min_bp": 0,
+        "max_bp": 20000
+      },
+      "json": 85.5,
+      "code": "value_kind_mismatch"
+    },
+    {
+      "name": "percent_below_min",
+      "kind": {
+        "kind": "percent",
+        "min_bp": 0,
+        "max_bp": 20000
+      },
+      "json": -1,
+      "code": "value_out_of_range"
+    },
+    {
+      "name": "text_ok",
+      "kind": {
+        "kind": "text",
+        "max_chars": 3,
+        "multiline": false
+      },
+      "json": "Şeh",
+      "code": null
+    },
+    {
+      "name": "text_too_long",
+      "kind": {
+        "kind": "text",
+        "max_chars": 3,
+        "multiline": false
+      },
+      "json": "abcd",
+      "code": "text_too_long"
+    },
+    {
+      "name": "text_number",
+      "kind": {
+        "kind": "text",
+        "max_chars": 3,
+        "multiline": false
+      },
+      "json": 5,
+      "code": "value_kind_mismatch"
+    },
+    {
+      "name": "bool_ok",
+      "kind": {
+        "kind": "bool"
+      },
+      "json": true,
+      "code": null
+    },
+    {
+      "name": "bool_string",
+      "kind": {
+        "kind": "bool"
+      },
+      "json": "true",
+      "code": "value_kind_mismatch"
+    },
+    {
+      "name": "select_one_ok",
+      "kind": {
+        "kind": "select",
+        "options": [
+          {
+            "key": "a",
+            "label": "A"
+          },
+          {
+            "key": "b",
+            "label": "B"
+          }
+        ],
+        "multiple": false
+      },
+      "json": "a",
+      "code": null
+    },
+    {
+      "name": "select_one_unknown",
+      "kind": {
+        "kind": "select",
+        "options": [
+          {
+            "key": "a",
+            "label": "A"
+          },
+          {
+            "key": "b",
+            "label": "B"
+          }
+        ],
+        "multiple": false
+      },
+      "json": "zz",
+      "code": "option_unknown"
+    },
+    {
+      "name": "select_one_given_array",
+      "kind": {
+        "kind": "select",
+        "options": [
+          {
+            "key": "a",
+            "label": "A"
+          },
+          {
+            "key": "b",
+            "label": "B"
+          }
+        ],
+        "multiple": false
+      },
+      "json": [
+        "a"
+      ],
+      "code": "value_kind_mismatch"
+    },
+    {
+      "name": "select_many_ok",
+      "kind": {
+        "kind": "select",
+        "options": [
+          {
+            "key": "a",
+            "label": "A"
+          },
+          {
+            "key": "b",
+            "label": "B"
+          }
+        ],
+        "multiple": true
+      },
+      "json": [
+        "a",
+        "b"
+      ],
+      "code": null
+    },
+    {
+      "name": "select_many_unknown",
+      "kind": {
+        "kind": "select",
+        "options": [
+          {
+            "key": "a",
+            "label": "A"
+          },
+          {
+            "key": "b",
+            "label": "B"
+          }
+        ],
+        "multiple": true
+      },
+      "json": [
+        "a",
+        "zz"
+      ],
+      "code": "option_unknown"
+    },
+    {
+      "name": "select_many_duplicate",
+      "kind": {
+        "kind": "select",
+        "options": [
+          {
+            "key": "a",
+            "label": "A"
+          },
+          {
+            "key": "b",
+            "label": "B"
+          }
+        ],
+        "multiple": true
+      },
+      "json": [
+        "a",
+        "a"
+      ],
+      "code": "option_duplicate"
+    },
+    {
+      "name": "color_ok",
+      "kind": {
+        "kind": "color"
+      },
+      "json": "#c4f878",
+      "code": null
+    },
+    {
+      "name": "color_uppercase",
+      "kind": {
+        "kind": "color"
+      },
+      "json": "#C4F878",
+      "code": "color_invalid"
+    },
+    {
+      "name": "color_short",
+      "kind": {
+        "kind": "color"
+      },
+      "json": "#c4f87",
+      "code": "color_invalid"
+    },
+    {
+      "name": "model_ok",
+      "kind": {
+        "kind": "model"
+      },
+      "json": "11111111-2222-4333-8444-555555555555",
+      "code": null
+    },
+    {
+      "name": "model_uppercase_uuid",
+      "kind": {
+        "kind": "model"
+      },
+      "json": "11111111-2222-4333-8444-55555555555A",
+      "code": "value_kind_mismatch"
+    },
+    {
+      "name": "model_not_uuid",
+      "kind": {
+        "kind": "model"
+      },
+      "json": "nope",
+      "code": "value_kind_mismatch"
+    },
+    {
+      "name": "image_ok",
+      "kind": {
+        "kind": "image"
+      },
+      "json": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+      "code": null
+    },
+    {
+      "name": "image_short",
+      "kind": {
+        "kind": "image"
+      },
+      "json": "abc",
+      "code": "value_kind_mismatch"
+    },
+    {
+      "name": "reference_ok",
+      "kind": {
+        "kind": "reference",
+        "target": {
+          "group": "police_units"
+        }
+      },
+      "json": "patrol",
+      "code": null
+    },
+    {
+      "name": "reference_uppercase_key",
+      "kind": {
+        "kind": "reference",
+        "target": "builtin_item"
+      },
+      "json": "Patrol",
+      "code": "value_kind_mismatch"
+    }
+  ],
+  "snapshots": [
+    {
+      "name": "vehicles_seed",
+      "group": {
+        "key": "vehicles",
+        "name": "Araçlar"
+      },
+      "fields": [
+        {
+          "key": "speed",
+          "label": "Azami hız",
+          "kind": "integer",
+          "min": 0,
+          "max": 10000,
+          "scale": 2,
+          "unit": "m/s",
+          "required": true,
+          "visibility": "player",
+          "list_column": true,
+          "locked": true
+        },
+        {
+          "key": "cargo",
+          "label": "Kargo",
+          "kind": "percent",
+          "min_bp": 0,
+          "max_bp": 20000,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "note",
+          "label": "Not",
+          "kind": "text",
+          "max_chars": 40,
+          "multiline": false,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false,
+          "help": "Kısa not"
+        },
+        {
+          "key": "passengers",
+          "label": "Yolcu",
+          "kind": "bool",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "body",
+          "label": "Gövde",
+          "kind": "select",
+          "options": [
+            {
+              "key": "scooter",
+              "label": "Skuter"
+            },
+            {
+              "key": "sedan",
+              "label": "Sedan"
+            }
+          ],
+          "multiple": false,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "contracts",
+          "label": "Sözleşmeler",
+          "kind": "select",
+          "options": [
+            {
+              "key": "express",
+              "label": "Ekspres"
+            },
+            {
+              "key": "restaurant",
+              "label": "Restoran"
+            }
+          ],
+          "multiple": true,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "color",
+          "label": "Renk",
+          "kind": "color",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "mesh",
+          "label": "Model",
+          "kind": "model",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "pic",
+          "label": "Görsel",
+          "kind": "image",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "link",
+          "label": "Polis birimi",
+          "kind": "reference",
+          "target": {
+            "group": "police_units"
+          },
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "server_weight",
+          "label": "SUNUCU ağırlık",
+          "kind": "integer",
+          "min": 0,
+          "max": 5000,
+          "scale": 0,
+          "required": false,
+          "visibility": "server",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "server_note",
+          "label": "SUNUCU not",
+          "kind": "text",
+          "max_chars": 20,
+          "multiline": false,
+          "required": false,
+          "visibility": "server",
+          "list_column": false,
+          "locked": true
+        }
+      ],
+      "entries": [
+        {
+          "key": "sedan",
+          "name": "Sedan",
+          "position": 1,
+          "values": {
+            "speed": 4350,
+            "cargo": 10000,
+            "note": "Şehir içi",
+            "passengers": true,
+            "body": "sedan",
+            "contracts": [
+              "express",
+              "restaurant"
+            ],
+            "color": "#ffb56b",
+            "mesh": "11111111-2222-4333-8444-555555555555",
+            "pic": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "link": "patrol",
+            "server_weight": 1200,
+            "server_note": "SUNUCU gizli"
+          },
+          "archived": false
+        },
+        {
+          "key": "old",
+          "name": "Eski",
+          "position": 2,
+          "values": {
+            "speed": 1
+          },
+          "archived": true
+        },
+        {
+          "key": "van",
+          "name": "Van",
+          "position": 1,
+          "values": {
+            "speed": 4000,
+            "ghost": 9
+          },
+          "archived": false
+        },
+        {
+          "key": "scooter",
+          "name": "Skuter",
+          "position": 0,
+          "values": {
+            "speed": 3050,
+            "cargo": 8500,
+            "body": "scooter",
+            "server_weight": 300
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [
+          {
+            "id": "11111111-2222-4333-8444-555555555555",
+            "version": 3,
+            "glb": {
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "byte_size": 2048,
+              "url": "/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0"
+            },
+            "facts": {
+              "triangles": 1200,
+              "bones": 0,
+              "clips": [],
+              "bounds_mm": null
+            },
+            "selectable": true,
+            "purged": false,
+            "triangles": 1200
+          }
+        ],
+        "images": [
+          {
+            "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "content_type": "image/png",
+            "url": "/v1/assets/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd?env=e0"
+          }
+        ],
+        "entries": [
+          {
+            "group": "police_units",
+            "key": "patrol"
+          }
+        ]
+      },
+      "expect": {
+        "issues": null,
+        "warnings": [],
+        "player_body": "{\"entries\":[{\"key\":\"scooter\",\"name\":\"Skuter\",\"position\":0,\"values\":{\"body\":\"scooter\",\"cargo\":8500,\"speed\":3050}},{\"key\":\"sedan\",\"name\":\"Sedan\",\"position\":1,\"values\":{\"body\":\"sedan\",\"cargo\":10000,\"color\":\"#ffb56b\",\"contracts\":[\"express\",\"restaurant\"],\"link\":{\"group\":\"police_units\",\"key\":\"patrol\"},\"mesh\":{\"facts\":{\"bones\":0,\"bounds_mm\":null,\"clips\":[],\"triangles\":1200},\"glb\":{\"byte_size\":2048,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"url\":\"/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0\"},\"id\":\"11111111-2222-4333-8444-555555555555\",\"version\":3},\"note\":\"Şehir içi\",\"passengers\":true,\"pic\":{\"content_type\":\"image/png\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"url\":\"/v1/assets/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd?env=e0\"},\"speed\":4350}},{\"key\":\"van\",\"name\":\"Van\",\"position\":1,\"values\":{\"speed\":4000}}],\"fields\":[{\"key\":\"speed\",\"kind\":\"integer\",\"label\":\"Azami hız\",\"list_column\":true,\"max\":10000,\"min\":0,\"required\":true,\"scale\":2,\"unit\":\"m/s\"},{\"key\":\"cargo\",\"kind\":\"percent\",\"label\":\"Kargo\",\"list_column\":false,\"max_bp\":20000,\"min_bp\":0,\"required\":false},{\"help\":\"Kısa not\",\"key\":\"note\",\"kind\":\"text\",\"label\":\"Not\",\"list_column\":false,\"max_chars\":40,\"multiline\":false,\"required\":false},{\"key\":\"passengers\",\"kind\":\"bool\",\"label\":\"Yolcu\",\"list_column\":false,\"required\":false},{\"key\":\"body\",\"kind\":\"select\",\"label\":\"Gövde\",\"list_column\":false,\"multiple\":false,\"options\":[{\"key\":\"scooter\",\"label\":\"Skuter\"},{\"key\":\"sedan\",\"label\":\"Sedan\"}],\"required\":false},{\"key\":\"contracts\",\"kind\":\"select\",\"label\":\"Sözleşmeler\",\"list_column\":false,\"multiple\":true,\"options\":[{\"key\":\"express\",\"label\":\"Ekspres\"},{\"key\":\"restaurant\",\"label\":\"Restoran\"}],\"required\":false},{\"key\":\"color\",\"kind\":\"color\",\"label\":\"Renk\",\"list_column\":false,\"required\":false},{\"key\":\"mesh\",\"kind\":\"model\",\"label\":\"Model\",\"list_column\":false,\"required\":false},{\"key\":\"pic\",\"kind\":\"image\",\"label\":\"Görsel\",\"list_column\":false,\"required\":false},{\"key\":\"link\",\"kind\":\"reference\",\"label\":\"Polis birimi\",\"list_column\":false,\"required\":false,\"target\":{\"group\":\"police_units\"}}],\"group\":{\"key\":\"vehicles\",\"name\":\"Araçlar\"}}",
+        "server_body": "{\"entries\":[{\"key\":\"scooter\",\"name\":\"Skuter\",\"position\":0,\"values\":{\"body\":\"scooter\",\"cargo\":8500,\"server_weight\":300,\"speed\":3050}},{\"key\":\"sedan\",\"name\":\"Sedan\",\"position\":1,\"values\":{\"body\":\"sedan\",\"cargo\":10000,\"color\":\"#ffb56b\",\"contracts\":[\"express\",\"restaurant\"],\"link\":{\"group\":\"police_units\",\"key\":\"patrol\"},\"mesh\":{\"facts\":{\"bones\":0,\"bounds_mm\":null,\"clips\":[],\"triangles\":1200},\"glb\":{\"byte_size\":2048,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"url\":\"/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0\"},\"id\":\"11111111-2222-4333-8444-555555555555\",\"version\":3},\"note\":\"Şehir içi\",\"passengers\":true,\"pic\":{\"content_type\":\"image/png\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"url\":\"/v1/assets/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd?env=e0\"},\"server_note\":\"SUNUCU gizli\",\"server_weight\":1200,\"speed\":4350}},{\"key\":\"van\",\"name\":\"Van\",\"position\":1,\"values\":{\"speed\":4000}}],\"fields\":[{\"key\":\"speed\",\"kind\":\"integer\",\"label\":\"Azami hız\",\"list_column\":true,\"locked\":true,\"max\":10000,\"min\":0,\"required\":true,\"scale\":2,\"unit\":\"m/s\",\"visibility\":\"player\"},{\"key\":\"cargo\",\"kind\":\"percent\",\"label\":\"Kargo\",\"list_column\":false,\"locked\":false,\"max_bp\":20000,\"min_bp\":0,\"required\":false,\"visibility\":\"player\"},{\"help\":\"Kısa not\",\"key\":\"note\",\"kind\":\"text\",\"label\":\"Not\",\"list_column\":false,\"locked\":false,\"max_chars\":40,\"multiline\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"passengers\",\"kind\":\"bool\",\"label\":\"Yolcu\",\"list_column\":false,\"locked\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"body\",\"kind\":\"select\",\"label\":\"Gövde\",\"list_column\":false,\"locked\":false,\"multiple\":false,\"options\":[{\"key\":\"scooter\",\"label\":\"Skuter\"},{\"key\":\"sedan\",\"label\":\"Sedan\"}],\"required\":false,\"visibility\":\"player\"},{\"key\":\"contracts\",\"kind\":\"select\",\"label\":\"Sözleşmeler\",\"list_column\":false,\"locked\":false,\"multiple\":true,\"options\":[{\"key\":\"express\",\"label\":\"Ekspres\"},{\"key\":\"restaurant\",\"label\":\"Restoran\"}],\"required\":false,\"visibility\":\"player\"},{\"key\":\"color\",\"kind\":\"color\",\"label\":\"Renk\",\"list_column\":false,\"locked\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"mesh\",\"kind\":\"model\",\"label\":\"Model\",\"list_column\":false,\"locked\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"pic\",\"kind\":\"image\",\"label\":\"Görsel\",\"list_column\":false,\"locked\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"link\",\"kind\":\"reference\",\"label\":\"Polis birimi\",\"list_column\":false,\"locked\":false,\"required\":false,\"target\":{\"group\":\"police_units\"},\"visibility\":\"player\"},{\"key\":\"server_weight\",\"kind\":\"integer\",\"label\":\"SUNUCU ağırlık\",\"list_column\":false,\"locked\":false,\"max\":5000,\"min\":0,\"required\":false,\"scale\":0,\"visibility\":\"server\"},{\"key\":\"server_note\",\"kind\":\"text\",\"label\":\"SUNUCU not\",\"list_column\":false,\"locked\":true,\"max_chars\":20,\"multiline\":false,\"required\":false,\"visibility\":\"server\"}],\"group\":{\"key\":\"vehicles\",\"name\":\"Araçlar\"}}",
+        "player_sha256": "075991aa63bd92a0542dafe542ce71b30786d0baf2dfeb4d2a4e30192b6f04fd",
+        "server_sha256": "aa10f9317ed64eaccbdfd3352ac701b42647d009c5df635de935016d26eb3202"
+      }
+    },
+    {
+      "name": "vehicles_server_only_edit",
+      "group": {
+        "key": "vehicles",
+        "name": "Araçlar"
+      },
+      "fields": [
+        {
+          "key": "speed",
+          "label": "Azami hız",
+          "kind": "integer",
+          "min": 0,
+          "max": 10000,
+          "scale": 2,
+          "unit": "m/s",
+          "required": true,
+          "visibility": "player",
+          "list_column": true,
+          "locked": true
+        },
+        {
+          "key": "cargo",
+          "label": "Kargo",
+          "kind": "percent",
+          "min_bp": 0,
+          "max_bp": 20000,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "note",
+          "label": "Not",
+          "kind": "text",
+          "max_chars": 40,
+          "multiline": false,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false,
+          "help": "Kısa not"
+        },
+        {
+          "key": "passengers",
+          "label": "Yolcu",
+          "kind": "bool",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "body",
+          "label": "Gövde",
+          "kind": "select",
+          "options": [
+            {
+              "key": "scooter",
+              "label": "Skuter"
+            },
+            {
+              "key": "sedan",
+              "label": "Sedan"
+            }
+          ],
+          "multiple": false,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "contracts",
+          "label": "Sözleşmeler",
+          "kind": "select",
+          "options": [
+            {
+              "key": "express",
+              "label": "Ekspres"
+            },
+            {
+              "key": "restaurant",
+              "label": "Restoran"
+            }
+          ],
+          "multiple": true,
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "color",
+          "label": "Renk",
+          "kind": "color",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "mesh",
+          "label": "Model",
+          "kind": "model",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "pic",
+          "label": "Görsel",
+          "kind": "image",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "link",
+          "label": "Polis birimi",
+          "kind": "reference",
+          "target": {
+            "group": "police_units"
+          },
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "server_weight",
+          "label": "SUNUCU ağırlık",
+          "kind": "integer",
+          "min": 0,
+          "max": 5000,
+          "scale": 0,
+          "required": false,
+          "visibility": "server",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "server_note",
+          "label": "SUNUCU not",
+          "kind": "text",
+          "max_chars": 20,
+          "multiline": false,
+          "required": false,
+          "visibility": "server",
+          "list_column": false,
+          "locked": true
+        }
+      ],
+      "entries": [
+        {
+          "key": "sedan",
+          "name": "Sedan",
+          "position": 1,
+          "values": {
+            "speed": 4350,
+            "cargo": 10000,
+            "note": "Şehir içi",
+            "passengers": true,
+            "body": "sedan",
+            "contracts": [
+              "express",
+              "restaurant"
+            ],
+            "color": "#ffb56b",
+            "mesh": "11111111-2222-4333-8444-555555555555",
+            "pic": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "link": "patrol",
+            "server_weight": 1300,
+            "server_note": "SUNUCU başka"
+          },
+          "archived": false
+        },
+        {
+          "key": "old",
+          "name": "Eski",
+          "position": 2,
+          "values": {
+            "speed": 1
+          },
+          "archived": true
+        },
+        {
+          "key": "van",
+          "name": "Van",
+          "position": 1,
+          "values": {
+            "speed": 4000,
+            "ghost": 9
+          },
+          "archived": false
+        },
+        {
+          "key": "scooter",
+          "name": "Skuter",
+          "position": 0,
+          "values": {
+            "speed": 3050,
+            "cargo": 8500,
+            "body": "scooter",
+            "server_weight": 300
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [
+          {
+            "id": "11111111-2222-4333-8444-555555555555",
+            "version": 3,
+            "glb": {
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "byte_size": 2048,
+              "url": "/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0"
+            },
+            "facts": {
+              "triangles": 1200,
+              "bones": 0,
+              "clips": [],
+              "bounds_mm": null
+            },
+            "selectable": true,
+            "purged": false,
+            "triangles": 1200
+          }
+        ],
+        "images": [
+          {
+            "sha256": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "content_type": "image/png",
+            "url": "/v1/assets/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd?env=e0"
+          }
+        ],
+        "entries": [
+          {
+            "group": "police_units",
+            "key": "patrol"
+          }
+        ]
+      },
+      "expect": {
+        "issues": null,
+        "warnings": [],
+        "player_body": "{\"entries\":[{\"key\":\"scooter\",\"name\":\"Skuter\",\"position\":0,\"values\":{\"body\":\"scooter\",\"cargo\":8500,\"speed\":3050}},{\"key\":\"sedan\",\"name\":\"Sedan\",\"position\":1,\"values\":{\"body\":\"sedan\",\"cargo\":10000,\"color\":\"#ffb56b\",\"contracts\":[\"express\",\"restaurant\"],\"link\":{\"group\":\"police_units\",\"key\":\"patrol\"},\"mesh\":{\"facts\":{\"bones\":0,\"bounds_mm\":null,\"clips\":[],\"triangles\":1200},\"glb\":{\"byte_size\":2048,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"url\":\"/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0\"},\"id\":\"11111111-2222-4333-8444-555555555555\",\"version\":3},\"note\":\"Şehir içi\",\"passengers\":true,\"pic\":{\"content_type\":\"image/png\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"url\":\"/v1/assets/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd?env=e0\"},\"speed\":4350}},{\"key\":\"van\",\"name\":\"Van\",\"position\":1,\"values\":{\"speed\":4000}}],\"fields\":[{\"key\":\"speed\",\"kind\":\"integer\",\"label\":\"Azami hız\",\"list_column\":true,\"max\":10000,\"min\":0,\"required\":true,\"scale\":2,\"unit\":\"m/s\"},{\"key\":\"cargo\",\"kind\":\"percent\",\"label\":\"Kargo\",\"list_column\":false,\"max_bp\":20000,\"min_bp\":0,\"required\":false},{\"help\":\"Kısa not\",\"key\":\"note\",\"kind\":\"text\",\"label\":\"Not\",\"list_column\":false,\"max_chars\":40,\"multiline\":false,\"required\":false},{\"key\":\"passengers\",\"kind\":\"bool\",\"label\":\"Yolcu\",\"list_column\":false,\"required\":false},{\"key\":\"body\",\"kind\":\"select\",\"label\":\"Gövde\",\"list_column\":false,\"multiple\":false,\"options\":[{\"key\":\"scooter\",\"label\":\"Skuter\"},{\"key\":\"sedan\",\"label\":\"Sedan\"}],\"required\":false},{\"key\":\"contracts\",\"kind\":\"select\",\"label\":\"Sözleşmeler\",\"list_column\":false,\"multiple\":true,\"options\":[{\"key\":\"express\",\"label\":\"Ekspres\"},{\"key\":\"restaurant\",\"label\":\"Restoran\"}],\"required\":false},{\"key\":\"color\",\"kind\":\"color\",\"label\":\"Renk\",\"list_column\":false,\"required\":false},{\"key\":\"mesh\",\"kind\":\"model\",\"label\":\"Model\",\"list_column\":false,\"required\":false},{\"key\":\"pic\",\"kind\":\"image\",\"label\":\"Görsel\",\"list_column\":false,\"required\":false},{\"key\":\"link\",\"kind\":\"reference\",\"label\":\"Polis birimi\",\"list_column\":false,\"required\":false,\"target\":{\"group\":\"police_units\"}}],\"group\":{\"key\":\"vehicles\",\"name\":\"Araçlar\"}}",
+        "server_body": "{\"entries\":[{\"key\":\"scooter\",\"name\":\"Skuter\",\"position\":0,\"values\":{\"body\":\"scooter\",\"cargo\":8500,\"server_weight\":300,\"speed\":3050}},{\"key\":\"sedan\",\"name\":\"Sedan\",\"position\":1,\"values\":{\"body\":\"sedan\",\"cargo\":10000,\"color\":\"#ffb56b\",\"contracts\":[\"express\",\"restaurant\"],\"link\":{\"group\":\"police_units\",\"key\":\"patrol\"},\"mesh\":{\"facts\":{\"bones\":0,\"bounds_mm\":null,\"clips\":[],\"triangles\":1200},\"glb\":{\"byte_size\":2048,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"url\":\"/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0\"},\"id\":\"11111111-2222-4333-8444-555555555555\",\"version\":3},\"note\":\"Şehir içi\",\"passengers\":true,\"pic\":{\"content_type\":\"image/png\",\"sha256\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\",\"url\":\"/v1/assets/cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd?env=e0\"},\"server_note\":\"SUNUCU başka\",\"server_weight\":1300,\"speed\":4350}},{\"key\":\"van\",\"name\":\"Van\",\"position\":1,\"values\":{\"speed\":4000}}],\"fields\":[{\"key\":\"speed\",\"kind\":\"integer\",\"label\":\"Azami hız\",\"list_column\":true,\"locked\":true,\"max\":10000,\"min\":0,\"required\":true,\"scale\":2,\"unit\":\"m/s\",\"visibility\":\"player\"},{\"key\":\"cargo\",\"kind\":\"percent\",\"label\":\"Kargo\",\"list_column\":false,\"locked\":false,\"max_bp\":20000,\"min_bp\":0,\"required\":false,\"visibility\":\"player\"},{\"help\":\"Kısa not\",\"key\":\"note\",\"kind\":\"text\",\"label\":\"Not\",\"list_column\":false,\"locked\":false,\"max_chars\":40,\"multiline\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"passengers\",\"kind\":\"bool\",\"label\":\"Yolcu\",\"list_column\":false,\"locked\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"body\",\"kind\":\"select\",\"label\":\"Gövde\",\"list_column\":false,\"locked\":false,\"multiple\":false,\"options\":[{\"key\":\"scooter\",\"label\":\"Skuter\"},{\"key\":\"sedan\",\"label\":\"Sedan\"}],\"required\":false,\"visibility\":\"player\"},{\"key\":\"contracts\",\"kind\":\"select\",\"label\":\"Sözleşmeler\",\"list_column\":false,\"locked\":false,\"multiple\":true,\"options\":[{\"key\":\"express\",\"label\":\"Ekspres\"},{\"key\":\"restaurant\",\"label\":\"Restoran\"}],\"required\":false,\"visibility\":\"player\"},{\"key\":\"color\",\"kind\":\"color\",\"label\":\"Renk\",\"list_column\":false,\"locked\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"mesh\",\"kind\":\"model\",\"label\":\"Model\",\"list_column\":false,\"locked\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"pic\",\"kind\":\"image\",\"label\":\"Görsel\",\"list_column\":false,\"locked\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"link\",\"kind\":\"reference\",\"label\":\"Polis birimi\",\"list_column\":false,\"locked\":false,\"required\":false,\"target\":{\"group\":\"police_units\"},\"visibility\":\"player\"},{\"key\":\"server_weight\",\"kind\":\"integer\",\"label\":\"SUNUCU ağırlık\",\"list_column\":false,\"locked\":false,\"max\":5000,\"min\":0,\"required\":false,\"scale\":0,\"visibility\":\"server\"},{\"key\":\"server_note\",\"kind\":\"text\",\"label\":\"SUNUCU not\",\"list_column\":false,\"locked\":true,\"max_chars\":20,\"multiline\":false,\"required\":false,\"visibility\":\"server\"}],\"group\":{\"key\":\"vehicles\",\"name\":\"Araçlar\"}}",
+        "player_sha256": "075991aa63bd92a0542dafe542ce71b30786d0baf2dfeb4d2a4e30192b6f04fd",
+        "server_sha256": "837dac45de610147ab07bd9c37f6ec5966f02595d8a84af56a54eb8e7ee03496"
+      }
+    },
+    {
+      "name": "heavy_model_warns",
+      "group": {
+        "key": "vehicles",
+        "name": "Araçlar"
+      },
+      "fields": [
+        {
+          "key": "speed",
+          "label": "Hız",
+          "kind": "integer",
+          "min": 0,
+          "max": 10000,
+          "scale": 2,
+          "required": true,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "mesh",
+          "label": "Model",
+          "kind": "model",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "pic",
+          "label": "Görsel",
+          "kind": "image",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "link",
+          "label": "Bağlantı",
+          "kind": "reference",
+          "target": {
+            "group": "police_units"
+          },
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "entries": [
+        {
+          "key": "sedan",
+          "name": "Sedan",
+          "position": 0,
+          "values": {
+            "speed": 1,
+            "mesh": "11111111-2222-4333-8444-555555555555"
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [
+          {
+            "id": "11111111-2222-4333-8444-555555555555",
+            "version": 3,
+            "glb": {
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "byte_size": 2048,
+              "url": "/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0"
+            },
+            "facts": {
+              "triangles": 80001,
+              "bones": 0,
+              "clips": [],
+              "bounds_mm": null
+            },
+            "selectable": true,
+            "purged": false,
+            "triangles": 80001
+          }
+        ],
+        "images": [],
+        "entries": []
+      },
+      "expect": {
+        "issues": null,
+        "warnings": [
+          {
+            "entry": "sedan",
+            "path": "values/mesh",
+            "code": "heavy_model"
+          }
+        ],
+        "player_body": "{\"entries\":[{\"key\":\"sedan\",\"name\":\"Sedan\",\"position\":0,\"values\":{\"mesh\":{\"facts\":{\"bones\":0,\"bounds_mm\":null,\"clips\":[],\"triangles\":80001},\"glb\":{\"byte_size\":2048,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"url\":\"/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0\"},\"id\":\"11111111-2222-4333-8444-555555555555\",\"version\":3},\"speed\":1}}],\"fields\":[{\"key\":\"speed\",\"kind\":\"integer\",\"label\":\"Hız\",\"list_column\":false,\"max\":10000,\"min\":0,\"required\":true,\"scale\":2},{\"key\":\"mesh\",\"kind\":\"model\",\"label\":\"Model\",\"list_column\":false,\"required\":false},{\"key\":\"pic\",\"kind\":\"image\",\"label\":\"Görsel\",\"list_column\":false,\"required\":false},{\"key\":\"link\",\"kind\":\"reference\",\"label\":\"Bağlantı\",\"list_column\":false,\"required\":false,\"target\":{\"group\":\"police_units\"}}],\"group\":{\"key\":\"vehicles\",\"name\":\"Araçlar\"}}",
+        "server_body": "{\"entries\":[{\"key\":\"sedan\",\"name\":\"Sedan\",\"position\":0,\"values\":{\"mesh\":{\"facts\":{\"bones\":0,\"bounds_mm\":null,\"clips\":[],\"triangles\":80001},\"glb\":{\"byte_size\":2048,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"url\":\"/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0\"},\"id\":\"11111111-2222-4333-8444-555555555555\",\"version\":3},\"speed\":1}}],\"fields\":[{\"key\":\"speed\",\"kind\":\"integer\",\"label\":\"Hız\",\"list_column\":false,\"locked\":false,\"max\":10000,\"min\":0,\"required\":true,\"scale\":2,\"visibility\":\"player\"},{\"key\":\"mesh\",\"kind\":\"model\",\"label\":\"Model\",\"list_column\":false,\"locked\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"pic\",\"kind\":\"image\",\"label\":\"Görsel\",\"list_column\":false,\"locked\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"link\",\"kind\":\"reference\",\"label\":\"Bağlantı\",\"list_column\":false,\"locked\":false,\"required\":false,\"target\":{\"group\":\"police_units\"},\"visibility\":\"player\"}],\"group\":{\"key\":\"vehicles\",\"name\":\"Araçlar\"}}",
+        "player_sha256": "9b03998d4dcb685b49948bef6bc5012b5eb6430dd42afe055342023f53376325",
+        "server_sha256": "b7cd93df40d2e15b480089d14a0b18b000a565fd53aeff35c57c9199a344fd6d"
+      }
+    },
+    {
+      "name": "model_at_80000_triangles_no_warning",
+      "group": {
+        "key": "vehicles",
+        "name": "Araçlar"
+      },
+      "fields": [
+        {
+          "key": "speed",
+          "label": "Hız",
+          "kind": "integer",
+          "min": 0,
+          "max": 10000,
+          "scale": 2,
+          "required": true,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "mesh",
+          "label": "Model",
+          "kind": "model",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "pic",
+          "label": "Görsel",
+          "kind": "image",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "link",
+          "label": "Bağlantı",
+          "kind": "reference",
+          "target": {
+            "group": "police_units"
+          },
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "entries": [
+        {
+          "key": "sedan",
+          "name": "Sedan",
+          "position": 0,
+          "values": {
+            "speed": 1,
+            "mesh": "11111111-2222-4333-8444-555555555555"
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [
+          {
+            "id": "11111111-2222-4333-8444-555555555555",
+            "version": 3,
+            "glb": {
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "byte_size": 2048,
+              "url": "/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0"
+            },
+            "facts": {
+              "triangles": 80000,
+              "bones": 0,
+              "clips": [],
+              "bounds_mm": null
+            },
+            "selectable": true,
+            "purged": false,
+            "triangles": 80000
+          }
+        ],
+        "images": [],
+        "entries": []
+      },
+      "expect": {
+        "issues": null,
+        "warnings": [],
+        "player_body": "{\"entries\":[{\"key\":\"sedan\",\"name\":\"Sedan\",\"position\":0,\"values\":{\"mesh\":{\"facts\":{\"bones\":0,\"bounds_mm\":null,\"clips\":[],\"triangles\":80000},\"glb\":{\"byte_size\":2048,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"url\":\"/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0\"},\"id\":\"11111111-2222-4333-8444-555555555555\",\"version\":3},\"speed\":1}}],\"fields\":[{\"key\":\"speed\",\"kind\":\"integer\",\"label\":\"Hız\",\"list_column\":false,\"max\":10000,\"min\":0,\"required\":true,\"scale\":2},{\"key\":\"mesh\",\"kind\":\"model\",\"label\":\"Model\",\"list_column\":false,\"required\":false},{\"key\":\"pic\",\"kind\":\"image\",\"label\":\"Görsel\",\"list_column\":false,\"required\":false},{\"key\":\"link\",\"kind\":\"reference\",\"label\":\"Bağlantı\",\"list_column\":false,\"required\":false,\"target\":{\"group\":\"police_units\"}}],\"group\":{\"key\":\"vehicles\",\"name\":\"Araçlar\"}}",
+        "server_body": "{\"entries\":[{\"key\":\"sedan\",\"name\":\"Sedan\",\"position\":0,\"values\":{\"mesh\":{\"facts\":{\"bones\":0,\"bounds_mm\":null,\"clips\":[],\"triangles\":80000},\"glb\":{\"byte_size\":2048,\"sha256\":\"abababababababababababababababababababababababababababababababab\",\"url\":\"/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0\"},\"id\":\"11111111-2222-4333-8444-555555555555\",\"version\":3},\"speed\":1}}],\"fields\":[{\"key\":\"speed\",\"kind\":\"integer\",\"label\":\"Hız\",\"list_column\":false,\"locked\":false,\"max\":10000,\"min\":0,\"required\":true,\"scale\":2,\"visibility\":\"player\"},{\"key\":\"mesh\",\"kind\":\"model\",\"label\":\"Model\",\"list_column\":false,\"locked\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"pic\",\"kind\":\"image\",\"label\":\"Görsel\",\"list_column\":false,\"locked\":false,\"required\":false,\"visibility\":\"player\"},{\"key\":\"link\",\"kind\":\"reference\",\"label\":\"Bağlantı\",\"list_column\":false,\"locked\":false,\"required\":false,\"target\":{\"group\":\"police_units\"},\"visibility\":\"player\"}],\"group\":{\"key\":\"vehicles\",\"name\":\"Araçlar\"}}",
+        "player_sha256": "ca98c652b5881da04bc3aa312b8eec0c5bea3294efb4dd2a2a59437ee58894d1",
+        "server_sha256": "62ec610ba91c30510c7cd6638da2aa19a3def833546b6b0141230439a4bb66a0"
+      }
+    },
+    {
+      "name": "purged_model",
+      "group": {
+        "key": "vehicles",
+        "name": "Araçlar"
+      },
+      "fields": [
+        {
+          "key": "speed",
+          "label": "Hız",
+          "kind": "integer",
+          "min": 0,
+          "max": 10000,
+          "scale": 2,
+          "required": true,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "mesh",
+          "label": "Model",
+          "kind": "model",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "pic",
+          "label": "Görsel",
+          "kind": "image",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "link",
+          "label": "Bağlantı",
+          "kind": "reference",
+          "target": {
+            "group": "police_units"
+          },
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "entries": [
+        {
+          "key": "sedan",
+          "name": "Sedan",
+          "position": 0,
+          "values": {
+            "speed": 1,
+            "mesh": "11111111-2222-4333-8444-555555555555"
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [
+          {
+            "id": "11111111-2222-4333-8444-555555555555",
+            "version": 3,
+            "glb": {
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "byte_size": 2048,
+              "url": "/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0"
+            },
+            "facts": {
+              "triangles": 1200,
+              "bones": 0,
+              "clips": [],
+              "bounds_mm": null
+            },
+            "selectable": true,
+            "purged": true,
+            "triangles": 1200
+          }
+        ],
+        "images": [],
+        "entries": []
+      },
+      "expect": {
+        "issues": [
+          {
+            "entry": "sedan",
+            "path": "values/mesh",
+            "code": "model_purged"
+          }
+        ],
+        "warnings": [],
+        "player_body": null,
+        "server_body": null,
+        "player_sha256": null,
+        "server_sha256": null
+      }
+    },
+    {
+      "name": "unselectable_model",
+      "group": {
+        "key": "vehicles",
+        "name": "Araçlar"
+      },
+      "fields": [
+        {
+          "key": "speed",
+          "label": "Hız",
+          "kind": "integer",
+          "min": 0,
+          "max": 10000,
+          "scale": 2,
+          "required": true,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "mesh",
+          "label": "Model",
+          "kind": "model",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "pic",
+          "label": "Görsel",
+          "kind": "image",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "link",
+          "label": "Bağlantı",
+          "kind": "reference",
+          "target": {
+            "group": "police_units"
+          },
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "entries": [
+        {
+          "key": "sedan",
+          "name": "Sedan",
+          "position": 0,
+          "values": {
+            "speed": 1,
+            "mesh": "11111111-2222-4333-8444-555555555555"
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [
+          {
+            "id": "11111111-2222-4333-8444-555555555555",
+            "version": 3,
+            "glb": {
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "byte_size": 2048,
+              "url": "/v1/model-files/abababababababababababababababababababababababababababababababab?env=e0"
+            },
+            "facts": {
+              "triangles": 1200,
+              "bones": 0,
+              "clips": [],
+              "bounds_mm": null
+            },
+            "selectable": false,
+            "purged": false,
+            "triangles": 1200
+          }
+        ],
+        "images": [],
+        "entries": []
+      },
+      "expect": {
+        "issues": [
+          {
+            "entry": "sedan",
+            "path": "values/mesh",
+            "code": "model_not_selectable"
+          }
+        ],
+        "warnings": [],
+        "player_body": null,
+        "server_body": null,
+        "player_sha256": null,
+        "server_sha256": null
+      }
+    },
+    {
+      "name": "missing_asset_and_unknown_reference",
+      "group": {
+        "key": "vehicles",
+        "name": "Araçlar"
+      },
+      "fields": [
+        {
+          "key": "speed",
+          "label": "Hız",
+          "kind": "integer",
+          "min": 0,
+          "max": 10000,
+          "scale": 2,
+          "required": true,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "mesh",
+          "label": "Model",
+          "kind": "model",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "pic",
+          "label": "Görsel",
+          "kind": "image",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "link",
+          "label": "Bağlantı",
+          "kind": "reference",
+          "target": {
+            "group": "police_units"
+          },
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "entries": [
+        {
+          "key": "sedan",
+          "name": "Sedan",
+          "position": 0,
+          "values": {
+            "speed": 1,
+            "pic": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "link": "patrol"
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [],
+        "images": [],
+        "entries": []
+      },
+      "expect": {
+        "issues": [
+          {
+            "entry": "sedan",
+            "path": "values/pic",
+            "code": "asset_missing"
+          },
+          {
+            "entry": "sedan",
+            "path": "values/link",
+            "code": "reference_unknown"
+          }
+        ],
+        "warnings": [],
+        "player_body": null,
+        "server_body": null,
+        "player_sha256": null,
+        "server_sha256": null
+      }
+    },
+    {
+      "name": "missing_required_value_on_publish",
+      "group": {
+        "key": "vehicles",
+        "name": "Araçlar"
+      },
+      "fields": [
+        {
+          "key": "speed",
+          "label": "Hız",
+          "kind": "integer",
+          "min": 0,
+          "max": 10000,
+          "scale": 2,
+          "required": true,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "mesh",
+          "label": "Model",
+          "kind": "model",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "pic",
+          "label": "Görsel",
+          "kind": "image",
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        },
+        {
+          "key": "link",
+          "label": "Bağlantı",
+          "kind": "reference",
+          "target": {
+            "group": "police_units"
+          },
+          "required": false,
+          "visibility": "player",
+          "list_column": false,
+          "locked": false
+        }
+      ],
+      "entries": [
+        {
+          "key": "sedan",
+          "name": "Sedan",
+          "position": 0,
+          "values": {
+            "link": "patrol"
+          },
+          "archived": false
+        }
+      ],
+      "refs": {
+        "models": [],
+        "images": [],
+        "entries": [
+          {
+            "group": "police_units",
+            "key": "patrol"
+          }
+        ]
+      },
+      "expect": {
+        "issues": [
+          {
+            "entry": "sedan",
+            "path": "values/speed",
+            "code": "value_missing"
+          }
+        ],
+        "warnings": [],
+        "player_body": null,
+        "server_body": null,
+        "player_sha256": null,
+        "server_sha256": null
+      }
+    }
+  ]
+}

@@ -1,21 +1,33 @@
 /** Character Runtime TypeScript SDK — SPEC-0015'in 25 core ve SPEC-0029'un 20 klan operasyonu. */
 import { CrxApi } from "./generated/api.js";
 import { Transport, type ClientOptions } from "./transport.js";
-import { createServerCatalog, type Catalog, type ServerCatalogEntry } from "./catalog.js";
+import { createServerCatalog, type ServerCatalog } from "./catalog.js";
+import { createServerRewards, type ServerRewards } from "./rewards.js";
 /** Tipli istemci; browser/oyunda server key değil, client key kullanılır. */
 export class CrxClient extends CrxApi {
   /** Katalog okuması (SPEC-0197 S3b): sunucu kitlesi, her satır `visibility` ve `contentRevision` ile; koşullu GET (`ifNoneMatch` → 304). */
-  readonly catalog: Catalog<ServerCatalogEntry>;
+  readonly catalog: ServerCatalog;
+  /** Ödül tablosu kaydı (`POST /v1/reward-tables`, SPEC-0222): yeni sürüm olarak yazar; sunucu anahtarı gerekir. */
+  readonly createRewardTable: ServerRewards["createRewardTable"];
+  /** Ödül tablosunun güncel sürümünü okur (`GET /v1/reward-tables/{key}`). */
+  readonly getRewardTable: ServerRewards["getRewardTable"];
+  /** Tablodan idempotent ödül verir (`POST /v1/reward-tables/{key}/grant`); yanıtta çekiliş tohumu yoktur. */
+  readonly grantRewardTable: ServerRewards["grantRewardTable"];
   /** Ağ isteği göndermeden transport'u kurar; credential private tutulur. */
   constructor(options: ClientOptions) {
     const transport = new Transport(options);
     super(transport);
     this.catalog = createServerCatalog(transport);
+    const rewards = createServerRewards(transport);
+    this.createRewardTable = rewards.createRewardTable;
+    this.getRewardTable = rewards.getRewardTable;
+    this.grantRewardTable = rewards.grantRewardTable;
   }
 }
 export type { ClientOptions, RequestOptions } from "./transport.js";
 export type { PaginationOptions } from "./pagination.js";
 export { watchCatalogEntry } from "./catalog.js";
+export { watchCatalogGroup, formatScaled } from "./catalog-groups.js";
 export type {
   Catalog,
   CatalogClip,
@@ -29,12 +41,73 @@ export type {
   CatalogReadOptions,
   CatalogResult,
   CatalogVisibility,
+  PlayerCatalog,
   PlayerCatalogEntry,
   PlayerDataEntry,
+  ServerCatalog,
   ServerCatalogEntry,
   ServerDataEntry,
   WatchCatalogOptions,
 } from "./catalog.js";
+export type {
+  CatalogGroupListOptions,
+  GroupEntry,
+  GroupFieldBase,
+  GroupRef,
+  GroupValue,
+  PlayerCatalogGroups,
+  PlayerGroupEntryView,
+  PlayerGroupField,
+  PlayerGroupSnapshot,
+  PlayerGroupSummary,
+  ServerCatalogGroups,
+  ServerGroupEntryView,
+  ServerGroupField,
+  ServerGroupSnapshot,
+  ServerGroupSummary,
+  TableCell,
+  TableColumn,
+  TableColumnBase,
+  TableFieldSettings,
+  TableRow,
+} from "./catalog-groups.js";
+export type {
+  LeaderboardOrder,
+  LeaderboardScoreUnit,
+  LeaderboardSeasonKind,
+  PlayerLeaderboardInfo,
+  PlayerLeaderboardOptions,
+  PlayerLeaderboardRow,
+  PlayerLeaderboardView,
+} from "./leaderboard.js";
+export { StoreBuyErrorCode, storeBuyErrorCode } from "./store.js";
+export type {
+  PlayerStore,
+  StoreBadge,
+  StoreBuyOptions,
+  StoreBuyResult,
+  StoreCatalog,
+  StoreCatalogOptions,
+  StoreItem,
+  StoreListing,
+  StorePage,
+  StorePaymentKind,
+  StorePrice,
+  StoreRequestOptions,
+} from "./store.js";
+export type {
+  RewardDrop,
+  RewardDropInput,
+  RewardGrant,
+  RewardGrantInput,
+  RewardRequestOptions,
+  RewardSource,
+  RewardTable,
+  RewardTableDraft,
+  RewardTableEntry,
+  RolledReward,
+  ServerRewards,
+} from "./rewards.js";
 export { CrxError, ErrorKind, ACCOUNT_BANNED_CODE } from "./error.js";
 export { encodeModel, decodeModel } from "./codec.js";
 export { parseJson, stringifyJson, LosslessNumber } from "./json.js";
@@ -77,6 +150,24 @@ export type {
   SignUpEmailInput,
   UpgradeGuestInput,
 } from "./player.js";
+export type {
+  DeviceRegistration,
+  DevicePlatform,
+  EnableWebPushInput,
+  FcmPushConfig,
+  InboxNotification,
+  InboxPage,
+  InboxQuery,
+  NotificationChannelKind,
+  NotificationStatus,
+  OneSignalPushConfig,
+  PlayerNotifications,
+  PushConfig,
+  PushProvider,
+  RegisterDeviceInput,
+  UnregisterDeviceInput,
+  WebPushResult,
+} from "./notifications.js";
 export type {
   CommandLookupResult,
   PluginCommandAttempt,
