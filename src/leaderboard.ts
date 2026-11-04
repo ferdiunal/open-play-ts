@@ -1,5 +1,5 @@
 /**
- * Oyuncu sıralama tablosu okuması (SPEC-0225 K5): `GET /v1/player/leaderboards/{key}`.
+ * Oyuncu sıralama tablosu okuması: `GET /v1/player/leaderboards/{key}`.
  *
  * **Neden var:** Oyun HUD'u günlük sıralamayı sunucu anahtarı olmadan, oyuncu oturumuyla çekirdek (core) leaderboard'dan okur
  * (`PlayerClient.leaderboard`). Yalnız `player_visible` tablolar görünür; yasaklı/silinmiş oyuncular süzülür, sıra sayfa

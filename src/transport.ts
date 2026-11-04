@@ -202,7 +202,7 @@ export class Transport {
     }
   }
   /**
-   * Ödül tablosu uçları (`/v1/reward-tables`) için sunucu anahtarlı JSON isteği (SPEC-0222 K10).
+   * Ödül tablosu uçları (`/v1/reward-tables`) için sunucu anahtarlı JSON isteği.
    *
    * **Neden yazıldı:** Bu uçlar SDK'nın üretilmiş dilimi dışındadır (`outside_slice`); güvenlik kapıları aynıdır: yalnız
    * `/v1/reward-tables` yolu, redirect yasağı, toplam süre sınırı, yanıt boyut sınırı. Yeniden deneme yalnız `GET` ve aynı

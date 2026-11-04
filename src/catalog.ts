@@ -1,5 +1,5 @@
 /**
- * Katalog okuması (SPEC-0197 S3b): oyunun tanım + yazılı veri satırları + modelin güncel glb adresini okuduğu kitleye özel uçlar.
+ * Katalog okuması: oyunun tanım + yazılı veri satırları + modelin güncel glb adresini okuduğu kitleye özel uçlar.
  *
  * **Neden var:** Panelden yapılan veri ve model değişikliği, oyun yeniden yayımlanmadan herkese yansır (kullanıcı kararı 5). Oyuncu istemcisi
  * (`PlayerClient.catalog`, çerez oturumu) yalnız oyuncu satırlarını görür; sunucu istemcisi (`CrxClient.catalog`, sunucu anahtarı) her satırı
@@ -361,12 +361,12 @@ function build<E>(transport: ConditionalTransport, decode: (value: unknown) => E
 
 /** Oyuncu kitlesinin katalog yüzeyi: eşya/karakter okumaları + içerik grupları (`PlayerClient.catalog`). */
 export type PlayerCatalog = Catalog<PlayerCatalogEntry> & {
-  /** İçerik grupları (SPEC-0221): oyuncu kitlesi; `seq`, alan görünürlüğü ve yalnız-sunucu alanları yoktur. */
+  /** İçerik grupları: oyuncu kitlesi; `seq`, alan görünürlüğü ve yalnız-sunucu alanları yoktur. */
   readonly groups: PlayerCatalogGroups;
 };
 /** Sunucu kitlesinin katalog yüzeyi: eşya/karakter okumaları + içerik grupları (`CrxClient.catalog`). */
 export type ServerCatalog = Catalog<ServerCatalogEntry> & {
-  /** İçerik grupları (SPEC-0221): sunucu kitlesi; `seq` ve alan başına `visibility`/`locked` ile tam hâl. */
+  /** İçerik grupları: sunucu kitlesi; `seq` ve alan başına `visibility`/`locked` ile tam hâl. */
   readonly groups: ServerCatalogGroups;
 };
 

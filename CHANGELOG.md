@@ -1,5 +1,26 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.16] — 2026-11-04
+
+**Change ID:** CHG-0378 (Open Play TD-1670: oyuncu verisi, hesap silme, paket adı seçeneği)
+**Spec:** `docs/specs/SPEC-0378-sdk-0.1.16-player-data.md`
+**Commit:** `a0258c6`
+
+0.1.16, Open Play `sdks/typescript` kopyasının (main `8686111c`) 0.1.15'ten (main `1948c12a`) sonraki GENEL değişimlerini taşır.
+Kullanıcı yayını 2026-11-04'te onayladı; ArenaRace kendi sürümünde kalır.
+
+- **Oyuncu verisi (CHG-0884/0886).** `player.data` istemcisi, yeni modül `src/player-data.ts`; tarafsız örnek adlar.
+- **Hesap silme (CHG-0917).** `session.deleteAccount({ confirm })`; başarıda durum `signedOut`.
+- **Hata.** `CrxError.conflictVersion`.
+- **Üreticiler (CHG-0943).** `packageName` seçeneği ve `--package-name` bayrağı; varsayılan `@ferdiunal/open-play-ts` (`src/package-name.ts`).
+- **Belgeler.** Kaynak yorumları İngilizce, iç kimlikler temizlendi; README API başvurusu bağlantısı.
+
+Bilerek alınmayanlar (SPEC-0363): `examples/*.generated.ts`, `examples/two-game-lifecycle.ts`, `package-ride-*` testleri/fixture'ları, Open Play
+`src/generated/pin.json` özeti. `session.rename` bu paketin kendi üyesi olarak kalır.
+
+**Anlatı:** Open Play kopyasının 0.1.15 tabanından (`1948c12a`) güncel main'e farkını uyguladım; yalnız `player.ts` ve bir testte üç-yollu
+birleştirme gerekti, `rename` korundu. Ürün artefaktına bağlı parçaları almadım. Yayın faturalama engeli yüzünden yerelden yapılır.
+
 ## [0.1.15] — 2026-11-02
 
 **Change ID:** CHG-0377 (Open Play SPEC-0220…0226 + SPEC-0230: içerik grupları ve tablo alanı, mağaza, ödül tablosu, bildirimler, core leaderboard)

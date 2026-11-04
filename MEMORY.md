@@ -1,5 +1,8 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0378 / SPEC-0378 (2026-11-04):** 0.1.16 = Open Play `8686111c` player.data, deleteAccount, conflictVersion, generator `packageName`
+  on `feat/spec0378-sdk-0.1.16`; `rename` kept; product artifacts dropped. Publish is local (`npm publish`). → CHG-0378
+
 - **CHG-0377 / SPEC-0377 (2026-11-02):** 0.1.15 = Open Play `1948c12a` content groups + table field, store, reward tables, notifications,
   core leaderboard on `feat/spec0377-sdk-0.1.15-content-groups`; goldens at `contract/content-group*-golden.json`; Open Play pin
   checks and product artifacts dropped. Local gates green (475/475). Publish is local (`npm publish`). → CHG-0377

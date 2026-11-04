@@ -1,5 +1,5 @@
 /**
- * İçerik grubu okuması (SPEC-0221 T10): operatörün panelden yayınladığı grupları (araçlar, polis birimleri, yaya kıyafetleri…) oyunun okuduğu uçlar.
+ * İçerik grubu okuması: operatörün panelden yayınladığı grupları (araçlar, polis birimleri, yaya kıyafetleri…) oyunun okuduğu uçlar.
  *
  * **Neden var:** Oyun yalnız **güncel yayını** görür; taslağa yol yoktur. Oyuncu istemcisi (`PlayerClient.catalog.groups`) oyuncu kitlesinin
  * gövdesini okur: yalnız-sunucu alanı, alan `visibility`/`locked` üyeleri ve yayın sayacı `seq` yoktur. Sunucu istemcisi
@@ -42,7 +42,7 @@ export interface GroupFieldBase {
   /** Liste sütunu mu. */ readonly listColumn: boolean;
   /** Yardım metni; yoksa `null`. */ readonly help: string | null;
 }
-/** Tür ayarları: skaler alan türlerinin ayarları; tablo sütunları da altı türü aynı üye adlarıyla taşır (SPEC-0230). */
+/** Tür ayarları: skaler alan türlerinin ayarları; tablo sütunları da altı türü aynı üye adlarıyla taşır. */
 interface ScalarKindSettings {
   readonly integer: { readonly kind: "integer"; readonly min: bigint; readonly max: bigint; readonly scale: number; readonly unit: string | null };
   readonly percent: { readonly kind: "percent"; readonly minBp: bigint; readonly maxBp: bigint };
@@ -56,7 +56,7 @@ interface ScalarKindSettings {
 }
 
 /**
- * Tablo sütununun ortak üyeleri (SPEC-0230).
+ * Tablo sütununun ortak üyeleri.
  *
  * **Neden var:** Sütun, skaler alanın dar bir alt kümesidir; `visibility`/`locked`/`listColumn`/`help` yoktur (görünürlük bütün tabloya aittir).
  */

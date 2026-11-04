@@ -1,5 +1,5 @@
 /**
- * OAuth akışının tarayıcıya bağlanması (SPEC-0196 G10).
+ * OAuth akışının tarayıcıya bağlanması.
  *
  * **Neden var:** Giriş niyetinde sunucu `state`'i yalnız bir kez tüketir ama onu başlatan tarayıcıyı
  * bilmez; saldırganın kendi `code`/`state` çiftini kurbanın tarayıcısına tamamlatması (login CSRF)
@@ -39,7 +39,7 @@ export const OAUTH_PENDING_TTL_MS = 600_000;
  *
  * **Neden yazıldı:** Aynı callback ucu üç akışı tamamlar; SDK hata durumunu niyete göre ayırır
  * (link reddi mevcut oturumu düşürmez). Tek tanım yeri bu enum'dur; depodaki metin yalnız
- * serileştirilmiş temsildir ve sınırda `parseOAuthIntent` ile enum'a çevrilir (AGENTS §11).
+ * serileştirilmiş temsildir ve sınırda `parseOAuthIntent` ile enum'a çevrilir.
  *
  * # Varyantlar
  * - `SignIn` — `startOAuth`: giriş (oturumsuz ya da misafir).
@@ -95,7 +95,7 @@ interface OAuthPending {
  * Depodan okunan ham değeri `OAuthIntent` enum'una çevirir; bilinmeyen değer `undefined` verir.
  *
  * **Neden yazıldı:** Depo dış dünyadır; elle `switch` yazmak yerine enum'un kendi değer kümesine
- * karşı doğrulanır (AGENTS §11: sınırda parse).
+ * karşı doğrulanır.
  *
  * # Parametreler
  * - `value: unknown` — depodan çözülmüş JSON alanı.

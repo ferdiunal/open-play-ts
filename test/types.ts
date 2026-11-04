@@ -93,9 +93,10 @@ const signedUp: Promise<AuthenticatedSession> = playerClient.session.signUpEmail
 const signedIn: Promise<AuthenticatedSession> = playerClient.session.signInEmail({ email: 'x@example.test', password: 'p' });
 const upgraded: Promise<AuthenticatedSession> = playerClient.session.upgradeGuest({ email: 'x@example.test', password: 'p', displayName: 'x' });
 const changed: Promise<SessionState> = playerClient.session.changePassword({ currentPassword: 'a', newPassword: 'b' });
+const deleted: Promise<SessionState> = playerClient.session.deleteAccount({ confirm: 'delete_my_account' });
 const resetRequested: Promise<void> = playerClient.session.requestPasswordReset({ email: 'x@example.test' });
 const resetDone: Promise<void> = playerClient.session.resetPassword({ token: 'a'.repeat(64), newPassword: 'b' });
-void [signedUp, signedIn, upgraded, changed, resetRequested, resetDone];
+void [signedUp, signedIn, upgraded, changed, deleted, resetRequested, resetDone];
 const signUpInput: SignUpEmailInput = { email: 'x@example.test', password: 'p', displayName: 'x' };
 const signInInput: SignInEmailInput = { email: 'x@example.test', password: 'p' };
 const upgradeInput: UpgradeGuestInput = { email: 'x@example.test', password: 'p', displayName: 'x' };
@@ -108,6 +109,8 @@ void playerClient.session.signInEmail({ email: 'x@example.test' });
 void playerClient.session.upgradeGuest();
 // @ts-expect-error changePassword takes currentPassword and newPassword
 void playerClient.session.changePassword({ old_password: 'a', new_password: 'b' });
+// @ts-expect-error deleteAccount takes only the explicit confirm value
+void playerClient.session.deleteAccount({ confirm: 'yes' });
 // @ts-expect-error resetPassword needs the e-mailed token
 void playerClient.session.resetPassword({ newPassword: 'b' });
 // @ts-expect-error requestPasswordReset takes an object, not a bare address

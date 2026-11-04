@@ -1,6 +1,35 @@
 {
   "extends": "./tsconfig.json",
-  "compilerOptions": { "noEmit": true, "rootDir": "." },
-  "include": ["src/**/*.ts", "examples/**/*.ts", "test/**/*.ts"],
-  "exclude": ["examples/catalog-viewer/**"]
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    "paths": {
+      "@ferdiunal/open-play-ts": [
+        "./src/index.ts"
+      ],
+      "@ferdiunal/open-play-ts/player": [
+        "./src/player.ts"
+      ],
+      "@ferdiunal/open-play-ts/realtime": [
+        "./src/realtime.ts"
+      ],
+      "@ferdiunal/open-play-ts/game": [
+        "./src/game.ts"
+      ],
+      "@ferdiunal/open-play-ts/browser": [
+        "./src/browser.ts"
+      ],
+      "@ferdiunal/open-play-ts/codegen": [
+        "./src/codegen.ts"
+      ]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "examples/**/*.ts",
+    "test/**/*.ts"
+  ],
+  "exclude": [
+    "examples/catalog-viewer/**"
+  ]
 }
