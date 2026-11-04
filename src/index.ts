@@ -1,13 +1,13 @@
-/** Character Runtime TypeScript SDK — SPEC-0015'in 25 core ve SPEC-0029'un 20 klan operasyonu. */
+/** Open Play TypeScript SDK: REST client, player session, plugin bindings and realtime client. */
 import { CrxApi } from "./generated/api.js";
 import { Transport, type ClientOptions } from "./transport.js";
 import { createServerCatalog, type ServerCatalog } from "./catalog.js";
 import { createServerRewards, type ServerRewards } from "./rewards.js";
 /** Tipli istemci; browser/oyunda server key değil, client key kullanılır. */
 export class CrxClient extends CrxApi {
-  /** Katalog okuması (SPEC-0197 S3b): sunucu kitlesi, her satır `visibility` ve `contentRevision` ile; koşullu GET (`ifNoneMatch` → 304). */
+  /** Katalog okuması: sunucu kitlesi, her satır `visibility` ve `contentRevision` ile; koşullu GET (`ifNoneMatch` → 304). */
   readonly catalog: ServerCatalog;
-  /** Ödül tablosu kaydı (`POST /v1/reward-tables`, SPEC-0222): yeni sürüm olarak yazar; sunucu anahtarı gerekir. */
+  /** Ödül tablosu kaydı (`POST /v1/reward-tables`): yeni sürüm olarak yazar; sunucu anahtarı gerekir. */
   readonly createRewardTable: ServerRewards["createRewardTable"];
   /** Ödül tablosunun güncel sürümünü okur (`GET /v1/reward-tables/{key}`). */
   readonly getRewardTable: ServerRewards["getRewardTable"];
@@ -80,6 +80,15 @@ export type {
   PlayerLeaderboardRow,
   PlayerLeaderboardView,
 } from "./leaderboard.js";
+export { PlayerDataConflict, PlayerDataErrorCode, playerDataErrorCode } from "./player-data.js";
+export type {
+  PlayerData,
+  PlayerDataItem,
+  PlayerDataRecord,
+  PlayerDataRequestOptions,
+  PlayerDataValue,
+  PlayerDataWritten,
+} from "./player-data.js";
 export { StoreBuyErrorCode, storeBuyErrorCode } from "./store.js";
 export type {
   PlayerStore,
@@ -133,7 +142,9 @@ export type {
 } from "./guest-bootstrap.js";
 export type {
   AuthenticatedSession,
+  AccountDeleteConfirmation,
   ChangePasswordInput,
+  DeleteAccountInput,
   LinkedIdentity,
   OAuthStartResult,
   PasswordResetRequestInput,

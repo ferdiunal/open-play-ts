@@ -1,5 +1,5 @@
 /**
- * Ödül tabloları (SPEC-0222 K9/K10): sunucu anahtarıyla tablo kaydı, okuma ve idempotent verme.
+ * Ödül tabloları: sunucu anahtarıyla tablo kaydı, okuma ve idempotent verme.
  *
  * **Neden var:** NPC, yaratık, turnuva, sezon, görev ve kural kaynakları AYNI belirlenimci, defterli ödül komutunu kullanır.
  * Oyun sunucusu "bu oyuncuya şu tablodan ver" der; çekiliş sunucuda yapılır ve sonuç tek transaction'da cüzdana/envantere yazılır.

@@ -6,9 +6,8 @@
  * `credentials: include` ile tüketir; token gövdesini public state'e taşımaz.
  * **Kapsam:** Misafir (guest) girişi, e-posta + parola girişi/kaydı, misafir→e-posta
  * terfisi, parola değiştirme ve parola sıfırlama (forgot/reset)
- * (CHG-0774: SPEC-0196 S3/S4 iptal edildi, e-posta/parola seçeneği kullanıcı kararıyla
- * korunur), Google OAuth giriş/bağlama/kimlik devri akışları (başlangıç + callback
- * tamamlama, tarayıcıya bağ: SPEC-0196 G10), bağlı kimlik listesi, session restore,
+ * (the email/password option stays available), Google OAuth giriş/bağlama/kimlik devri akışları (başlangıç + callback
+ * tamamlama, binding to the browser), bağlı kimlik listesi, session restore,
  * CSRF rotation, refresh/logout lifecycle'ı, scope generation fence'i ve
  * `PluginBinding` için güvenli HTTP executor.
  */
@@ -63,6 +62,7 @@ import {
   type PlayerLeaderboardView,
 } from "./leaderboard.js";
 import { createPlayerStore, type PlayerStore } from "./store.js";
+import { createPlayerData, type PlayerData } from "./player-data.js";
 import {
   RealtimeClient,
   type RealtimeClientOptions,
@@ -116,85 +116,84 @@ export type {
   TypedPluginModule,
 } from "./plugin.js";
 
-/** Cookie auth'ın P0'da desteklenen tek modu. */
+/** The only supported authentication mode: browser cookies. */
 export interface PlayerCookieAuth {
-  /** Browser cookie jar'ını kullanır; session/refresh JS store'a alınmaz. */
+  /** Uses the browser cookie jar; session and refresh tokens never reach JavaScript storage. */
   readonly mode: "cookie";
 }
 
-/** Sekmeler arası CSRF token paylaşımı ayarı. */
+/** Settings for sharing the CSRF token between tabs. */
 export interface PlayerCsrfOptions {
   /**
-   * `true` ise döndürülen her CSRF token'ı `crx-csrf:<origin>:<environmentId>`
-   * adlı `BroadcastChannel` ile aynı origin'deki diğer sekmelere yayınlanır ve
-   * onlardan gelen token benimsenir; string verilirse kanal adı odur. Token asla
-   * `localStorage`'a yazılmaz. `BroadcastChannel` yoksa sessizce devre dışıdır.
+   * When `true`, every CSRF token the server returns is broadcast to other tabs of the same origin over a
+   * `BroadcastChannel` named `crx-csrf:<origin>:<environmentId>`, and tokens received from them are adopted.
+   * A string sets the channel name. The token is never written to `localStorage`. Without `BroadcastChannel`
+   * the option is silently disabled.
    */
   readonly channel?: boolean | string;
 }
 
-/** Oyuncu client kurulumu; immutable environment ve API kökü taşır. */
+/** Player client configuration; carries the fixed environment and API root. */
 export interface PlayerClientOptions {
-  /** HTTPS API kökü; geliştirmede yalnız localhost/loopback HTTP kabul edilir. */
+  /** HTTPS API root; plain HTTP is accepted only for localhost and loopback during development. */
   readonly baseUrl: string;
-  /** Tenant/environment kimliği; UUID olarak doğrulanır. */
+  /** Environment id; validated as a UUID. */
   readonly environmentId: string;
-  /** P0 cookie auth; bearer/server key bu façade'a alınmaz. */
+  /** Cookie authentication; bearer tokens and server keys are not accepted by this client. */
   readonly auth?: PlayerCookieAuth;
-  /** Fetch injection; browser global'i factory çağrısından önce okunmaz. */
+  /** Custom `fetch` implementation; the global `fetch` is not read before the client is created. */
   readonly fetch?: typeof globalThis.fetch;
-  /** Browser journal ve origin lock'ı; verilmezse process-local memory adapter kullanılır. */
+  /** Browser adapter for the command journal and the origin lock; an in-memory adapter is used when omitted. */
   readonly browser?: BrowserAdapter;
-  /** Varsayılan toplam request süresi. */
+  /** Default total request time in milliseconds. */
   readonly timeoutMs?: number;
-  /** Başarılı plugin yanıtları için üst byte sınırı. */
+  /** Upper byte limit for successful plugin responses. */
   readonly maxResponseBytes?: number;
-  /** Aynı origin sekmeleri arasında strict CSRF token rotasyonunu eşitler (TD-42). */
+  /** Keeps the rotating CSRF token in sync between tabs of the same origin. */
   readonly csrf?: PlayerCsrfOptions;
   /**
-   * Misafir bootstrap sırrının saklanması (SPEC-0159 K8g). Verilmezse tarayıcıda `localStorage`
-   * (erişilemezse bellek), SSR/Node'da bellek kullanılır; `false` hiç saklamaz (her `signInGuest`
-   * yeni misafir doğurur); `GuestBootstrapStore` özel depodur. Sır `SessionState`'e, hatalara ve
-   * JSON/inspect çıktısına girmez; kayıtlı hesaba geçişte (e-posta girişi/kaydı, `upgradeGuest`,
-   * `isGuest: false` oturum, `logout`) silinir.
+   * Where the guest bootstrap secret is stored. When omitted the browser uses `localStorage` (memory if it is
+   * unavailable) and SSR/Node use memory. `false` stores nothing, so every `signInGuest` creates a new guest;
+   * a `GuestBootstrapStore` is a custom store. The secret never enters `SessionState`, errors or JSON/inspect
+   * output, and it is deleted when the player moves to a registered account (email sign-in or sign-up,
+   * `upgradeGuest`, a session with `isGuest: false`, `logout`).
    */
   readonly guestBootstrap?: false | GuestBootstrapStore;
   /**
-   * Realtime transport ayarları; WebSocket factory/clock yalnız test edilebilirlik içindir. Ticket'ın
-   * CSRF şeridi (`csrfExchange`) ve auth kancaları PlayerClient'a aittir, dışarıdan verilemez.
+   * Realtime transport settings; the WebSocket factory and clock exist for testing only. The ticket's CSRF
+   * lane (`csrfExchange`) and the auth hooks belong to the player client and cannot be supplied.
    */
   readonly realtime?: Omit<RealtimeClientOptions, "baseUrl" | "environmentId" | "fetch" | "getSession" | "getCsrfToken" | "refreshCsrfToken" | "onCsrfToken" | "csrfExchange" | "onAuthFailure">;
 }
 
-/** Doğrulanmış, public auth state; secret/token içermez. */
+/** Verified public authentication state; carries no secret or token. */
 export interface AuthenticatedSession {
-  /** Ayrıştırıcı durum. */
+  /** Discriminating status. */
   readonly status: "authenticated";
-  /** Client'ın sabit environment'ı. */
+  /** The client's fixed environment. */
   readonly environmentId: EnvironmentId;
-  /** Server'ın doğruladığı oyuncu kimliği. */
+  /** The player id verified by the server. */
   readonly playerId: PlayerId;
-  /** Server'ın doğruladığı opaque session kimliği. */
+  /** The opaque session id verified by the server. */
   readonly sessionId: SessionId;
-  /** Scope değişimlerini fence eden process-local generation. */
+  /** Process-local generation counter that fences scope changes. */
   readonly generation: bigint;
-  /** Yalnız backend açıkça bildirirse guest işareti. */
+  /** Guest flag; present only when the backend reports it. */
   readonly isGuest?: boolean;
   /**
-   * Oyuncunun sunucuda kayıtlı görünen adı (display name), `GET /v1/auth/session` yanıtından.
-   * Sunucu bildirmezse veya değer bozuksa yoktur; aynı oyuncunun `refresh`'inde son geçerli değer
-   * korunur (SPEC-0147 D3).
+   * The player's display name from the `GET /v1/auth/session` response. Absent when the server does not report
+   * it or the value is malformed; a `refresh` for the same player keeps the last valid value.
    */
   readonly displayName?: string;
   /**
-   * Credential hesabının e-postası; misafir ve e-postasız OAuth hesabı için `null`. Sunucu bildirmezse
-   * veya değer bozuksa yoktur; aynı oyuncunun `refresh`'inde son geçerli değer korunur. Yalnız
-   * oyuncunun kendi UI'ı içindir; log'a ve telemetriye yazılmamalıdır (SPEC-0147 D3).
+   * The email of a credential account; `null` for guests and for OAuth accounts without an email. Absent when
+   * the server does not report it or the value is malformed; a `refresh` for the same player keeps the last
+   * valid value. It is meant for the player's own UI only and must not be logged or sent to telemetry.
    */
   readonly email?: string | null;
 }
 
-/** Oyuncu auth yaşam döngüsünün typed ayrıştırılmış durumu. */
+/** Discriminated state of the player authentication lifecycle. */
 export type SessionState =
   | { readonly status: "signedOut" }
   | { readonly status: "authenticating" }
@@ -204,259 +203,291 @@ export type SessionState =
   | { readonly status: "signingOut" }
   | { readonly status: "logoutUncertain" }
   /**
-   * Sunucu hesabı banlı olarak reddetti (HTTP 403 + `account_banned`, SPEC-0159 K9). Yeni misafir
-   * açılmaz ve kayıtlı bootstrap silinmez; yalnız `signInEmail`, `signUpEmail`, `upgradeGuest`, `signInGuest` ve
-   * `refresh` bu duruma düşürür.
+   * The server rejected the account as banned (HTTP 403 + `account_banned`). No new guest is created and the
+   * stored bootstrap secret is kept; only `signInEmail`, `signUpEmail`, `upgradeGuest`, `signInGuest` and
+   * `refresh` can move the session to this state.
    */
   | { readonly status: "banned" }
   | { readonly status: "disposed" };
 
-/** Session state dinleyicisi. */
+/** Listener for session state changes. */
 export type SessionListener = (state: SessionState) => void;
 
-/** Email ile kayıt isteği. */
+/** Email sign-up request. */
 export interface SignUpEmailInput {
-  /** Kullanıcının email adresi; server normalize eder. */
+  /** The user's email address; the server normalizes it. */
   readonly email: string;
-  /** Ham parola; log/journal/error içine yazılmaz. */
+  /** The raw password; never written to logs, the journal or errors. */
   readonly password: string;
-  /** Oyun içi görünen ad. */
+  /** In-game display name. */
   readonly displayName: string;
 }
 
-/** Email ile giriş isteği. */
+/** Email sign-in request. */
 export interface SignInEmailInput {
-  /** Kullanıcının email adresi. */
+  /** The user's email address. */
   readonly email: string;
   /** Ham parola; log/journal/error içine yazılmaz. */
   readonly password: string;
 }
 
-/** Guest oturumunu aynı PlayerId üzerinde kalıcı email kimliğine yükseltme isteği. */
+/** Request to upgrade a guest session to a permanent email identity on the same player id. */
 export interface UpgradeGuestInput {
-  /** Yeni email adresi; server normalize eder ve çakışmayı transaction'da reddeder. */
+  /** The new email address; the server normalizes it and rejects conflicts atomically. */
   readonly email: string;
   /** Ham parola; log/journal/error içine yazılmaz. */
   readonly password: string;
-  /** Guest profilinde korunacak veya güncellenecek görünen ad. */
+  /** Display name to keep or update on the guest profile. */
   readonly displayName: string;
 }
 
-/** Oturum sahibinin görünen adını değiştirme isteği. */
+/** Request to change the session owner's display name. */
 export interface RenameInput {
   /**
-   * İstenen ham görünen ad. NFC, kırpma, iç boşluk tekleme ve 2..24 karakter kuralı
-   * sunucudadır; SDK yalnız taşıma sınırını (1..256 UTF-16 birimi, C0/DEL yok) uygular.
+   * The raw requested display name. NFC, trimming, inner-space collapsing and the 2..24 character rule live
+   * on the server; the SDK enforces only the transport bound (1..256 UTF-16 units, no C0/DEL).
    */
   readonly displayName: string;
 }
 
-/** Görünen ad değişikliğinin sonucu; gerçek değişiklik ve aynı ad (no-op) için aynıdır. */
+/** Result of a display name change; identical for a real change and for the same name (no-op). */
 export interface RenameResult {
-  /** Sunucunun kaydettiği normalize ad; arayüz yalnız bunu göstermelidir. */
+  /** The normalized name the server stored; the UI should show only this. */
   readonly displayName: string;
 }
 
-/** Oturum sahibinin parolasını değiştirme isteği. */
+/** Request to change the session owner's password. */
 export interface ChangePasswordInput {
-  /** Mevcut parola; sunucu doğrular. Log/state/error/journal içine yazılmaz. */
+  /** The current password; verified by the server. Never written to logs, state, errors or the journal. */
   readonly currentPassword: string;
-  /** Yeni parola; politika (8..128 karakter) sunucudadır. Log/state/error/journal içine yazılmaz. */
+  /** The new password; the policy (8..128 characters) is enforced by the server. Never written to logs, state, errors or the journal. */
   readonly newPassword: string;
 }
 
-/** Parola sıfırlama bağlantısı isteği (`requestPasswordReset`). */
+/** The confirmation value for account deletion, as it appears on the wire. */
+export type AccountDeleteConfirmation = "delete_my_account";
+
+/** Request to delete the session owner's own account (`deleteAccount`). */
+export interface DeleteAccountInput {
+  /** Explicit confirmation: only `"delete_my_account"` is accepted; any other value is a `Contract` error before any request is sent. */
+  readonly confirm: AccountDeleteConfirmation;
+}
+
+/** Request for a password reset link (`requestPasswordReset`). */
 export interface PasswordResetRequestInput {
-  /** Bağlantının gönderileceği adres; sunucu normalize eder, bilinmeyen adres de aynı yanıtı alır. */
+  /** The address the link is sent to; the server normalizes it and gives the same answer for unknown addresses. */
   readonly email: string;
 }
 
-/** Parola sıfırlama tamamlama isteği (`resetPassword`). */
+/** Request that completes a password reset (`resetPassword`). */
 export interface ResetPasswordInput {
-  /** E-postadaki tek kullanımlık sıfırlama token'ı (gerçek biçim 64 küçük hex); log/state/error içine yazılmaz. */
+  /** The single-use reset token from the email (64 lowercase hex characters); never written to logs, state or errors. */
   readonly token: string;
-  /** Yeni parola; politika (8..128 karakter) sunucudadır. Log/state/error içine yazılmaz. */
+  /** The new password; the policy (8..128 characters) is enforced by the server. Never written to logs, state or errors. */
   readonly newPassword: string;
 }
 
-/** Public auth operation seçenekleri. */
+/** Options for a public authentication operation. */
 export interface SessionOperationOptions extends RequestOptions {}
 
 /**
- * OAuth başlangıç yanıtı (`startOAuth`, `linkOAuth`, `startIdentityTransfer`).
+ * Result of starting an OAuth flow (`startOAuth`, `linkOAuth`, `startIdentityTransfer`).
  *
- * **Neden yazıldı:** Çağıran tarayıcıyı `url`'e yönlendirir; dönüşte callback'in `state`'i SDK'nın
- * `sessionStorage` kaydıyla eşleşmek zorundadır (G10), bu yüzden çağıranın `state`'i ayrıca saklaması gerekmez.
+ * The caller redirects the browser to `url`. On return the callback's `state` must match the record the SDK
+ * kept in `sessionStorage`, so the caller does not need to store `state` separately.
  */
 export interface OAuthStartResult {
-  /** Provider authorize URL'i; backend üretir ve URL'e client secret konmaz. */
+  /** The provider's authorize URL; produced by the backend and never contains a client secret. */
   readonly url: string;
-  /** Callback'e geri gönderilecek opaque state; SDK aynı değeri `sessionStorage`'a da yazmıştır. */
+  /** Opaque state to send back to the callback; the SDK has also written the same value to `sessionStorage`. */
   readonly state: string;
 }
 
 /**
- * Oyuncuya bağlı tek bir sağlayıcı kimliği.
+ * One provider identity linked to the player.
  *
- * **Neden yazıldı:** "Hesabım" ekranı hangi sağlayıcıların bağlı olduğunu göstermelidir; e-posta, ad,
- * avatar ya da sağlayıcı `sub`'ı döndürülmez ve saklanmaz (SPEC-0196).
+ * An "account" screen can show which providers are linked; the email, name, avatar and the provider's `sub`
+ * are neither returned nor stored.
  */
 export interface LinkedIdentity {
-  /** Sağlayıcı adı (`google` gibi); `[a-z][a-z0-9-]{0,63}` desenine uyar. */
+  /** Provider name such as `google`; matches `[a-z][a-z0-9-]{0,63}`. */
   readonly provider: string;
-  /** Kimliğin bağlandığı an; RFC 3339 metni, sunucudan olduğu gibi. */
+  /** When the identity was linked; an RFC 3339 string, exactly as the server sent it. */
   readonly linkedAt: string;
 }
 
 /**
- * `listIdentities` sonucu: oturumdaki oyuncu ve bağlı kimlikleri.
+ * Result of `listIdentities`: the signed-in player and their linked identities.
  *
- * **Neden yazıldı:** Link/unlink kararı (son sağlayıcıyı koruma, "zaten bağlı" uyarısı) UI'da bu
- * listeye bakılarak verilir; yanıt sıkı biçimde doğrulanır.
+ * Use this list to decide on linking and unlinking in the UI (protecting the last provider, an "already
+ * linked" notice); the response is validated strictly.
  */
 export interface PlayerIdentities {
-  /** Oturumdaki oyuncunun UUID'si. */
+  /** UUID of the signed-in player. */
   readonly playerId: string;
-  /** Bağlı sağlayıcı kimlikleri; misafirde boş olabilir. */
+  /** Linked provider identities; may be empty for a guest. */
   readonly identities: ReadonlyArray<LinkedIdentity>;
 }
 
-/** Oyuncu session façade'ı. */
+/** The player session: authentication lifecycle and account operations. */
 export interface PlayerSession {
-  /** Güncel auth state; token veya cookie değeri taşımaz. */
+  /** The current authentication state; carries no token or cookie value. */
   readonly state: SessionState;
-  /** Güncel state'i dinler; unsubscribe idempotent'tir. */
+  /** Listens to state changes; the returned unsubscribe function is idempotent. */
   subscribe(listener: SessionListener): () => void;
-  /** Cookie session'ı probe eder; guest yaratmaz. Banlı hesap burada `banned` değil `signedOut` görünür (sunucu 401 verir). */
+  /** Probes the cookie session without creating a guest. A banned account shows up here as `signedOut`, not `banned` (the server answers 401). */
   restore(options?: SessionOperationOptions): Promise<SessionState>;
   /**
-   * Tenant-scoped, replay-safe guest bootstrap ile cookie session açar. Bootstrap sırrı saklanır ve
-   * kaybedilen oturumdan sonra yeniden sunulur (aynı misafir); sunucu reddederse (süresi dolmuş/emekli)
-   * sır bir kez silinip yeni sırla tek yeniden deneme yapılır; `account_banned` durumu `banned` olur.
+   * Opens a cookie session through a replay-safe guest bootstrap scoped to the environment. The bootstrap
+   * secret is stored and presented again after a lost session (the same guest returns). If the server rejects
+   * it (expired or retired) the secret is deleted once and one retry is made with a fresh secret;
+   * `account_banned` moves the state to `banned`.
    */
   signInGuest(options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /**
-   * Email + parola ile kayıt olur (`POST /v1/auth/sign-up/email`) ve cookie session açar. Parolalar yalnız istek
-   * gövdesine yazılır; başarıda kayıtlı misafir bootstrap sırrı silinir. `account_banned` durumu `banned` olur.
+   * Signs up with email and password (`POST /v1/auth/sign-up/email`) and opens a cookie session. The password
+   * is written only to the request body; on success the stored guest bootstrap secret is deleted.
+   * `account_banned` moves the state to `banned`.
    */
   signUpEmail(input: SignUpEmailInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /**
-   * Email + parola ile giriş yapar (`POST /v1/auth/sign-in/email`). Yanlış parola (CSRF katmanı geçilmiş 403) ikinci
-   * kez denenmez; başarıda kayıtlı misafir bootstrap sırrı silinir. `account_banned` durumu `banned` olur.
+   * Signs in with email and password (`POST /v1/auth/sign-in/email`). A wrong password (a 403 that passed the
+   * CSRF layer) is not retried; on success the stored guest bootstrap secret is deleted. `account_banned`
+   * moves the state to `banned`.
    */
   signInEmail(input: SignInEmailInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /**
-   * Oturumdaki misafiri aynı PlayerId üzerinde email kimliğine yükseltir (`POST /v1/auth/guest/upgrade/email`);
-   * sunucu eski session'ları iptal edip yenisini verir, başarıda kayıtlı bootstrap sırrı silinir. SDK `authenticated`
-   * değilse ağsız `CrxError(Auth)`; sunucunun kesin retleri (400/409/422/429) oturumu düşürmez.
+   * Upgrades the signed-in guest to an email identity on the same player id (`POST /v1/auth/guest/upgrade/email`).
+   * The server revokes the old sessions and issues a new one, and the stored bootstrap secret is deleted on
+   * success. Throws `CrxError(Auth)` without a request when the SDK is not `authenticated`; definite server
+   * rejections (400/409/422/429) do not end the session.
    */
   upgradeGuest(input: UpgradeGuestInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
-  /** Oturum sahibinin görünen adını değiştirir; sunucunun adı state'in `displayName`'ine yazılır, scope ve generation değişmez. */
+  /** Changes the session owner's display name; the server's name is written to the state's `displayName`, scope and generation do not change. */
   rename(input: RenameInput, options?: SessionOperationOptions): Promise<RenameResult>;
-  /** Parolayı değiştirir (`POST /v1/auth/change-password`); sunucu tüm oturumları düşürür, başarıda state `signedOut` olur. */
+  /** Changes the password (`POST /v1/auth/change-password`); the server ends all sessions and the state becomes `signedOut`. */
   changePassword(input: ChangePasswordInput, options?: SessionOperationOptions): Promise<SessionState>;
   /**
-   * Parola sıfırlama bağlantısı ister (`POST /v1/auth/forgot-password`); sunucu hesabın varlığını sızdırmaz, aynı 200'ü
-   * verir. Oturum gerekmez ve oturum durumu değişmez.
+   * Deletes the player's own account (`POST /v1/auth/account/delete`); this cannot be undone. On success the
+   * server revokes every session, detaches the linked identities and erases the player's data, and the state
+   * becomes `signedOut`. For an account with a linked identity (email or Google) whose sign-in is older than
+   * 10 minutes it fails with `CrxError(Http, 403, reason: "recent_sign_in_required")`: sign the player in
+   * again and repeat the call. A guest account is deleted directly.
+   */
+  deleteAccount(input: DeleteAccountInput, options?: SessionOperationOptions): Promise<SessionState>;
+  /**
+   * Requests a password reset link (`POST /v1/auth/forgot-password`). The server does not reveal whether the
+   * account exists and always answers 200. No session is needed and the session state does not change.
    */
   requestPasswordReset(input: PasswordResetRequestInput, options?: SessionOperationOptions): Promise<void>;
   /**
-   * E-postadaki token ile yeni parola yazar (`POST /v1/auth/reset-password`); token tek kullanımlıktır ve sunucu o
-   * oyuncunun TÜM oturumlarını iptal eder. Oturum gerekmez; SDK oturum durumunu değiştirmez, bu istemci o oyuncuyla
-   * girişliyse gerçek durumu `restore()` belirler.
+   * Sets a new password with the token from the email (`POST /v1/auth/reset-password`). The token is
+   * single-use and the server revokes ALL of that player's sessions. No session is needed; the SDK does not
+   * change the session state, and if this client is signed in as that player `restore()` finds the real state.
    */
   resetPassword(input: ResetPasswordInput, options?: SessionOperationOptions): Promise<void>;
   /**
-   * OAuth giriş başlangıcı; provider credential'ı SDK'ya aktarılmaz. Dönen `state`, `{state, provider,
-   * intent: signin, startedAt}` kaydıyla `sessionStorage`'a bağlanır (G10); depo yoksa ağ isteği
-   * gönderilmeden `CrxError(Storage)` fırlatılır.
+   * Starts an OAuth sign-in; the provider credential never reaches the SDK. The returned `state` is bound to
+   * the browser by a `{state, provider, intent: signin, startedAt}` record in `sessionStorage`; without that
+   * storage `CrxError(Storage)` is thrown before any request is sent.
    */
   startOAuth(provider: string, callbackUrl: string, options?: SessionOperationOptions): Promise<OAuthStartResult>;
-  /** Google authorize başlangıcı; generic provider string'ini caller'dan kaldırır. */
+  /** Starts a Google authorize flow; spares the caller the generic provider string. */
   startGoogleOAuth(callbackUrl: string, options?: SessionOperationOptions): Promise<OAuthStartResult>;
   /**
-   * Oturumdaki oyuncuya (misafir ya da kayıtlı) bir sağlayıcı kimliği bağlama başlangıcı
-   * (`POST /v1/auth/link/{provider}`). SDK `authenticated` değilse ağsız `CrxError(Auth)`; kayıt niyeti `link`.
+   * Starts linking a provider identity to the signed-in player, guest or registered
+   * (`POST /v1/auth/link/{provider}`). Throws `CrxError(Auth)` without a request when the SDK is not
+   * `authenticated`; the stored intent is `link`.
    */
   linkOAuth(provider: string, callbackUrl: string, options?: SessionOperationOptions): Promise<OAuthStartResult>;
   /**
-   * Operatörün verdiği tek kullanımlık kodla kimlik devri başlangıcı
-   * (`POST /v1/auth/identity-transfer/start/{provider}`); oturum gerekmez, kayıt niyeti `transfer`.
-   * Kod hiçbir hataya, duruma ya da kayda girmez.
+   * Starts an identity transfer with a single-use code issued by an operator
+   * (`POST /v1/auth/identity-transfer/start/{provider}`); no session is needed and the stored intent is
+   * `transfer`. The code never appears in any error, state or record.
    */
   startIdentityTransfer(provider: string, callbackUrl: string, code: string, options?: SessionOperationOptions): Promise<OAuthStartResult>;
   /**
-   * OAuth callback kodunu cookie session'a çevirir ve yalnız doğrulanmış session döndürür. `provider` ve
-   * `state` bekleyen `sessionStorage` kaydıyla eşleşmezse ağ isteği gönderilmeden `CrxError` fırlatılır
-   * (G10); kayıt ağdan önce silinir (tek kullanım).
+   * Exchanges the OAuth callback code for a cookie session and returns only a verified session. If `provider`
+   * and `state` do not match the pending `sessionStorage` record a `CrxError` is thrown before any request is
+   * sent; the record is deleted before the network call (single use).
    */
   completeOAuth(input: { provider: string; code: string; state: string }, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
-  /** Google callback için generic completion yardımcısı. */
+  /** Completes a Google callback; a shortcut for `completeOAuth` with the Google provider. */
   completeGoogleOAuth(code: string, state: string, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /**
-   * Oturumdaki oyuncunun bağlı sağlayıcı kimliklerini okur (`GET /v1/auth/identities`); durum makinesini
-   * değiştirmez. Yanıt sıkı doğrulanır (bozuk tip `Contract`); çağrı sürerken oturum değişirse `ScopeChanged`.
+   * Reads the signed-in player's linked provider identities (`GET /v1/auth/identities`) without changing the
+   * state machine. The response is validated strictly (a malformed type is `Contract`); if the session changes
+   * while the call is in flight it fails with `ScopeChanged`.
    */
   listIdentities(options?: SessionOperationOptions): Promise<PlayerIdentities>;
-  /** Refresh rotation; kayıp yanıtta eski refresh ile kör retry yapılmaz. */
+  /** Rotates the refresh token; after a lost response the old token is never retried blindly. */
   refresh(options?: SessionOperationOptions): Promise<SessionState>;
-  /** Server logout; response kaybı logoutUncertain olarak görünür. */
+  /** Signs out on the server; a lost response shows up as `logoutUncertain`. */
   logout(options?: SessionOperationOptions): Promise<SessionState>;
 }
 
-/** Oyuncu client'ının yalnız public, generic yüzeyi. */
+/** The public, game-neutral surface of the player client. */
 export interface PlayerClient {
-  /** Cookie/session yaşam döngüsü. */
+  /** Cookie session lifecycle. */
   readonly session: PlayerSession;
-  /** Generic plugin binding'i current authenticated scope'a bağlar. */
+  /** Binds a plugin binding to the current authenticated scope. */
   plugin<
     TQueries extends PluginQueryMap,
     TCommands extends PluginCommandMap,
     TModules extends PluginModuleMap,
   >(binding: PluginBinding<TQueries, TCommands, TModules>): BoundPlugin<TQueries, TCommands, TModules>;
-  /** Anonymous/public query binding'i credentials olmadan bağlar. */
+  /** Binds a plugin binding for anonymous, public queries; no credentials are sent. */
   publicPlugin<
     TQueries extends PluginQueryMap,
     TCommands extends PluginCommandMap,
     TModules extends PluginModuleMap,
   >(binding: PluginBinding<TQueries, TCommands, TModules>): PublicBoundPlugin<TQueries, TCommands, TModules>;
-  /** Authenticated native realtime transport; connect öncesi session gerekir. */
+  /** The authenticated realtime client; a session is required before `connect`. */
   readonly realtime: RealtimeClient;
   /**
-   * Katalog okuması (SPEC-0197 S3b): oyuncu kitlesi, çerez oturumuyla; yalnız oyuncu satırları, `contentRevision` ve `visibility` yoktur.
-   * Oturum yoksa 401 (`CrxError`, `Auth`). Koşullu GET: `ifNoneMatch` eşitse `{ status: 304 }`. `catalog.groups`: operatörün yayınladığı içerik grupları (SPEC-0221).
+   * Catalog reads for the player audience, using the cookie session: only player rows, without `contentRevision`
+   * or `visibility`. Without a session the call fails with 401 (`CrxError`, `Auth`). Conditional GET: when
+   * `ifNoneMatch` matches, the result is `{ status: 304 }`. `catalog.groups` reads the content groups the operator published.
    */
   readonly catalog: PlayerCatalog;
   /**
-   * Bildirimler (SPEC-0224 S6): cihaz kaydı, tarayıcı web push açma/kapama ve gelen kutusu. `session.logout()` bu sayfada kayıtlı web
-   * cihazını oturumu kapatmadan ÖNCE sunucuda kapatır (hata çıkışı engellemez).
+   * Notifications: device registration, enabling and disabling browser web push, and the inbox.
+   * `session.logout()` releases the web device registered on this page on the server BEFORE the session ends (a failure does not block the sign-out).
    */
   readonly notifications: PlayerNotifications;
   /**
-   * Çekirdek leaderboard okuması (SPEC-0225 K5): oyuncu oturumuyla tablonun ilk sayfası ve oyuncunun kendi satırı.
+   * Reads a core leaderboard with the player session: the first page of the board and the player's own row.
    *
-   * **Neden yazıldı:** Oyun HUD'u günlük sıralamayı sunucu anahtarı olmadan okur. Yalnız oyuncuya açık (`player_visible`)
-   * tablolar görünür; yasaklı/silinmiş oyuncular süzülür. `rank` ve `score` kayıpsız `bigint`'tir.
+   * A game HUD can show the daily ranking without a server key. Only boards visible to players
+   * (`player_visible`) are readable; banned and deleted players are filtered out. `rank` and `score` are
+   * lossless `bigint` values.
    *
-   * # Parametreler
-   * - `key: string` — tablo anahtarı (örn. `my-game.daily-earnings`); URL'e kaçırılarak yazılır
-   * - `options.limit?: number` — satır sayısı, 1…50 (aksi `CrxError(Contract)`, istek gönderilmez)
-   * - `options.signal?: AbortSignal` — iptal
+   * # Parameters
+   * - `key: string` — the board key (for example `my-game.daily-earnings`); escaped into the URL
+   * - `options.limit?: number` — number of rows, 1…50 (otherwise `CrxError(Contract)` and no request is sent)
+   * - `options.signal?: AbortSignal` — cancellation
    *
-   * # Dönüş
-   * - `Promise<PlayerLeaderboardView>` — özet, satırlar ve `me` (`null`: bu sezonda puanı yok)
+   * # Returns
+   * - `Promise<PlayerLeaderboardView>` — the summary, the rows and `me` (`null`: no score this season)
    *
-   * # Hatalar
-   * - `CrxError(Auth)` — oturum yok (401); `CrxError(Http)` — tablo yok/görünmez/modül kapalı (404);
-   *   `CrxError(Network|Timeout|Cancelled)`; `CrxError(Contract)` — bozuk gövde
+   * # Errors
+   * - `CrxError(Auth)` — no session (401); `CrxError(Http)` — the board does not exist, is not visible or its
+   *   module is off (404); `CrxError(Network|Timeout|Cancelled)`; `CrxError(Contract)` — malformed body
    */
   leaderboard(key: string, options?: PlayerLeaderboardOptions): Promise<PlayerLeaderboardView>;
   /**
-   * Mağaza (SPEC-0222): oyuncunun görebildiği vitrinler (`store.catalog`) ve kendi oturumuyla satın alma (`store.buy`). Kimlik yalnız çerez oturumundan gelir; tutarlar `bigint`'tir.
-   * Satın alma `Idempotency-Key` taşır (verilmezse SDK üretir) ve tipli retleri `storeBuyErrorCode(error)` ile ayrışır.
+   * Store: the storefronts the player can see (`store.catalog`) and purchases with the player's own session
+   * (`store.buy`). Identity comes only from the cookie session; amounts are `bigint`. A purchase carries an
+   * `Idempotency-Key` (generated by the SDK when omitted), and typed rejections are told apart with `storeBuyErrorCode(error)`.
    */
   readonly store: PlayerStore;
-  /** Local client kaynaklarını kapatır; server logout değildir. */
+  /**
+   * Player data (cloud save): the player's own key-value records, read and written with the player's own session.
+   * A value is an opaque JSON object the server does not interpret (at most 64 KiB, 16 keys); writes are versioned
+   * (`create` only if the key is absent, `update`/`delete` only if the version matches) and a mismatch throws `PlayerDataConflict`.
+   */
+  readonly data: PlayerData;
+  /** Releases the local client resources; this is not a server sign-out. */
   dispose(): Promise<void>;
 }
 
@@ -481,11 +512,13 @@ const RENAME_PATH = "/v1/auth/session/display-name";
 const RENAME_OPERATION = "rename";
 /** Oturum sahibinin parolasını değiştiren ve tüm oturumları düşüren Open Play ucu. */
 const CHANGE_PASSWORD_PATH = "/v1/auth/change-password";
+/** Oturum sahibinin kendi hesabını silen Open Play ucu. */
+const DELETE_ACCOUNT_PATH = "/v1/auth/account/delete";
 /** Misafiri aynı PlayerId üzerinde e-posta kimliğine yükselten Open Play ucu. */
 const UPGRADE_GUEST_PATH = "/v1/auth/guest/upgrade/email";
-/** Parola sıfırlama bağlantısı isteyen Open Play ucu (SPEC-0049). */
+/** Parola sıfırlama bağlantısı isteyen Open Play ucu. */
 const FORGOT_PASSWORD_PATH = "/v1/auth/forgot-password";
-/** Parolayı e-postadaki token ile sıfırlayan Open Play ucu (SPEC-0049). */
+/** Parolayı e-postadaki token ile sıfırlayan Open Play ucu. */
 const RESET_PASSWORD_PATH = "/v1/auth/reset-password";
 
 /** Hata etiketleri (`CrxError.operation`); `safeMetadata` desenine uyan sabit değerlerdir. */
@@ -493,10 +526,13 @@ const SIGN_UP_EMAIL_OPERATION = "sign_up_email";
 const SIGN_IN_EMAIL_OPERATION = "sign_in_email";
 const UPGRADE_GUEST_OPERATION = "upgrade_guest";
 const CHANGE_PASSWORD_OPERATION = "change_password";
+const DELETE_ACCOUNT_OPERATION = "delete_account";
 const FORGOT_PASSWORD_OPERATION = "forgot_password";
 const RESET_PASSWORD_OPERATION = "reset_password";
 /** CSRF katmanınca kabul edilmiş 403'ün parola değiştirme akışındaki SDK türevi nedeni. */
 const CURRENT_PASSWORD_REJECTED = "current_password_rejected";
+/** Hesap silmede sunucunun "yeniden giriş yap" kodu (403 gövdesindeki `code`); `CrxError.reason` olarak sunulur. */
+const RECENT_SIGN_IN_REQUIRED = "recent_sign_in_required";
 /** CSRF katmanınca kabul edilmiş 403'ün parola sıfırlama akışındaki SDK türevi nedeni (token geçersiz/kullanılmış/süresi dolmuş). */
 const RESET_TOKEN_REJECTED = "reset_token_rejected";
 
@@ -536,7 +572,7 @@ interface MutationPolicy {
  *
  * **Neden yazıldı:** Yanlış parola ya da reddedilen bootstrap sırrı uç işleyicisinin 403'üdür; her 403
  * yeniden gönderilirse kimlik bilgisi ikinci kez denenir ve sunucu tarafı sınırlar yarıya iner
- * (SPEC-0159 B7). Yalnız CSRF katmanı reddi bir kez yeniden gönderilir.
+ *. Yalnız CSRF katmanı reddi bir kez yeniden gönderilir.
  */
 const IDENTITY_MUTATION: MutationPolicy = Object.freeze({ retryOnlyCsrfRejected: true });
 
@@ -707,7 +743,7 @@ interface SessionWire {
 }
 
 /**
- * Bir oyuncunun son doğrulanmış profil alanları (SPEC-0147 D3).
+ * Bir oyuncunun son doğrulanmış profil alanları.
  *
  * **Neden yazıldı:** Oturum okuması alanları taşımadığında veya bozuk taşıdığında aynı oyuncunun
  * son geçerli değerleri korunur; başka oyuncuya ya da çıkıştan sonraki oturuma taşınmaz.
@@ -731,6 +767,7 @@ interface SessionControllerPort {
   upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
   rename(input: RenameInput, options: SessionOperationOptions): Promise<RenameResult>;
   changePassword(input: ChangePasswordInput, options: SessionOperationOptions): Promise<SessionState>;
+  deleteAccount(input: DeleteAccountInput, options: SessionOperationOptions): Promise<SessionState>;
   requestPasswordReset(input: PasswordResetRequestInput, options: SessionOperationOptions): Promise<void>;
   resetPassword(input: ResetPasswordInput, options: SessionOperationOptions): Promise<void>;
   startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions): Promise<OAuthStartResult>;
@@ -756,6 +793,7 @@ class SessionFacade implements PlayerSession {
   upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.upgradeGuest(input, options); }
   rename(input: RenameInput, options: SessionOperationOptions = {}): Promise<RenameResult> { return this.#port.rename(input, options); }
   changePassword(input: ChangePasswordInput, options: SessionOperationOptions = {}): Promise<SessionState> { return this.#port.changePassword(input, options); }
+  deleteAccount(input: DeleteAccountInput, options: SessionOperationOptions = {}): Promise<SessionState> { return this.#port.deleteAccount(input, options); }
   requestPasswordReset(input: PasswordResetRequestInput, options: SessionOperationOptions = {}): Promise<void> { return this.#port.requestPasswordReset(input, options); }
   resetPassword(input: ResetPasswordInput, options: SessionOperationOptions = {}): Promise<void> { return this.#port.resetPassword(input, options); }
   startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> { return this.#port.startOAuth(provider, callbackUrl, options); }
@@ -919,6 +957,25 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     },
   });
 
+  /** Oyuncu verisi yüzeyi; okuma çerez oturumuyla `#request`, PUT/DELETE CSRF şeridi (`#mutation`) üzerinden gider. */
+  readonly data: PlayerData = createPlayerData({
+    get: async (path, options) => {
+      try {
+        return (await this.#request(path, "GET", undefined, options)).body;
+      } catch (error: unknown) {
+        throw normalizePlayerError(error);
+      }
+    },
+    write: async (method, path, body, headers, options) => {
+      try {
+        const result = await this.#mutation(path, body, options, headers, method);
+        return { status: result.status, body: result.body };
+      } catch (error: unknown) {
+        throw normalizePlayerError(error);
+      }
+    },
+  });
+
   /** Current generation'ı internal transport fence'i için verir. */
   get generation(): bigint { return this.#generation; }
 
@@ -1072,7 +1129,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   /**
    * Misafir bootstrap sırrını sunucuya gönderir; saklı sır reddedilirse bir kez yenisiyle dener.
    *
-   * **Neden yazıldı:** Sır saklanıp yeniden sunulduğunda (SPEC-0159 K8g) sunucu onu süresi dolmuş
+   * **Neden yazıldı:** Sır saklanıp yeniden sunulduğunda sunucu onu süresi dolmuş
    * ya da emekli diye reddedebilir; bu durumda misafir kimliği kurtarılamaz ve oyuncunun yeni bir
    * misafirle devam edebilmesi gerekir. Sır istekten **önce** depoya yazıldığı için kayıp yanıt aynı
    * misafire döner.
@@ -1112,8 +1169,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   /**
    * Email + parola ile kayıt olur ve cookie session açar (`POST /v1/auth/sign-up/email`).
    *
-   * **Neden yazıldı:** SPEC-0196 S3/S4 iptal edildi; e-posta/parola seçeneği kullanıcı kararıyla (2026-10-30) oyuncuya
-   * açık kalır ve SDK sunucunun gerçekten sunduğu bu ucu tüketir (CHG-0774).
+   * **Neden yazıldı:** e-posta/parola seçeneği oyuncuya açık kalır ve SDK sunucunun gerçekten sunduğu bu ucu tüketir.
    * **Kullanım:** Parola yalnız istek gövdesine yazılır; state, listener, `BroadcastChannel`, journal ya da hata içine
    * girmez. 403 yalnız CSRF katmanı reddiyse bir kez taze grant ile yeniden gönderilir (kimlik denemesi ikinci kez
    * yapılmaz). Başarıda kayıtlı misafir bootstrap sırrı silinir. Yanıt kaybında kör tekrar yoktur: en çok bir session
@@ -1148,7 +1204,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   /**
    * Email + parola ile giriş yapar ve cookie session açar (`POST /v1/auth/sign-in/email`).
    *
-   * **Neden yazıldı:** `signUpEmail` ile aynı karar (CHG-0774); kayıtlı e-posta hesabıyla dönen oyuncu için giriş kapısı.
+   * **Neden yazıldı:** `signUpEmail` ile aynı karar; kayıtlı e-posta hesabıyla dönen oyuncu için giriş kapısı.
    * **Kullanım:** `signUpEmail` ile aynı kurallar: yanlış parola (CSRF katmanı geçilmiş 403) ikinci kez denenmez,
    * başarıda misafir bootstrap sırrı silinir, `account_banned` `banned` yapar. Parolası doğru banlı hesap dışında
    * ret ayrımı sızmaz (düz metin 403).
@@ -1174,7 +1230,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * Oturumdaki misafiri aynı PlayerId üzerinde email kimliğine yükseltir (`POST /v1/auth/guest/upgrade/email`).
    *
    * **Neden yazıldı:** Misafir ilerlemesi korunarak kalıcı hesap açılır; sunucu tek transaction'da credential ekler,
-   * oyuncuyu `is_guest = false` yapar, eski session'ları iptal eder ve replacement session verir (CHG-0774).
+   * oyuncuyu `is_guest = false` yapar, eski session'ları iptal eder ve replacement session verir.
    * **Kullanım:** SDK durumu `authenticated` olmalıdır (aksi halde ağsız `CrxError(Auth)`). Parola yalnız gövdeye girer.
    * Başarıda kayıtlı bootstrap sırrı silinir. Sunucunun kesin retleri (400/409/422/429: adres kayıtlı, politika, oran)
    * ve hiç gönderilmeyen istek (CSRF grant hatası, iptal) oturumu düşürmez: durum çağrıdan önceki haline döner
@@ -1268,7 +1324,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    *
    * **Neden yazıldı:** `POST /v1/auth/change-password` başarısında Open Play çağıranınki dahil oyuncunun tüm session
    * ailelerini iptal eder ve session/refresh cookie'lerini siler. SDK dışı ham çağrı, SDK state'ini ölü bir session
-   * ile `authenticated` bırakır ve CSRF reddini "mevcut parola yanlış" ile karıştırır (CHG-0774).
+   * ile `authenticated` bırakır ve CSRF reddini "mevcut parola yanlış" ile karıştırır.
    * **Kullanım:** Yalnız `authenticated` state'te çağrılır; misafir/parolasız hesapta sunucu reddeder. Başarıda `logout`
    * ile aynı geçiş uygulanır (generation +1, `scopeInvalidated` yayını, realtime fence'i, CSRF token temizliği, state
    * `signedOut`); uygulama oyuncuyu yeni parolayla yeniden giriş ekranına götürür. Parolalar yalnız bu isteğin gövdesine
@@ -1304,10 +1360,45 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   }
 
   /**
+   * Oyuncunun kendi hesabını siler; başarıda sunucunun tüm oturumları düşürdüğünü yansıtıp `signedOut` döner.
+   *
+   * **Neden yazıldı:** Mağaza ve gizlilik beklentisi: oyuncu hesabını oyunun içinden silebilmelidir.
+   * `POST /v1/auth/account/delete` başarısında sunucu oyuncunun tüm oturumlarını iptal eder, kimlikleri ayırır, oyuncu
+   * verisini siler ve çerezleri temizler; SDK state'i ölü bir oturumla `authenticated` kalmamalıdır.
+   * **Kullanım:** Yalnız `authenticated` state'te çağrılır. Başarıda `changePassword` ile aynı geçiş uygulanır (generation +1,
+   * `scopeInvalidated`, realtime fence'i, CSRF token temizliği, state `signedOut`); uygulama oyuncuyu giriş ekranına götürür.
+   * Geri alınamaz: arayüz çağrıdan önce açık onay almalıdır. Bağlı kimlikli hesapta giriş 10 dakikadan eskiyse sunucu 403
+   * `recent_sign_in_required` döner ve hiçbir şey silinmez; uygulama oyuncuyu yeniden giriş yaptırıp çağrıyı tekrarlar (state
+   * değişmez). Belirsiz sonuçta kör tekrar ve otomatik probe yoktur; gerçek durumu `restore()` belirler.
+   *
+   * # Parametreler
+   * - `input: DeleteAccountInput` — `{ confirm: "delete_my_account" }`; başka değer ağsız `Contract` hatasıdır.
+   * - `options: SessionOperationOptions` — her HTTP isteği için deadline ve caller iptali.
+   *
+   * # Dönüş
+   * - `SessionState` — her zaman `{ status: "signedOut" }`.
+   *
+   * # Hatalar
+   * Her hata `operation: "delete_account"` taşır.
+   * - `CrxError(Contract)` — `confirm` beklenen değer değil (istek yok).
+   * - `CrxError(Cancelled)` — sinyal çağrıdan önce ya da lock beklenirken iptal edildi (istek yok, state değişmez).
+   * - `CrxError(Http, 403, reason: "recent_sign_in_required")` — yeniden giriş gerekli; hesap silinmedi, state değişmez.
+   * - `CrxError(Http)` — 422, 429 ve diğer 4xx; state değişmez.
+   * - `CrxError(Auth)` — state `authenticated` değil (istek yok), 401 (state `reauthRequired`) ya da iki kez CSRF reddi.
+   * - `CrxError(ScopeChanged)` — istek gönderilmeden önce oturum başka oyuncuya geçmişti.
+   * - `CrxError(UnknownOutcome)` — POST gönderildikten sonra 5xx, yanıt kaybı/timeout ya da 204 olmayan 2xx; hesap silinmiş
+   *   olabilir (`deliveryState: "uncertain"`, state `reauthRequired`).
+   * - `CrxError(Disposed)` — client kapalıysa ya da uçuşta kapatıldıysa.
+   */
+  async deleteAccount(input: DeleteAccountInput, options: SessionOperationOptions = {}): Promise<SessionState> {
+    return this.#labelled(DELETE_ACCOUNT_OPERATION, () => this.#deleteAccount(input, options));
+  }
+
+  /**
    * Parola sıfırlama bağlantısı ister (`POST /v1/auth/forgot-password`).
    *
-   * **Neden yazıldı:** Parolasını unutan oyuncunun oturumu yoktur; sunucu SPEC-0049'a göre hesabın varlığını sızdırmayan
-   * sabit bir 200 verir (CHG-0774).
+   * **Neden yazıldı:** Parolasını unutan oyuncunun oturumu yoktur; sunucu hesabın varlığını sızdırmayan
+   * sabit bir 200 verir.
    * **Kullanım:** Oturum gerekmez ve oturum durumu değişmez. Yanıt gövdesizdir. 403 yalnız CSRF katmanı reddiyse bir kez
    * taze grant ile yeniden gönderilir. Yanıt kaybında kör tekrar yoktur (`UnknownOutcome`); bağlantı e-postayla gelir.
    *
@@ -1338,7 +1429,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * E-postadaki token ile yeni parola yazar (`POST /v1/auth/reset-password`).
    *
    * **Neden yazıldı:** Parola sıfırlama akışının ikinci yarısı; token tek kullanımlıktır ve başarıda sunucu o oyuncunun
-   * TÜM oturumlarını iptal eder (CHG-0774).
+   * TÜM oturumlarını iptal eder.
    * **Kullanım:** Oturum gerekmez. SDK oturum durumunu değiştirmez: sıfırlanan hesap bu istemcinin oturumundaki oyuncu
    * olabilir de olmayabilir de; gerçek durumu `restore()` belirler. Token ve parola yalnız gövdeye girer (URL'ye, state'e,
    * hataya, günlüğe girmez). Politika reddi (400) token'ı yakmaz; aynı bağlantı yeniden denenebilir. CSRF katmanı geçilmiş
@@ -1668,8 +1759,68 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     return ended;
   }
 
+  async #deleteAccount(input: DeleteAccountInput, options: SessionOperationOptions): Promise<SessionState> {
+    this.#assertAlive();
+    const confirm = (input as { readonly confirm?: unknown } | null | undefined)?.confirm;
+    if (confirm !== "delete_my_account") throw contract();
+    if (options?.signal?.aborted) throw new CrxError(ErrorKind.Cancelled);
+    const owner = this.#requireAuthenticated();
+    let ended: SessionState | undefined;
+    // True only once the current attempt's POST is handed to `#request`, which reaches `fetch` without awaiting.
+    let sent = false;
+    let result: HttpResult;
+    try {
+      result = await this.#mutation(
+        DELETE_ACCOUNT_PATH,
+        { confirm },
+        options,
+        {},
+        "POST",
+        {
+          beforeAttempt: () => { sent = false; this.#assertSamePlayer(owner.playerId); },
+          beforeSend: () => {
+            if (options?.signal?.aborted) throw new CrxError(ErrorKind.Cancelled);
+            sent = true;
+          },
+          // Every session of this player is gone once the server answers 204. Publish that
+          // before the origin lock is released so no queued mutation runs on the dead session.
+          afterResponse: (response) => {
+            if (response.status !== 204 || this.#disposed) return;
+            ended = this.#endAllSessions();
+            // The deleted player's guest capability is dead: the next signInGuest mints a fresh secret and a new player.
+            void this.#guestBootstrap.clear();
+          },
+          retryOnlyCsrfRejected: true,
+        },
+      );
+    } catch (error: unknown) {
+      if (this.#disposed) throw disposed();
+      const safe = normalizePlayerError(error);
+      if (safe.kind === ErrorKind.ScopeChanged || safe.kind === ErrorKind.Disposed) throw safe;
+      // Nothing left the client (cancelled in the lock queue or the CSRF grant failed): the account is untouched.
+      if (!sent) throw safe;
+      if (safe.status === 403 && ENDPOINT_REJECTIONS.has(safe) && !isAccountBanned(safe) && safe.code === RECENT_SIGN_IN_REQUIRED) {
+        // CSRF accepted the request and the session is valid: the handler asks for a fresh sign-in. Nothing was deleted.
+        throw new CrxError(ErrorKind.Http, 403, safe.attempts, { code: RECENT_SIGN_IN_REQUIRED, reason: RECENT_SIGN_IN_REQUIRED });
+      }
+      if (safe.status !== null && safe.status >= 400 && safe.status <= 499) {
+        if (safe.status === 401) this.#markReauthRequired(owner);
+        throw safe;
+      }
+      // 5xx, transport loss or an unreadable reply: the deletion may have committed.
+      this.#markReauthRequired(owner, false);
+      throw new CrxError(ErrorKind.UnknownOutcome, safe.status, safe.attempts, { deliveryState: "uncertain" });
+    }
+    if (this.#disposed) throw disposed();
+    if (result.status !== 204 || ended === undefined) {
+      this.#markReauthRequired(owner, false);
+      throw new CrxError(ErrorKind.UnknownOutcome, result.status, 0, { deliveryState: "uncertain" });
+    }
+    return ended;
+  }
+
   /**
-   * OAuth giriş akışını başlatır ve dönen `state`'i bu tarayıcıya bağlar (SPEC-0196 G10).
+   * OAuth giriş akışını başlatır ve dönen `state`'i bu tarayıcıya bağlar.
    *
    * **Neden yazıldı:** Giriş niyetinde sunucu `state`'i yalnız bir kez tüketir ama başlatan tarayıcıyı
    * bilmez; `{state, provider, intent: signin, startedAt}` kaydı `sessionStorage`'a yazılmadan
@@ -1827,7 +1978,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * **Kullanım:** Uygulamanın callback route'u `code` ve `state` değerlerini
    * aldıktan sonra, akışı başlatan **aynı sekmede** çağırır; nonce/PKCE ve replay kontrolü
    * backend'e aittir. Ağdan önce `provider`/`state`, `startOAuth`/`linkOAuth`/`startIdentityTransfer`'in
-   * yazdığı `sessionStorage` kaydıyla eşleştirilir (SPEC-0196 G10): kayıt yok, 10 dakikadan eski,
+   * yazdığı `sessionStorage` kaydıyla eşleştirilir: kayıt yok, 10 dakikadan eski,
    * bozuk ya da farklıysa veya depo erişilemezse `CrxError` fırlatılır, **ağ isteği gönderilmez ve
    * oturum durumu değişmez**. Eşleşen kayıt ağ isteğinden ÖNCE silinir (tek kullanım): aynı çağrının
    * tekrarı yerelde reddedilir. Eşleşmeyen çağrı gerçek kaydı silmez. Callback yanıtı
@@ -2144,10 +2295,10 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    * **Neden yazıldı:** Strict CSRF her başarılı mutation'da token'ı döndürür. Başka
    * sekme veya yanıtı kaybolan bir mutation token'ı eskitmişse sunucu 403 döner ve
    * isteği uygulamaz; auth refresh dahil her mutation tek bir taze-token denemesiyle
-   * kurtulur (TD-42/TD-43). İkinci 403 gerçek yetki reddidir ve çağırana iletilir.
+   * kurtulur. İkinci 403 gerçek yetki reddidir ve çağırana iletilir.
    * Yeniden denemede token temizlenir, taze grant (`GET /v1/auth/csrf`, tek kullanımlık değildir)
    * alınır ve istek **aynı** kilit bölümünde gönderilir; grant ile yeniden gönderim arasında başka sekme
-   * kendi grant'ini alıp tek CSRF çerezini değiştiremez (SPEC-0147 inceleme bulgusu). Yanıtı kaybolan
+   * kendi grant'ini alıp tek CSRF çerezini değiştiremez. Yanıtı kaybolan
    * bir command'ın yeniden denemesi aynı idempotency key ile yapılır; business mutation körlemesine
    * yeniden çalıştırılmaz.
    *
@@ -2208,7 +2359,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    *
    * **Neden yazıldı:** Ticket isteği kilit dışında token okuyunca eşzamanlı bir mutation ile aynı tek
    * kullanımlık token'ı harcıyor, kaybettiği 403'ü oturum reddi sayıp oyuncuyu `reauthRequired`'a
-   * düşürüyordu (SPEC-0147 D1). Ticket burada `#mutation` ile aynı origin kilidini alır ve dönen token kilit
+   * düşürüyordu. Ticket burada `#mutation` ile aynı origin kilidini alır ve dönen token kilit
    * bırakılmadan benimsenir; böylece arkadaki istek her zaman taze token görür.
    * **Kullanım:** Yalnız realtime client'ı `csrfExchange` kancasıyla çağırır. 403'te token temizlenir,
    * taze grant alınır ve istek **aynı** kilit bölümünde tam bir kez yeniden gönderilir: grant ile yeniden
@@ -2511,7 +2662,7 @@ const ENDPOINT_REJECTIONS = new WeakSet<CrxError>();
  *
  * **Neden yazıldı:** Misafir sırrını edinirken depo beklemesi (`GuestBootstrapVault`) çağrının
  * `timeoutMs` ve `signal` değerini yok saymamalıdır: çözülmeyen bir özel depo `signInGuest`'i
- * kilitlememeli, iptal ve süre dolumu beklemeyi hemen bitirmelidir (SPEC-0159 K8g).
+ * kilitlememeli, iptal ve süre dolumu beklemeyi hemen bitirmelidir.
  * **Kullanım:** Yalnız henüz ağa istek gitmeden önceki yerel beklemeler için; iş reddedilirse ya da
  * sonradan biterse sonucu atılır, unhandled rejection oluşmaz.
  *
@@ -2571,7 +2722,7 @@ function isEndpointGuestRejection(error: unknown): boolean {
     ENDPOINT_REJECTIONS.has(error) && !isAccountBanned(error);
 }
 
-/** Hatanın sunucunun banlı hesap reddi olup olmadığını (`Auth` + `account_banned`) söyler (SPEC-0159 K9h). */
+/** Hatanın sunucunun banlı hesap reddi olup olmadığını (`Auth` + `account_banned`) söyler. */
 function isAccountBanned(error: CrxError): boolean {
   return error.kind === ErrorKind.Auth && error.code === ACCOUNT_BANNED_CODE;
 }
@@ -2650,7 +2801,7 @@ function decodeIdentities(value: JsonValue | null): PlayerIdentities {
 }
 
 /**
- * Oturum okumasındaki isteğe bağlı profil metnini sınırlı-metin kuralıyla doğrular (SPEC-0147 D3).
+ * Oturum okumasındaki isteğe bağlı profil metnini sınırlı-metin kuralıyla doğrular.
  *
  * **Neden yazıldı:** `displayName`/`email` yalnız gösterim verisidir; bozuk bir değer oturumu
  * düşürmemeli, yalnız yok sayılmalıdır. Sınırlar kayıt/giriş girdisinin sınırlarıyla aynıdır
@@ -2827,7 +2978,7 @@ interface CsrfChannelPort {
  *
  * **Neden yazıldı:** Aynı origin'in sekmeleri aynı CSRF çerezini paylaşır; strict
  * rotasyonda her sekme kendi bellek token'ını tutarsa diğerinin sonraki mutation'ı
- * 403 alır (TD-42). Kanal adı origin + environment'a bağlıdır; token kalıcı
+ * 403 alır. Kanal adı origin + environment'a bağlıdır; token kalıcı
  * depolamaya yazılmaz.
  *
  * # Parametreler

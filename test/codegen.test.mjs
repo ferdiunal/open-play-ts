@@ -245,3 +245,35 @@ test('SPEC-0225 T14: deprecated işlem üyesine @deprecated JSDoc yazılır; iş
   const docLine=hostileSource.split('\n').find((line)=>line.includes('@deprecated'));
   assert.equal(docLine.indexOf('*/'),docLine.length-2,'yorum satırın sonunda kapanır, ortada değil');
 });
+
+test('generated imports use the published package name by default and honour --package-name',async()=>{
+  const { PUBLISHED_PACKAGE_NAME } = await import('../dist/package-name.js');
+  assert.equal(PUBLISHED_PACKAGE_NAME,'@ferdiunal/open-play-ts');
+  const plugin=generatePluginBinding({artifactJson:JSON.stringify(pluginArtifact()),expectedSchemaSha256:pluginHash}).source;
+  assert.match(plugin,/from "@ferdiunal\/open-play-ts\/player";/);
+  assert.ok(!plugin.includes('@open-play/sdk'));
+  const types=generateTypes(opts()).source;
+  assert.match(types,/from "@ferdiunal\/open-play-ts";/);
+  assert.ok(!types.includes('@open-play/sdk'));
+  const custom=generatePluginBinding({artifactJson:JSON.stringify(pluginArtifact()),expectedSchemaSha256:pluginHash,packageName:'@acme/sdk'}).source;
+  assert.match(custom,/from "@acme\/sdk\/player";/);
+  assert.ok(!custom.includes('@ferdiunal'));
+  assert.match(generateTypes({...opts(),packageName:'my-sdk'}).source,/from "my-sdk";/);
+  for(const bad of ['','@x','a b','"; evil','../x','@A/B','x'.repeat(215)]){
+    assert.throws(()=>generatePluginBinding({artifactJson:JSON.stringify(pluginArtifact()),expectedSchemaSha256:pluginHash,packageName:bad}),error=>error instanceof CrxError&&error.kind===ErrorKind.Codegen);
+    assert.throws(()=>generateTypes({...opts(),packageName:bad}),error=>error instanceof CrxError&&error.kind===ErrorKind.Codegen);
+  }
+  const dir=await mkdtemp(join(tmpdir(),'crx-pkgname-'));
+  try {
+    const input=join(dir,'artifact.json');const output=join(dir,'arena.ts');
+    await writeFile(input,JSON.stringify(pluginArtifact()));
+    const cli=new URL('../dist/cli.js',import.meta.url).pathname;
+    const run=(args)=>spawnSync(process.execPath,[cli,...args],{encoding:'utf8',timeout:10000});
+    const base=['plugins','generate','--input',input,'--schema-sha256',pluginHash,'--output',output];
+    assert.equal(run([...base,'--package-name','@acme/sdk']).status,0);
+    assert.match(await readFile(output,'utf8'),/from "@acme\/sdk\/player";/);
+    assert.equal(run([...base,'--package-name','@acme/sdk','--check']).status,0);
+    assert.notEqual(run([...base,'--check']).status,0);
+    assert.notEqual(run(['plugins','generate','--input',input,'--package-name','@acme/sdk','--output',join(dir,'x.ts'),'--check']).status,0);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});

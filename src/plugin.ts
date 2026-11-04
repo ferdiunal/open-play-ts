@@ -40,13 +40,13 @@ export type PluginInterestPolicy = "player_self" | "authorized_room" | "authoriz
 export type PluginSequencePolicy = "strict" | "latest";
 
 /**
- * Realtime state anahtarını neyin canlı tuttuğu (SPEC-0148 K20). Rust `RealtimeStateKeepalive` serde tel adlarıdır:
+ * Realtime state anahtarını neyin canlı tuttuğu. Rust `RealtimeStateKeepalive` serde tel adlarıdır:
  * `input_only` (varsayılan; state yalnız kabul edilen girdiyle tazelenir) ve `lease_heartbeat` (sunucunun lease
  * heartbeat'i state'i de saklama süresine tazeler; yalnız state'i olan modülde geçerlidir).
  */
 export type PluginStateKeepalive = "input_only" | "lease_heartbeat";
 
-/** Host'un state saklama tavanı (ms; Rust `MAX_REALTIME_STATE_RETENTION_MS`, SPEC-0148 K20). */
+/** Host'un state saklama tavanı (ms; Rust `MAX_REALTIME_STATE_RETENTION_MS`). */
 const MAX_STATE_RETENTION_MS = 15 * 60 * 1_000;
 
 /** JSON Schema'nın SDK tarafından fail-closed kabul edilen alt kümesi. */
@@ -63,7 +63,7 @@ export type PluginSchema =
   | { readonly oneOf: readonly PluginSchema[]; readonly discriminator?: { readonly propertyName: string } };
 
 /**
- * Kullanımdan kalkan (deprecated) operasyon işareti (SPEC-0225 K8).
+ * Kullanımdan kalkan (deprecated) operasyon işareti.
  *
  * Artifact'ta yalnız kalkan işlemde bulunur; yoksa alan hiç yazılmaz. Üreteç bunu bağlamadaki üyeye
  * `@deprecated` JSDoc'u olarak yansıtır.
@@ -115,7 +115,7 @@ export interface PluginOperationDefinition {
   readonly receiptRetentionSeconds?: number;
   /** Durable command için aynı logical key ile replay zorunluluğu. */
   readonly idempotencyRequired: boolean;
-  /** Operasyon kullanımdan kalkıyorsa işaret; yoksa alan yoktur (SPEC-0225 K8). */
+  /** Operasyon kullanımdan kalkıyorsa işaret; yoksa alan yoktur. */
   readonly deprecated?: PluginDeprecation;
   /**
    * Operasyonun anonymous, player veya trusted developer-server erişim sınıfı.
@@ -164,10 +164,10 @@ export interface PluginModuleDefinition {
   readonly stateTtlMs: number;
   /** Input sequence kabul politikası. */
   readonly sequencePolicy: PluginSequencePolicy;
-  /** State'i neyin canlı tuttuğu (SPEC-0148 K20); yoksa `input_only`. Rust varsayılanı artefakta yazmaz. */
+  /** State'i neyin canlı tuttuğu; yoksa `input_only`. Rust varsayılanı artefakta yazmaz. */
   readonly stateKeepalive?: PluginStateKeepalive;
   /**
-   * Bağlantı kapandıktan sonra state'in saklandığı süre (ms, SPEC-0148 K20); yoksa state `stateTtlMs` kadar yaşar.
+   * Bağlantı kapandıktan sonra state'in saklandığı süre (ms); yoksa state `stateTtlMs` kadar yaşar.
    * Sınır: `stateTtlMs ≤ değer ≤ 900 000`. Lease ve üyelik TTL'i değişmez.
    */
   readonly stateRetentionMs?: number;
@@ -1442,7 +1442,7 @@ function validateModule(pluginId: string, module: PluginModuleDefinition, schema
 }
 
 /**
- * Rust `RealtimeModuleDescriptor::validate_state_keepalive` kuralının SDK eşi (SPEC-0148 K20).
+ * Rust `RealtimeModuleDescriptor::validate_state_keepalive` kuralının SDK eşi.
  * @throws CrxError(Codegen) Bilinmeyen keep-alive, tamsayı olmayan ya da `stateTtlMs..=900 000` dışı saklama veya
  * state mesajı olmayan modülde `lease_heartbeat`.
  */

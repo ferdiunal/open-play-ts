@@ -23,7 +23,7 @@ async function bundle() {
     format: 'esm',
     platform: 'browser',
     logLevel: 'silent',
-    alias: { '@open-play/sdk': resolve(root, 'src/index.ts') },
+    alias: { '@open-play/sdk': resolve(root, 'src/index.ts'), '@ferdiunal/open-play-ts': resolve(root, 'src/index.ts') },
     external: ['three', 'three/addons/*'],
   });
 }

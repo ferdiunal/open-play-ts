@@ -1,6 +1,6 @@
 # Open Play TypeScript SDK — v0 + SPEC-0054
 
-**Durum:** SPEC-0015'in v0 REST yüzeyi korunuyor; SPEC-0054 S1–S5 çekirdeği (player cookie/session, plugin codegen ve typed binding, command journal, browser adapter, authenticated generic realtime), generic public-query/`GameClient` composition yüzeyi ve backend'den bağımsız paket kalite kapıları uygulandı. Oyuncu misafir, e-posta + parola (kayıt, giriş, misafir terfisi, parola değiştirme, parola sıfırlama) ya da Google OAuth ile girer (SPEC-0196 S3/S4 iptal edildi; e-posta/parola kullanıcı kararıyla korunur, CHG-0774): authorize başlangıcı (giriş, bağlama), `sessionStorage` ile tarayıcıya bağlı callback tamamlama ve `listIdentities` typed olarak hazırdır; provider doğrulaması, nonce/PKCE ve gerçek session kanıtı backend'e aittir. Gerçek izole backend/browser kanıtı ve P0 spec kapanışı hâlâ açık. Paket `private: true`; registry yayını/lisans kararı yok. C#/Unity uygulanmadı ve açık backlog olarak kalır.
+**Durum:** SPEC-0015'in v0 REST yüzeyi korunuyor; SPEC-0054 S1–S5 çekirdeği (player cookie/session, plugin codegen ve typed binding, command journal, browser adapter, authenticated generic realtime), generic public-query/`GameClient` composition yüzeyi ve backend'den bağımsız paket kalite kapıları uygulandı. Oyuncu misafir, e-posta + parola (kayıt, giriş, misafir terfisi, parola değiştirme, parola sıfırlama) ya da Google OAuth ile girer (SPEC-0196 S3/S4 iptal edildi; e-posta/parola kullanıcı kararıyla korunur, CHG-0774): authorize başlangıcı (giriş, bağlama), `sessionStorage` ile tarayıcıya bağlı callback tamamlama ve `listIdentities` typed olarak hazırdır; provider doğrulaması, nonce/PKCE ve gerçek session kanıtı backend'e aittir. Gerçek izole backend/browser kanıtı ve P0 spec kapanışı hâlâ açık. Paket GitHub Packages'ta `@ferdiunal/open-play-ts` adıyla yayımlıdır (0.1.16). C#/Unity uygulanmadı ve açık backlog olarak kalır.
 
 ## Gereksinimler ve yerel geliştirme
 
@@ -224,6 +224,7 @@ SPEC-0196 S3/S4 iptal edildi: kullanıcı kararıyla (2026-10-30) e-posta/parola
 | `signInEmail({ email, password })` | `POST /v1/auth/sign-in/email` | gerekmez | `authenticated` |
 | `upgradeGuest({ email, password, displayName })` | `POST /v1/auth/guest/upgrade/email` | `authenticated` (misafir) | aynı `playerId`, yeni `sessionId`, `isGuest: false` |
 | `changePassword({ currentPassword, newPassword })` | `POST /v1/auth/change-password` | `authenticated` | `signedOut` (sunucu TÜM oturumları düşürür) |
+| `deleteAccount({ confirm: 'delete_my_account' })` | `POST /v1/auth/account/delete` | `authenticated` | `signedOut` (hesap silindi, geri alınamaz; bağlı kimlikli hesapta giriş 10 dakikadan eskiyse `CrxError(Http, 403, reason: 'recent_sign_in_required')`, durum değişmez) |
 | `requestPasswordReset({ email })` | `POST /v1/auth/forgot-password` | gerekmez | `void`; hesabın varlığı sızmaz |
 | `resetPassword({ token, newPassword })` | `POST /v1/auth/reset-password` | gerekmez | `void`; tek kullanımlık token, tüm oturumlar düşer |
 
@@ -579,3 +580,5 @@ Paket sürümü `package.json` içindeki semantik sürümdür. Release tag'i ayn
 ```bash
 gh release create v0.1.14 --repo ferdiunal/open-play-ts --target main --generate-notes
 ```
+
+**API başvurusu:** https://open-play.b4klabs.dev/docs/sdk/typescript/ (kaynak yorumlardan üretilir).

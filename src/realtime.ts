@@ -4,7 +4,7 @@
  * **Neden var:** Authenticated ticket, socket protocol fazı, subscription grant,
  * strict input, latest-state ve best-effort signal birbirinden farklı teslim
  * sözleşmeleridir; oyunların her biri kendi reconnect/retry döngüsünü yazmamalıdır.
- * **Kapsam:** SPEC-0053 protocol major 1 frame'leri, first-frame authentication,
+ * **Kapsam:** protocol major 1 frame'leri, first-frame authentication,
  * bounded reconnect/heartbeat/backpressure, typed module payload doğrulaması,
  * snapshot revision/stream epoch ve lifecycle fence'leri. Oyun kuralları,
  * prediction ve UI projection bu modülün dışındadır.
@@ -84,7 +84,7 @@ export interface RealtimeState {
 }
 
 /**
- * Son soket kapanışının güvenli özeti (SPEC-0373). Uygulama `recovering`'e geçişte bunu kaydeder ve soketin NEDEN düştüğünü
+ * Son soket kapanışının güvenli özeti. Uygulama `recovering`'e geçişte bunu kaydeder ve soketin NEDEN düştüğünü
  * (ağ 1006, sunucu 1011/1012, kendi protokol kapatmamız) ayırt eder. Ham event ve ticket taşımaz.
  */
 export interface RealtimeCloseInfo {
@@ -99,7 +99,7 @@ export interface RealtimeCloseInfo {
 }
 
 /**
- * Sunucunun AFK (boşta) kesmesinin WebSocket kapanış kodu (Open Play SPEC-0181 K5; Rust `RealtimeCloseReason::IdleTimeout::code`).
+ * Sunucunun AFK (boşta) kesmesinin WebSocket kapanış kodu (Rust `RealtimeCloseReason::IdleTimeout::code`).
  * Tipli bir `Error` çerçevesi DEĞİLDİR: 0.1.11 ve öncesi bilinmeyen hata kodunda terminal `upgradeRequired`'a düşerdi; kapanış kodu
  * eski istemci için sıradan bir soket düşmesidir (yeniden bağlanır).
  */
@@ -218,7 +218,7 @@ export interface RealtimeCsrfResponse {
 
 /**
  * Ticket isteğini oyuncu client'ının strict CSRF mutation şeridinde (lane) çalıştıran kanca
- * (SPEC-0370, Open Play SPEC-0147 D1).
+ *.
  *
  * **Neden yazıldı:** Strict CSRF token'ı tek kullanımlıktır. Ticket isteği token'ı şerit kilidi
  * dışında okursa eşzamanlı bir mutation ile aynı token'ı harcar, kaybeden 403 alır ve bu 403
@@ -279,25 +279,25 @@ export interface RealtimeClientOptions {
   readonly getCsrfToken?: () => Promise<string | undefined>;
   /**
    * Bağımsız kullanımda ticket 403'ü sonrası stale grant'i yeniler; aynı ticket isteği yalnız bir kez
-   * tekrar edilir (SPEC-0362, kilitsiz). `csrfExchange` verilirse kullanılmaz.
+   * tekrar edilir (kilitsiz). `csrfExchange` verilirse kullanılmaz.
    */
   readonly refreshCsrfToken?: () => Promise<string | undefined>;
   /** HTTP response'tan dönen rotate edilmiş CSRF token'ı geri verir; `csrfExchange` verilirse kullanılmaz. */
   readonly onCsrfToken?: (token: string) => void;
   /**
-   * Ticket isteğini çağıranın CSRF mutation şeridinde çalıştıran kanca (SPEC-0370); verilirse
+   * Ticket isteğini çağıranın CSRF mutation şeridinde çalıştıran kanca; verilirse
    * `getCsrfToken`/`refreshCsrfToken`/`onCsrfToken` yerine kullanılır. `PlayerClient` bunu kendisi bağlar.
    */
   readonly csrfExchange?: RealtimeCsrfExchange;
   /** Host auth rejection'ı session façade'ına bildirir. */
   readonly onAuthFailure?: () => void;
   /**
-   * Sunucu soketi AFK (boşta) kesmesiyle kapattığında bir kez çağrılır (SPEC-0181 K9): `4100` / `idle_timeout`. İstemci `idleClosed`
+   * Sunucu soketi AFK (boşta) kesmesiyle kapattığında bir kez çağrılır: `4100` / `idle_timeout`. İstemci `idleClosed`
    * durumuna geçer ve OTOMATİK yeniden bağlanmaz; uygulama "Devam et" gösterip kullanıcı onayında `connect()` çağırır (abonelikler
    * cursor'larıyla kurtarılır). Hata fırlatan geri çağrı yutulur. Durum yoklayan uygulama `state.status === "idleClosed"` ve
    * `lastClose` (`isIdleClose`) ile aynı bilgiyi okur.
    *
-   * **Park durumu bu geri çağrıya bağlıdır (opt-in, SPEC-0181 inceleme F3):** geri çağrı VERİLMEZSE `4100` kapanışı sıradan bir soket
+   * **Park durumu bu geri çağrıya bağlıdır (opt-in):** geri çağrı VERİLMEZSE `4100` kapanışı sıradan bir soket
    * düşmesi gibi işlenir (`backoff`, SDK kendisi yeniden bağlanır; `lastClose` yine kaydedilir). Terminal durumu ele almayan bir
    * tüketici sürüm yükseltince sessizce takılı kalmasın diye böyledir; yalnız durumu yoklayan uygulama da boş bir işlev verebilir.
    */
@@ -317,7 +317,7 @@ export interface RealtimeClientOptions {
   /**
    * Yeniden bağlanma merdiveninin ilk gecikmesi (ms); `n`. deneme `min(reconnectBaseMs · 2^(n−1), 30 000)` + [0, base) jitter.
    * Varsayılan 1000 (eski davranış). 100..10 000; dışı `Configuration`. Oyunlar (20 Hz street) ilk denemeyi 250 ms'e çeker:
-   * tek soket düşmesi 1–2 s yerine ~0,3 s, üç deneme 7–14 s yerine ~2–4 s sürer (SPEC-0373).
+   * tek soket düşmesi 1–2 s yerine ~0,3 s, üç deneme 7–14 s yerine ~2–4 s sürer.
    */
   readonly reconnectBaseMs?: number;
   /** Heartbeat aralığı; default 15 saniye. */
@@ -333,7 +333,7 @@ export interface RealtimeClientOptions {
   /**
    * Subscription başına ACK beklemeden uçuşta tutulabilecek strict input sayısı (pipelining penceresi).
    *
-   * Tamsayı 1..8, varsayılan 4 (Open Play SPEC-0146 D1: 150 ms RTT'de 20 Hz için en az 3, jitter payıyla 4).
+   * Tamsayı 1..8, varsayılan 4 (150 ms RTT'de 20 Hz için en az 3, jitter payıyla 4).
    * Etkin derinlik `min(maxPendingInputs, descriptor.burst ?? maxPendingInputs)`'tur. Pencere doluysa
    * `input.send` sıra numarası harcamadan `Backpressure` ile reddeder; soket tamponu dolu `Backpressure`,
    * frame boyutu `Contract` ve soket gönderim hatası da sırayı ve bucket token'ını geri verir. `1`, eski
@@ -643,7 +643,7 @@ const MESSAGE = /^[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)*$/;
 const SAFE_TICKET = /^[\x21-\x7e]{1,4096}$/;
 const MAX_I64 = (1n << 63n) - 1n;
 /**
- * Strict stream pipelining penceresinin varsayılanı (Open Play SPEC-0146 D1). Sunucu bir bağlantının
+ * Strict stream pipelining penceresinin varsayılanı. Sunucu bir bağlantının
  * frame'lerini sırayla işler ve Lua strict kontrolü `inputSeq == son + 1` ister; ACK beklemeden
  * gönderilen input'lar bu yüzden sırayla uygulanır. P0'daki "ACK gelmeden ikinci input yok" kuralı
  * yüksek RTT'de input hızını `1/RTT`'ye düşürüyordu.
@@ -657,7 +657,7 @@ const MAX_COMMAND_TOMBSTONES = 256;
 const COMMAND_TOMBSTONE_TTL_MS = 60_000;
 /** Leave edilmiş/yeniden join'de değişmiş subscription id'lerinin bounded kapasitesi. */
 const MAX_SUBSCRIPTION_TOMBSTONES = 64;
-/** Terk edilmiş subscription'a gelen geç frame'i sessizce düşürme penceresi (TD-24). */
+/** Terk edilmiş subscription'a gelen geç frame'i sessizce düşürme penceresi. */
 const SUBSCRIPTION_TOMBSTONE_TTL_MS = 30_000;
 
 function configuration(): CrxError { return new CrxError(ErrorKind.Configuration); }
@@ -665,13 +665,13 @@ function contract(): CrxError { return new CrxError(ErrorKind.Contract); }
 function realtimeError(status: number | null = null, operation?: string): CrxError {
   return new CrxError(ErrorKind.Realtime, status, 0, operation === undefined ? {} : { operation });
 }
-/** Kapanış sebebini kontrol karakterlerinden arındırıp 120 karaktere kırpar; boşsa null (SPEC-0373). */
+/** Kapanış sebebini kontrol karakterlerinden arındırıp 120 karaktere kırpar; boşsa null. */
 function safeCloseReason(reason: unknown): string | null {
   if (typeof reason !== "string" || reason.length === 0) return null;
   const clean = reason.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 120);
   return clean.length === 0 ? null : clean;
 }
-/** Native `CloseEvent`'ten (ya da sahte soketin `{ code, reason }`'ından) güvenli kapanış özeti (SPEC-0373). */
+/** Native `CloseEvent`'ten (ya da sahte soketin `{ code, reason }`'ından) güvenli kapanış özeti. */
 function closeInfo(event: unknown): RealtimeCloseInfo {
   const record = typeof event === "object" && event !== null ? (event as { code?: unknown; reason?: unknown; wasClean?: unknown }) : {};
   const code = typeof record.code === "number" && Number.isInteger(record.code) && record.code >= 1000 && record.code <= 4999 ? record.code : null;
@@ -734,8 +734,8 @@ function asWireCounter(value: unknown, name: "session epoch" | "stream epoch" | 
 /**
  * Opsiyonel wire sayacını okur; `null` alanın yokluğu sayılır.
  *
- * **Neden yazıldı:** CHG-0461 öncesi host'lar opsiyonel alanı `null` yazıyordu; bu
- * değer protokol hatasına dönüşüp soketi düşürüyordu (TD-41). Zorunlu sayaçlar
+ * **Neden yazıldı:** eski host'lar opsiyonel alanı `null` yazıyordu; bu
+ * değer protokol hatasına dönüşüp soketi düşürüyordu. Zorunlu sayaçlar
  * `asWireCounter` ile `null`'ı reddetmeye devam eder.
  *
  * # Parametreler
@@ -1117,7 +1117,7 @@ export class RealtimeClient implements RealtimeConnection {
 
   /** Current state machine state; returned object immutable'dir. */
   get state(): RealtimeState { return { ...this.#state }; }
-  /** Son soket kapanışının güvenli özeti; hiç kapanmadıysa null (SPEC-0373). */
+  /** Son soket kapanışının güvenli özeti; hiç kapanmadıysa null. */
   get lastClose(): RealtimeCloseInfo | null { return this.#lastClose; }
 
   /** Socket hazırsa aynı promise'i paylaşarak authenticated connection döndürür. */
@@ -1308,7 +1308,7 @@ export class RealtimeClient implements RealtimeConnection {
    *
    * **Neden yazıldı:** Ticket isteği strict CSRF token'ı harcar. `csrfExchange` varsa istek çağıranın
    * mutation şeridinde (kilit + rotate benimseme + tek 403 yeniden denemesi) gönderilir; yoksa
-   * bağımsız kullanımın `getCsrfToken`/`refreshCsrfToken`/`onCsrfToken` yolu korunur (SPEC-0370).
+   * bağımsız kullanımın `getCsrfToken`/`refreshCsrfToken`/`onCsrfToken` yolu korunur.
    * **Kullanım:** Yalnız `#connectOnce` çağırır; `authTimeoutMs` deadline'ı şerit beklemesi, grant
    * alma ve yeniden deneme dahil tüm alışverişi sınırlar. Deadline dolduktan sonra şerit açılsa da
    * ticket isteği ağa çıkmaz.
@@ -2110,9 +2110,9 @@ export class RealtimeClient implements RealtimeConnection {
    * Sözleşme dışı frame sonrası bağlantıyı terminal `upgradeRequired`'a alır.
    *
    * **Neden yazıldı:** Soket kapanıp subscription'lar `live` görünürse consumer
-   * input'ları reddedilen ölü bir bağlantıda kalır (TD-24). Tüm subscription'lar
+   * input'ları reddedilen ölü bir bağlantıda kalır. Tüm subscription'lar
    * stale olur ve soket tarayıcının kabul ettiği `4002` koduyla kapanır; `1002`
-   * tarayıcıda `InvalidAccessError` fırlatıp soketi zombi bırakıyordu (TD-33).
+   * tarayıcıda `InvalidAccessError` fırlatıp soketi zombi bırakıyordu.
    *
    * # Parametreler
    * - `error: CrxError` — frame işlenirken oluşan güvenli hata.
@@ -2383,7 +2383,7 @@ class RealtimeSubscriptionImpl {
   /** Internal input seq; caller seq'i değiştiremez. */
   nextInputSequence(): InputSeq { this.#inputSeq++; return asInputSeq(this.#inputSeq); }
   /**
-   * Sokete hiç verilmemiş bir input'un sıra numarasını geri alır (Open Play TD-84).
+   * Sokete hiç verilmemiş bir input'un sıra numarasını geri alır.
    *
    * **Neden yazıldı:** Gönderim kapısından sonraki yerel hata (frame boyutu `Contract`, `#sendFrame` tampon
    * `Backpressure`/soket hatası) sırayı harcarsa sunucu o sırayı hiç görmez; sonraki input boşluk yüzünden
@@ -2396,13 +2396,13 @@ class RealtimeSubscriptionImpl {
    */
   rewindInputSequence(seq: InputSeq): void { if (this.#inputSeq === seq) this.#inputSeq--; }
   /**
-   * Recovery döngüsü sayacı; `markRecovering` ve `markJoined` artırır (Open Play SPEC-0146 D3).
+   * Recovery döngüsü sayacı; `markRecovering` ve `markJoined` artırır.
    * Pending input bu değeri gönderimde saklar; eşleşmeyen ResyncRequired yeni resync başlatmaz.
    */
   get inputEpoch(): number { return this.#inputEpoch; }
 
   /**
-   * İstemci tarafı strict input hız sınırından bir token harcar (Open Play SPEC-0146 D2).
+   * İstemci tarafı strict input hız sınırından bir token harcar.
    *
    * **Neden yazıldı:** Sunucu subscription başına `burst` kapasiteli, `ratePerSecond` dolumlu bir token
    * bucket uygular; pipelining ile dürüst istemci bu sınıra takılırsa ret sıra boşluğu ve resync üretir.
@@ -2427,7 +2427,7 @@ class RealtimeSubscriptionImpl {
     return granted;
   }
   /**
-   * Aynı gönderimde `takeInputToken` ile alınmış token'ı geri koyar (Open Play TD-84).
+   * Aynı gönderimde `takeInputToken` ile alınmış token'ı geri koyar.
    *
    * **Neden yazıldı:** Token alındıktan sonra input yerel bir hatayla sokete hiç verilmezse (codec/frame boyutu
    * `Contract`, `#sendFrame` tampon `Backpressure`/soket hatası) sunucu bucket'ı token harcamamıştır; istemci de

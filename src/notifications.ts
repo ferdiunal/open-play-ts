@@ -1,5 +1,5 @@
 /**
- * Oyuncu bildirimleri (SPEC-0224 S6): cihaz kaydı, tarayıcı web push açma/kapama ve gelen kutusu.
+ * Oyuncu bildirimleri: cihaz kaydı, tarayıcı web push açma/kapama ve gelen kutusu.
  *
  * **Neden var:** Tarayıcı oyunları panelden bağlanan FCM ya da OneSignal ile web push alabilsin; SDK izin, yapılandırma, token ve kayıt
  * sırasını tek yerde (ve hep aynı sırayla) yürütür. Firebase/OneSignal kütüphanesini SDK yüklemez (yeni bağımlılık yok): token'ı oyunun

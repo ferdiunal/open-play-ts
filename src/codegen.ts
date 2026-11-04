@@ -4,12 +4,14 @@ import { decodeModel } from "./codec.js";
 import { canonicalJson, parseJson, LosslessNumber, type JsonValue } from "./json.js";
 import { CrxError, ErrorKind } from "./error.js";
 import type { DefinitionResponse, FieldType } from "./generated/models.js";
+import { assertPackageName, PUBLISHED_PACKAGE_NAME } from "./package-name.js";
 import { createPluginBinding, type PluginArtifact, type PluginOperationDefinition, type PluginSchema } from "./plugin.js";
 /** Local JSON + açık pinler; latest/network çözümü bilinçli yoktur. */
 export interface GenerateTypesOptions {
   /** getDefinition yanıtının kayıpsız JSON kopyası. */ readonly definitionJson: string;
   /** Beklenen i64 sürüm. */ readonly expectedVersion: bigint;
   /** Kanonik resolved-schema SHA-256; zorunludur. */ readonly expectedSchemaSha256: string;
+  /** Package the generated file imports from; defaults to the published package name. */ readonly packageName?: string;
 }
 /** Tip çıktısı ve doğrulanmış pin; dosya yazımı yapmaz. */
 export interface GeneratedTypes {
@@ -55,9 +57,10 @@ export function generateTypes(options: GenerateTypesOptions): GeneratedTypes {
     const definition = decodeModel("DefinitionResponse", options.definitionJson);
     const hash = schemaSha256(definition);
     if (definition.current_version !== options.expectedVersion || hash !== options.expectedSchemaSha256) throw new Error();
+    const pkg = assertPackageName(options.packageName ?? PUBLISHED_PACKAGE_NAME);
     let source = '// crx types generate — SPEC-0015; otomatik üretilmiştir.\n';
     const dynamic = [...Object.values(definition.resolved.attributes), ...Object.values(definition.resolved.resources)].some((field) => ["list", "map", "ref"].includes(field.type));
-    source += dynamic ? 'import type { CharacterState, Command, JsonValue } from "@ferdiunal/open-play-ts";\n' : 'import type { CharacterState, Command } from "@ferdiunal/open-play-ts";\n';
+    source += dynamic ? `import type { CharacterState, Command, JsonValue } from "${pkg}";\n` : `import type { CharacterState, Command } from "${pkg}";\n`;
     source += `export const definitionKey = ${quoted(definition.key)} as const;\nexport const definitionVersion = ${definition.current_version}n;\nexport const resolvedSchemaSha256 = ${quoted(hash)} as const;\n`;
     source += fields("Attributes", definition.resolved.attributes) + fields("Resources", definition.resolved.resources);
     source += '/** CEL derived değerleri: domain sabit noktalı i64. */\nexport interface Derived {\n';
@@ -81,6 +84,8 @@ export interface GeneratePluginOptions {
   readonly artifactJson: string;
   /** Artifact'ın backend tarafından verilen exact schema SHA-256 pin'i. */
   readonly expectedSchemaSha256: string;
+  /** Package the generated binding imports from; defaults to the published package name. */
+  readonly packageName?: string;
 }
 
 /** Plugin codegen sonucu; dosya yazımı CLI'nin create-only katmanındadır. */
@@ -110,7 +115,7 @@ export function generatePluginBinding(options: GeneratePluginOptions): Generated
     const artifact = normalized as unknown as PluginArtifact;
     createPluginBinding(artifact);
     if (artifact.schemaSha256 !== options.expectedSchemaSha256) throw new Error();
-    const source = renderPluginBinding(artifact, normalized);
+    const source = renderPluginBinding(artifact, normalized, assertPackageName(options.packageName ?? PUBLISHED_PACKAGE_NAME));
     return { source, pluginId: artifact.pluginId, schemaSha256: artifact.schemaSha256 };
   } catch { throw new CrxError(ErrorKind.Codegen); }
 }
@@ -170,7 +175,7 @@ function schemaType(schema: PluginSchema, schemaNames: ReadonlyMap<string, strin
 }
 
 /**
- * Kullanımdan kalkan (deprecated) işlem için üyenin önüne yazılan JSDoc satırı (SPEC-0225 K8).
+ * Kullanımdan kalkan (deprecated) işlem için üyenin önüne yazılan JSDoc satırı.
  *
  * **Neden yazıldı:** Üretilen bağlamadaki `queries.x`/`commands.x` çağrısı editörde üstü çizili görünür ve yerine geçen
  * yüzeyi söyler. İşaretsiz işlemde boş metin döner: üretilen kaynak bayt-aynı kalır.
@@ -189,7 +194,7 @@ function deprecatedDoc(operation: PluginOperationDefinition): string {
   return `  /** @deprecated ${replacement} */\n`;
 }
 
-function renderPluginBinding(artifact: PluginArtifact, normalized: JsonValue): string {
+function renderPluginBinding(artifact: PluginArtifact, normalized: JsonValue, packageName: string): string {
   const schemas = artifact.schemas;
   const usedNames = new Set<string>();
   const reserve = (candidate: string): string => {
@@ -223,12 +228,13 @@ function renderPluginBinding(artifact: PluginArtifact, normalized: JsonValue): s
     ...(queryEntries.length === 0 ? [] : ["PluginQueryDefinition"]),
     ...(moduleEntries.length === 0 ? [] : ["TypedPluginModule"]),
   ];
+  const pkg = packageName;
   let source = "// crx plugins generate — SPEC-0054; otomatik üretilmiştir.\n";
-  source += 'import { createPluginBinding } from "@ferdiunal/open-play-ts/player";\n';
-  source += `import type { ${pluginTypeImports.join(", ")} } from "@ferdiunal/open-play-ts/player";\n\n`;
+  source += `import { createPluginBinding } from "${pkg}/player";\n`;
+  source += `import type { ${pluginTypeImports.join(", ")} } from "${pkg}/player";\n\n`;
   const schemaSources = Object.keys(schemas).sort().map((name) => `export type ${lookup(schemaNames, name)} = ${schemaType(schemas[name] as PluginSchema, schemaNames)};\n`);
   if (schemaSources.some((schemaSource) => schemaSource.includes("JsonValue"))) {
-    source = source.replace('import type { PluginBinding as PluginBindingType,', 'import type { JsonValue } from "@ferdiunal/open-play-ts";\nimport type { PluginBinding as PluginBindingType,');
+    source = source.replace('import type { PluginBinding as PluginBindingType,', `import type { JsonValue } from "${pkg}";\nimport type { PluginBinding as PluginBindingType,`);
   }
   source += schemaSources.join("");
   source += "\n";

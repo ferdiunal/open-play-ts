@@ -1,5 +1,5 @@
 /**
- * Oyuncu mağazası (SPEC-0222 T1.8): oyuncunun görebildiği vitrinleri okur ve kendi oturumuyla ürün satın alır.
+ * Oyuncu mağazası: oyuncunun görebildiği vitrinleri okur ve kendi oturumuyla ürün satın alır.
  *
  * **Neden var:** Oyun, mağaza ekranını operatörün panelden yönettiği vitrin ve ürünlerden çizer (görsel, fiyat, stok, rozet, 3D model) ve oyuncunun
  * satın almasını tek çağrıyla yapar. Kimlik yalnız çerez oturumundan gelir: gövdede oyuncu kimliği ya da fiyat YOKTUR; fiyatı sunucu ürünün güncel

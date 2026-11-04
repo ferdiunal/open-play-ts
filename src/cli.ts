@@ -5,7 +5,7 @@ import { open, realpath, lstat } from "node:fs/promises";
 import { dirname, resolve, basename } from "node:path";
 import { generatePluginBinding, generateTypes } from "./codegen.js";
 import { CrxError, ErrorKind } from "./error.js";
-const HELP = 'crx types generate --input definition.json --version 1 --schema-sha256 HEX --output types.ts [--check]\ncrx plugins generate --input artifact.json --schema-sha256 HEX --output binding.ts [--check]\n';
+const HELP = 'crx types generate --input definition.json --version 1 --schema-sha256 HEX --output types.ts [--package-name NAME] [--check]\ncrx plugins generate --input artifact.json --schema-sha256 HEX --output binding.ts [--package-name NAME] [--check]\n';
 async function safePath(raw: string): Promise<string> {
   if (!raw || /[\u0000-\u001f\u007f]/.test(raw)) throw new CrxError(ErrorKind.Codegen);
   const absolute = resolve(raw);
@@ -52,25 +52,30 @@ async function writeGenerated(output: string, source: string, check: boolean, su
   finally { await handle.close(); }
   process.stdout.write(`${success} GENERATE PASS\n`);
 }
+/** `--package-name` varsa generator seçeneğine çevirir; yoksa yayımlanan paket adı kullanılır. */
+function packageOption(flags: ReadonlyMap<string, string>): { readonly packageName?: string } {
+  const name = flags.get("--package-name");
+  return name === undefined ? {} : { packageName: name };
+}
 async function generateTypesCommand(args: readonly string[]): Promise<number> {
-  const { flags, check } = parseFlags(args, 2, ["--input", "--version", "--schema-sha256", "--output"]);
-  if (flags.size !== 4) throw new CrxError(ErrorKind.Codegen);
+  const { flags, check } = parseFlags(args, 2, ["--input", "--version", "--schema-sha256", "--output", "--package-name"]);
+  if (!["--input", "--version", "--schema-sha256", "--output"].every((key) => flags.has(key))) throw new CrxError(ErrorKind.Codegen);
   const version = flags.get("--version") as string;
   if (!/^[1-9][0-9]{0,18}$/.test(version)) throw new CrxError(ErrorKind.Codegen);
   const input = await safePath(flags.get("--input") as string);
   const output = await safePath(flags.get("--output") as string);
   if (input === output || !basename(output).endsWith(".ts")) throw new CrxError(ErrorKind.Codegen);
-  const result = generateTypes({ definitionJson: await boundedRead(input), expectedVersion: BigInt(version), expectedSchemaSha256: flags.get("--schema-sha256") as string });
+  const result = generateTypes({ definitionJson: await boundedRead(input), expectedVersion: BigInt(version), expectedSchemaSha256: flags.get("--schema-sha256") as string, ...packageOption(flags) });
   await writeGenerated(output, result.source, check, "CRX TYPES");
   return 0;
 }
 async function generatePluginCommand(args: readonly string[]): Promise<number> {
-  const { flags, check } = parseFlags(args, 2, ["--input", "--schema-sha256", "--output"]);
-  if (flags.size !== 3 || !/^[a-f0-9]{64}$/.test(flags.get("--schema-sha256") as string)) throw new CrxError(ErrorKind.Codegen);
+  const { flags, check } = parseFlags(args, 2, ["--input", "--schema-sha256", "--output", "--package-name"]);
+  if (!["--input", "--schema-sha256", "--output"].every((key) => flags.has(key)) || !/^[a-f0-9]{64}$/.test(flags.get("--schema-sha256") as string)) throw new CrxError(ErrorKind.Codegen);
   const input = await safePath(flags.get("--input") as string);
   const output = await safePath(flags.get("--output") as string);
   if (input === output || !basename(output).endsWith(".ts")) throw new CrxError(ErrorKind.Codegen);
-  const result = generatePluginBinding({ artifactJson: await boundedRead(input), expectedSchemaSha256: flags.get("--schema-sha256") as string });
+  const result = generatePluginBinding({ artifactJson: await boundedRead(input), expectedSchemaSha256: flags.get("--schema-sha256") as string, ...packageOption(flags) });
   await writeGenerated(output, result.source, check, "CRX PLUGINS");
   return 0;
 }

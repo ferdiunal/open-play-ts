@@ -10,7 +10,7 @@ export enum ErrorKind {
   /** Pin/üretim/dosya reddi. */ Codegen = "codegen",
   /** Oyuncu oturumu yeniden doğrulama istiyor. */ Auth = "auth",
   /** Ağ cevabı gelmeden önce sunucu commit etmiş olabilir. */ UnknownOutcome = "unknown_outcome",
-  /** Journal, browser koordinasyon katmanı ya da OAuth bağ deposu (`sessionStorage`, SPEC-0196) kullanılamıyor. */ Storage = "storage",
+  /** Journal, browser koordinasyon katmanı ya da OAuth bağ deposu (`sessionStorage`) kullanılamıyor. */ Storage = "storage",
   /** Realtime soket/protokol yaşam döngüsü hatası. */ Realtime = "realtime",
   /** Kuyruk/buffer kapasitesi dolu; sessiz drop yapılmadı. */ Backpressure = "backpressure",
   /** Plugin schema/protocol pin'i host ile uyuşmuyor. */ UpgradeRequired = "upgrade_required",
@@ -40,6 +40,8 @@ export interface CrxErrorOptions {
   readonly reference?: string | null;
   /** Backend'in redacted ret nedeni (örn. plugin `reason`); ham mesaj değildir. */
   readonly reason?: string | null;
+  /** Sürüm çatışmasında (409 `version_conflict`) güncel sürüm: ondalık dize ya da yoksa `null`; yalnız rakam (en çok 19 hane) kabul edilir. */
+  readonly conflictVersion?: string | null;
 }
 /** Uygulama status/kind ile karar verir; sırlar log'a sızmaz. */
 export class CrxError extends Error {
@@ -51,6 +53,7 @@ export class CrxError extends Error {
   /** Durable teslim durumu. */ readonly deliveryState: CrxErrorOptions["deliveryState"];
   /** Secret içermeyen sonuç referansı. */ readonly reference: string | null;
   /** Redaction sonrası ret nedeni; yalnız güvenli metadata desenine uyarsa dolar. */ readonly reason: string | null;
+  /** Sürüm çatışmasında güncel sürüm (ondalık dize); olmayan anahtarda ya da çatışma dışı hatada `null`. `toJSON`'a girmez; tipli karşılığı `PlayerDataConflict.currentVersion`'dır. */ readonly conflictVersion: string | null;
   /** Ham kullanıcı/sunucu metni kabul etmeyen sabit mesaj. */
   constructor(kind: ErrorKind, status: number | null = null, attempts = 0, options: CrxErrorOptions = {}) {
     super(`Character Runtime SDK: ${kind}${status === null ? "" : ` (${status})`}`);
@@ -60,6 +63,7 @@ export class CrxError extends Error {
     this.deliveryState = options.deliveryState ?? null;
     this.reference = safeMetadata(options.reference);
     this.reason = safeMetadata(options.reason);
+    this.conflictVersion = typeof options.conflictVersion === "string" && /^[0-9]{1,19}$/.test(options.conflictVersion) ? options.conflictVersion : null;
   }
   /** Güvenli JSON log yüzeyi; request/header/body/cause içermez. */
   toJSON(): {
@@ -93,11 +97,11 @@ export function contractError(): CrxError { return new CrxError(ErrorKind.Contra
 const MAX_ERROR_BODY_BYTES = 4096;
 
 /**
- * Non-2xx JSON hata zarfından yalnız `code` ve `reason` alanlarını çıkarır.
+ * Non-2xx JSON hata zarfından yalnız `code`, `reason` ve (oyuncu verisi sürüm çatışması için) `currentVersion` alanlarını çıkarır.
  *
  * **Neden yazıldı:** Open Play plugin ve REST hataları `{ code, message, reason, … }`
  * zarfı taşır; oyun ret nedenini (`insufficient_balance` gibi) ham gövdeyi
- * yüzeye çıkarmadan bilmelidir (TD-27). `message` ve diğer alanlar okunur ama atılır.
+ * yüzeye çıkarmadan bilmelidir. `message` ve diğer alanlar okunur ama atılır.
  * **Kullanım:** Hata fırlatılmadan hemen önce, yanıt gövdesi başka yerde
  * tüketilmemişken çağrılır; değerler `CrxError` kurucusunda ayrıca desenle süzülür.
  *
@@ -106,10 +110,10 @@ const MAX_ERROR_BODY_BYTES = 4096;
  * - `signal: AbortSignal | undefined` — isteğin toplam deadline/iptal sinyali.
  *
  * # Dönüş
- * - `Pick<CrxErrorOptions, "code" | "reason">` — gövde `application/json`, en çok 4 KiB ve
+ * - `Pick<CrxErrorOptions, "code" | "reason" | "conflictVersion">` — gövde `application/json`, en çok 4 KiB ve
  *   nesne değilse ya da okunamazsa boş nesne (önceki davranış).
  */
-export async function readErrorEnvelope(response: Response, signal?: AbortSignal): Promise<Pick<CrxErrorOptions, "code" | "reason">> {
+export async function readErrorEnvelope(response: Response, signal?: AbortSignal): Promise<Pick<CrxErrorOptions, "code" | "reason" | "conflictVersion">> {
   const body = response.body;
   if (!body) return {};
   try {
@@ -139,6 +143,7 @@ export async function readErrorEnvelope(response: Response, signal?: AbortSignal
     return {
       code: typeof record.code === "string" ? record.code : null,
       reason: typeof record.reason === "string" ? record.reason : null,
+      conflictVersion: typeof record.currentVersion === "string" ? record.currentVersion : null,
     };
   } catch {
     void body.cancel().catch(() => undefined);

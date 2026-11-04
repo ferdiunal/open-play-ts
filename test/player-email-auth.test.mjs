@@ -23,6 +23,7 @@ const RESET_TOKEN = 'ab'.repeat(32);
 const SIGN_IN = '/v1/auth/sign-in/email';
 const SIGN_UP = '/v1/auth/sign-up/email';
 const UPGRADE = '/v1/auth/guest/upgrade/email';
+const DELETE_ACCOUNT = '/v1/auth/account/delete';
 const PASSWORD = '/v1/auth/change-password';
 const FORGOT = '/v1/auth/forgot-password';
 const RESET = '/v1/auth/reset-password';
@@ -224,13 +225,126 @@ function neutralBinding() {
   });
 }
 
+// ─── deleteAccount (DESIGN §10.37) ─────────────────────────────────────────
+
+test('D1 deleteAccount maps the wire body, ends every session and fences the old scope', async () => {
+  const host = fakeHost({
+    [DELETE_ACCOUNT]: () => jsonResponse(null, 204, { 'x-csrf-token': 'rotated-1' }),
+    '/v1/example/profile': () => jsonResponse({ ok: true }),
+  });
+  const client = await signedIn(host);
+  const plugin = client.plugin(neutralBinding());
+  const generation = client.generation;
+  const states = listen(client);
+
+  const result = await client.session.deleteAccount({ confirm: 'delete_my_account' });
+
+  assert.deepEqual(result, { status: 'signedOut' });
+  assert.equal(client.session.state.status, 'signedOut');
+  assert.deepEqual(states.map(({ status }) => status), ['signedOut']);
+  assert.equal(client.generation, generation + 1n);
+  const post = host.last(DELETE_ACCOUNT);
+  assert.equal(post.method, 'POST');
+  assert.equal(post.headers.get('x-csrf-token'), 'grant-1');
+  assert.equal(post.options.credentials, 'include');
+  assert.deepEqual(JSON.parse(post.body), { confirm: 'delete_my_account' });
+  assert.equal(host.count(DELETE_ACCOUNT), 1);
+  const fenced = await rejection(plugin.queries.profile({ value: true }));
+  assert.equal(fenced.kind, ErrorKind.ScopeChanged);
+  await client.dispose();
+});
+
+test('D2 a stale sign-in is recent_sign_in_required: sent once, session kept, nothing deleted', async () => {
+  const host = fakeHost({
+    [DELETE_ACCOUNT]: () => jsonResponse({ code: 'recent_sign_in_required' }, 403, { 'x-csrf-token': 'rotated-1' }),
+  });
+  const client = await signedIn(host);
+  const before = client.session.state;
+  const generation = client.generation;
+  const states = listen(client);
+
+  const error = await rejection(client.session.deleteAccount({ confirm: 'delete_my_account' }));
+
+  assert.equal(error.kind, ErrorKind.Http);
+  assert.equal(error.status, 403);
+  assert.equal(error.code, 'recent_sign_in_required');
+  assert.equal(error.reason, 'recent_sign_in_required');
+  assert.equal(error.operation, 'delete_account');
+  assert.equal(host.count(DELETE_ACCOUNT), 1, 'a stale sign-in is never retried');
+  assert.strictEqual(client.session.state, before);
+  assert.equal(client.generation, generation);
+  assert.deepEqual(states, []);
+  await client.dispose();
+});
+
+test('D3 a wrong confirm value is a Contract error before any request', async () => {
+  const host = fakeHost({ [DELETE_ACCOUNT]: () => jsonResponse(null, 204, { 'x-csrf-token': 'rotated-1' }) });
+  const client = await signedIn(host);
+  for (const bad of [undefined, null, {}, { confirm: 'yes' }, { confirm: 'DELETE_MY_ACCOUNT' }, { confirm: true }]) {
+    const error = await rejection(client.session.deleteAccount(bad));
+    assert.equal(error.kind, ErrorKind.Contract, JSON.stringify(bad));
+  }
+  assert.equal(host.count(DELETE_ACCOUNT), 0);
+  assert.equal(client.session.state.status, 'authenticated');
+  await client.dispose();
+});
+
+test('D4 deleteAccount recovers from one CSRF rejection and then signs out', async () => {
+  const host = fakeHost({
+    [DELETE_ACCOUNT]: sequence(
+      () => textResponse('permission denied', 403),
+      (entry) => {
+        assert.equal(entry.headers.get('x-csrf-token'), 'grant-2');
+        return jsonResponse(null, 204, { 'x-csrf-token': 'rotated-1' });
+      },
+    ),
+  });
+  const client = await signedIn(host);
+
+  const result = await client.session.deleteAccount({ confirm: 'delete_my_account' });
+
+  assert.deepEqual(result, { status: 'signedOut' });
+  assert.equal(host.count(DELETE_ACCOUNT), 2);
+  assert.equal(host.count(CSRF), 2);
+  await client.dispose();
+});
+
+test('D5 a 429 keeps the session; a 401 asks for sign-in again; a 5xx is an unknown outcome', async () => {
+  const limited = fakeHost({ [DELETE_ACCOUNT]: () => textResponse('rate limited', 429, 'rotated-1') });
+  const a = await signedIn(limited);
+  const before = a.session.state;
+  const rate = await rejection(a.session.deleteAccount({ confirm: 'delete_my_account' }));
+  assert.equal(rate.kind, ErrorKind.Http);
+  assert.equal(rate.status, 429);
+  assert.equal(rate.operation, 'delete_account');
+  assert.equal(limited.count(DELETE_ACCOUNT), 1);
+  assert.strictEqual(a.session.state, before);
+  await a.dispose();
+
+  const expired = fakeHost({ [DELETE_ACCOUNT]: () => textResponse('unauthorized', 401) });
+  const b = await signedIn(expired);
+  const auth = await rejection(b.session.deleteAccount({ confirm: 'delete_my_account' }));
+  assert.equal(auth.status, 401);
+  assert.equal(b.session.state.status, 'reauthRequired');
+  await b.dispose();
+
+  const broken = fakeHost({ [DELETE_ACCOUNT]: () => textResponse('boom', 500) });
+  const c = await signedIn(broken);
+  const unknown = await rejection(c.session.deleteAccount({ confirm: 'delete_my_account' }));
+  assert.equal(unknown.kind, ErrorKind.UnknownOutcome);
+  assert.equal(unknown.operation, 'delete_account');
+  assert.equal(c.session.state.status, 'reauthRequired');
+  assert.equal(broken.count(DELETE_ACCOUNT), 1, 'no blind retry after an unknown outcome');
+  await c.dispose();
+});
+
 // ─── Public surface ────────────────────────────────────────────────────────
 
 test('the session facade serves the e-mail/password surface next to guest and OAuth, and still has no unlinkOAuth', async () => {
   const client = newClient(fakeHost());
   const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(client.session)).sort();
   assert.deepEqual(methods, [
-    'changePassword', 'completeGoogleOAuth', 'completeOAuth', 'constructor', 'linkOAuth', 'listIdentities', 'logout', 'refresh', 'rename',
+    'changePassword', 'completeGoogleOAuth', 'completeOAuth', 'constructor', 'deleteAccount', 'linkOAuth', 'listIdentities', 'logout', 'refresh', 'rename',
     'requestPasswordReset', 'resetPassword', 'restore', 'signInEmail', 'signInGuest', 'signUpEmail',
     'startGoogleOAuth', 'startIdentityTransfer', 'startOAuth', 'state', 'subscribe', 'upgradeGuest',
   ]);
