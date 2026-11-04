@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0378 (Open Play TD-1670: oyuncu verisi, hesap silme, paket adı seçeneği)
 **Spec:** `docs/specs/SPEC-0378-sdk-0.1.16-player-data.md`
-**Commit:** `PENDING`
+**Commit:** `a0258c6`
 
 0.1.16, Open Play `sdks/typescript` kopyasının (main `8686111c`) 0.1.15'ten (main `1948c12a`) sonraki GENEL değişimlerini taşır.
 Kullanıcı yayını 2026-11-04'te onayladı; ArenaRace kendi sürümünde kalır.
