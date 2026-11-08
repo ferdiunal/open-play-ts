@@ -1,5 +1,8 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0379 / SPEC-0379 (2026-11-08):** 0.1.17 = Open Play `4d88d5bd` (CHG-1007, SPEC-0240) token mode, `signInWithPopup`/`linkWithPopup`,
+  `adoptCookieSession`, realtime ticket Bearer, on `feat/spec0379-sdk-0.1.17-token-popup`; `rename` kept; README examples neutral. Publish is local. → CHG-0379
+
 - **CHG-0378 / SPEC-0378 (2026-11-04):** 0.1.16 = Open Play `8686111c` player.data, deleteAccount, conflictVersion, generator `packageName`
   on `feat/spec0378-sdk-0.1.16`; `rename` kept; product artifacts dropped. Publish is local (`npm publish`). → CHG-0378
 
