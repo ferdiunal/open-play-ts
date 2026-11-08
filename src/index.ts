@@ -130,7 +130,7 @@ export type {
   PluginBindingMetadata,
   PluginCompatibilityPin,
 } from "./game.js";
-export { createPlayerClient, OAUTH_PENDING_STORAGE_KEY, OAUTH_PENDING_TTL_MS, OAuthBindingCode, OAuthIntent } from "./player.js";
+export { createPlayerClient, OAUTH_PENDING_STORAGE_KEY, OAUTH_PENDING_TTL_MS, OAuthBindingCode, OAuthIntent, OAuthPopupCode } from "./player.js";
 export {
   createMemoryGuestBootstrapStore,
   createStorageGuestBootstrapStore,
@@ -146,12 +146,16 @@ export type {
   ChangePasswordInput,
   DeleteAccountInput,
   LinkedIdentity,
+  OAuthPopupOptions,
   OAuthStartResult,
   PasswordResetRequestInput,
   PlayerClient,
   PlayerClientOptions,
+  PlayerCookieAuth,
   PlayerIdentities,
   PlayerSession,
+  PlayerTokenAuth,
+  PlayerTokenStorage,
   RenameInput,
   RenameResult,
   ResetPasswordInput,

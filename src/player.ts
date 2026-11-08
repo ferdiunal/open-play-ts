@@ -10,6 +10,10 @@
  * tamamlama, binding to the browser), bağlı kimlik listesi, session restore,
  * CSRF rotation, refresh/logout lifecycle'ı, scope generation fence'i ve
  * `PluginBinding` için güvenli HTTP executor.
+ * Jeton kipi (`auth: { mode: "token" }`): oturum çerez yerine `Authorization: Bearer` ile taşınır
+ * (`credentials: "omit"`, CSRF çağrısı yok), jetonlar `player-tokens.ts` deposunda durur, 401'de tek yenileme + tek tekrar
+ * yapılır; açılır pencere girişi (`signInWithPopup`/`linkWithPopup`, yardımcılar `oauth-popup.ts`) ve çerezden jetona tek
+ * seferlik geçiş (`adoptCookieSession`) buradadır.
  */
 
 import { canonicalJson, dataRecord, parseJson, type JsonValue } from "./json.js";
@@ -47,6 +51,18 @@ import {
   writePendingOAuth,
 } from "./oauth-binding.js";
 import {
+  OAuthPopupIntent,
+  base64UrlEncode,
+  claimSecretDigest,
+  closeOAuthPopup,
+  createClaimSecret,
+  navigateOAuthPopup,
+  openOAuthPopup,
+  pause,
+  type OAuthPopupOptions,
+} from "./oauth-popup.js";
+import { PlayerTokenVault, playerTokenStorageKey, type PlayerTokenSet, type PlayerTokenStorage } from "./player-tokens.js";
+import {
   MemoryJournalStore,
   type BrowserAdapter,
   type LockCoordinator,
@@ -74,6 +90,9 @@ import {
 export { createPluginBinding, PluginCodec } from "./plugin.js";
 export { ACCOUNT_BANNED_CODE } from "./error.js";
 export { OAUTH_PENDING_STORAGE_KEY, OAUTH_PENDING_TTL_MS, OAuthBindingCode, OAuthIntent } from "./oauth-binding.js";
+export { OAuthPopupCode } from "./oauth-popup.js";
+export type { OAuthPopupOptions } from "./oauth-popup.js";
+export type { PlayerTokenStorage } from "./player-tokens.js";
 export type {
   BoundCommandMap,
   BoundPlugin,
@@ -116,10 +135,30 @@ export type {
   TypedPluginModule,
 } from "./plugin.js";
 
-/** The only supported authentication mode: browser cookies. */
+/** Browser cookie authentication (the default): the session lives in `HttpOnly` cookies and never reaches JavaScript. */
 export interface PlayerCookieAuth {
   /** Uses the browser cookie jar; session and refresh tokens never reach JavaScript storage. */
   readonly mode: "cookie";
+}
+
+/**
+ * Token authentication for a game whose page and API are different sites (for example a game on its own domain talking to
+ * `https://<studio>.open-play.tech/api`), where `SameSite` cookies are not sent.
+ *
+ * Every request uses `credentials: "omit"` and carries `Authorization: Bearer <session token>` once a session is stored; the
+ * CSRF double-submit lane is not used (`/v1/auth/csrf` is never called). The session and refresh tokens from every sign-in
+ * response are kept in `storage`; a `401` on any call that needs a session triggers one `POST /v1/auth/refresh` and one retry.
+ * The tokens are readable by any script of your origin, so keep the page free of untrusted scripts.
+ */
+export interface PlayerTokenAuth {
+  /** Carries the session as a bearer token instead of a cookie. */
+  readonly mode: "token";
+  /**
+   * Where the session and refresh tokens are kept (`getItem`/`setItem`/`removeItem`, synchronous; `localStorage` and
+   * `sessionStorage` fit as they are). When omitted the browser uses `localStorage` under a key bound to the API root and the
+   * environment id, and SSR/Node use memory. If the storage throws, this client falls back to memory.
+   */
+  readonly storage?: PlayerTokenStorage;
 }
 
 /** Settings for sharing the CSRF token between tabs. */
@@ -139,8 +178,8 @@ export interface PlayerClientOptions {
   readonly baseUrl: string;
   /** Environment id; validated as a UUID. */
   readonly environmentId: string;
-  /** Cookie authentication; bearer tokens and server keys are not accepted by this client. */
-  readonly auth?: PlayerCookieAuth;
+  /** Authentication mode: `{ mode: "cookie" }` (the default) or `{ mode: "token" }`; server keys are not accepted by this client. */
+  readonly auth?: PlayerCookieAuth | PlayerTokenAuth;
   /** Custom `fetch` implementation; the global `fetch` is not read before the client is created. */
   readonly fetch?: typeof globalThis.fetch;
   /** Browser adapter for the command journal and the origin lock; an in-memory adapter is used when omitted. */
@@ -149,7 +188,7 @@ export interface PlayerClientOptions {
   readonly timeoutMs?: number;
   /** Upper byte limit for successful plugin responses. */
   readonly maxResponseBytes?: number;
-  /** Keeps the rotating CSRF token in sync between tabs of the same origin. */
+  /** Keeps the rotating CSRF token in sync between tabs of the same origin. Ignored in token mode (there is no CSRF token). */
   readonly csrf?: PlayerCsrfOptions;
   /**
    * Where the guest bootstrap secret is stored. When omitted the browser uses `localStorage` (memory if it is
@@ -335,7 +374,7 @@ export interface PlayerSession {
   readonly state: SessionState;
   /** Listens to state changes; the returned unsubscribe function is idempotent. */
   subscribe(listener: SessionListener): () => void;
-  /** Probes the cookie session without creating a guest. A banned account shows up here as `signedOut`, not `banned` (the server answers 401). */
+  /** Probes the session (cookie, or bearer token in token mode) without creating a guest. A banned account shows up here as `signedOut`, not `banned` (the server answers 401). */
   restore(options?: SessionOperationOptions): Promise<SessionState>;
   /**
    * Opens a cookie session through a replay-safe guest bootstrap scoped to the environment. The bootstrap
@@ -415,14 +454,49 @@ export interface PlayerSession {
   /** Completes a Google callback; a shortcut for `completeOAuth` with the Google provider. */
   completeGoogleOAuth(code: string, state: string, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
   /**
+   * Signs in through a small provider window instead of a full-page redirect, for a game that stays on its own domain while
+   * the API lives at the studio address (`https://<studio>.open-play.tech/api`). **Call it straight from a click handler:** the
+   * blank window is opened synchronously, before the first `await` (browsers block it otherwise); if the browser still blocks
+   * it the call rejects with `CrxError(CapabilityUnavailable, code: OAuthPopupCode.Blocked)` and no request is sent.
+   *
+   * The SDK makes a 32-byte claim secret, sends only its SHA-256 digest to `POST /v1/auth/oauth/popup/{provider}`, points the
+   * window at the provider and then asks `POST /v1/auth/oauth/claim/{provider}` every `pollIntervalMs` until the studio's
+   * return page has handed the result over (the provider's `Cross-Origin-Opener-Policy` cuts `window.opener`, so nothing relies on
+   * it or on `popup.closed`). The window is closed at the end (best effort). In token mode the tokens of the sign-in are stored;
+   * in cookie mode the cookies set by the response carry the session. The returned session is verified by `GET /v1/auth/session`.
+   *
+   * The session state does not change while the player is in the window. A refused start or claim (for example `409` with
+   * `code: OAuthPopupCode.HandlerUnavailable` when the client is not on a studio address), a cancel (`CrxError(Cancelled)`) and a
+   * timeout (`CrxError(Timeout)`) leave it untouched.
+   */
+  signInWithPopup(provider: string, options?: OAuthPopupOptions): Promise<AuthenticatedSession>;
+  /**
+   * Links a provider identity to the signed-in player (guest or registered) through the same provider window as
+   * `signInWithPopup`; the start and claim calls carry the player's session. Rejects with `CrxError(Auth)` without opening a
+   * window or sending a request when the SDK is not `authenticated`. Server refusals (409 identity bound to another player, 422
+   * already linked, 429) surface as `CrxError(Http)` and keep the current session.
+   */
+  linkWithPopup(provider: string, options?: OAuthPopupOptions): Promise<AuthenticatedSession>;
+  /**
+   * One-time migration of a player who is signed in by cookie at the OLD API root to token mode: `GET {legacyRootUrl}/v1/auth/csrf`
+   * and `POST {legacyRootUrl}/v1/auth/refresh` are sent with `credentials: "include"` (the old root must be same-site with the
+   * page), and the tokens of the response replace the stored ones. Resolves `true` when tokens were stored (call `restore()`
+   * next), `false` when the old root has no session (401/403). Network failures and unexpected answers reject. The refresh
+   * rotates the old cookie session's refresh token, so call it once, not on every page load.
+   *
+   * Throws `CrxError(Configuration)` when the client is not in token mode or `legacyRootUrl` is not an HTTPS (or loopback HTTP)
+   * API root without credentials, query or fragment.
+   */
+  adoptCookieSession(legacyRootUrl: string, options?: SessionOperationOptions): Promise<boolean>;
+  /**
    * Reads the signed-in player's linked provider identities (`GET /v1/auth/identities`) without changing the
    * state machine. The response is validated strictly (a malformed type is `Contract`); if the session changes
    * while the call is in flight it fails with `ScopeChanged`.
    */
   listIdentities(options?: SessionOperationOptions): Promise<PlayerIdentities>;
-  /** Rotates the refresh token; after a lost response the old token is never retried blindly. */
+  /** Rotates the refresh token (in token mode the stored refresh token goes in the request body); after a lost response the old token is never retried blindly. */
   refresh(options?: SessionOperationOptions): Promise<SessionState>;
-  /** Signs out on the server; a lost response shows up as `logoutUncertain`. */
+  /** Signs out on the server (in token mode the refresh token goes in the body and the stored tokens are deleted); a lost response shows up as `logoutUncertain`. */
   logout(options?: SessionOperationOptions): Promise<SessionState>;
 }
 
@@ -520,6 +594,34 @@ const UPGRADE_GUEST_PATH = "/v1/auth/guest/upgrade/email";
 const FORGOT_PASSWORD_PATH = "/v1/auth/forgot-password";
 /** Parolayı e-postadaki token ile sıfırlayan Open Play ucu. */
 const RESET_PASSWORD_PATH = "/v1/auth/reset-password";
+
+/** Açılır pencere akışının başlatma ve talep uçlarının yol önekleri (sağlayıcı adı sona eklenir). */
+const OAUTH_POPUP_START_PATH = "/v1/auth/oauth/popup/";
+const OAUTH_POPUP_CLAIM_PATH = "/v1/auth/oauth/claim/";
+/** Sonuç sorgulama aralığı varsayılanı (ms). */
+const POPUP_POLL_INTERVAL_MS = 1_000;
+/** Oyuncunun pencerede işi bitirmesi için varsayılan toplam bekleme (ms); sunucu `state` ömrünün (10 dk) yarısı. */
+const POPUP_TIMEOUT_MS = 300_000;
+/** Oturum yenileme jetonunun sunucu uçları. */
+const REFRESH_PATH = "/v1/auth/refresh";
+const CSRF_PATH = "/v1/auth/csrf";
+
+/**
+ * Jeton kipinde 401'in "oturum yok" değil "kimlik bilgisi/jeton reddi" anlamına geldiği ya da yenilemenin kendisi olduğu
+ * auth uçlarının yol önekleri: bunlarda oturumu yenileyip isteği yeniden denemek anlamsızdır (ya da döngü yaratır).
+ */
+const NO_REFRESH_RETRY_PREFIXES = [
+  REFRESH_PATH,
+  "/v1/auth/logout",
+  CSRF_PATH,
+  "/v1/auth/sign-in/",
+  "/v1/auth/sign-up/",
+  "/v1/auth/forgot-password",
+  "/v1/auth/reset-password",
+  "/v1/auth/identity-transfer/",
+  "/v1/auth/callback/",
+  OAUTH_POPUP_CLAIM_PATH,
+] as const;
 
 /** Hata etiketleri (`CrxError.operation`); `safeMetadata` desenine uyan sabit değerlerdir. */
 const SIGN_UP_EMAIL_OPERATION = "sign_up_email";
@@ -696,6 +798,24 @@ function validateHeaderToken(value: string | null): string | undefined {
 
 function isAuthStatus(status: number): boolean { return status === 401 || status === 403; }
 
+/**
+ * Jeton kipinde bir yolun 401'inin "oturum yenilenip yeniden denenebilir" olup olmadığını söyler.
+ *
+ * **Neden yazıldı:** Oturum gerektiren her çağrı (oyuncu API'si, plugin, `GET /v1/auth/session`, bağlama) süresi dolan jetonda
+ * 401 alır ve yenilenebilir; kimlik bilgisi uçlarının (giriş, kayıt, sıfırlama, yenilemenin kendisi, talep) 401'i ise yenilemeyle
+ * düzelmez ya da döngü yaratır.
+ *
+ * # Parametreler
+ * - `path: string` — API köküne göre göreli istek yolu (sorgu olabilir).
+ *
+ * # Dönüş
+ * - `boolean` — yalnız `NO_REFRESH_RETRY_PREFIXES` dışındaysa `true`.
+ */
+function refreshRetryable(path: string): boolean {
+  const bare = path.split("?")[0] ?? path;
+  return !NO_REFRESH_RETRY_PREFIXES.some((prefix) => bare.startsWith(prefix));
+}
+
 async function readResponseBody(response: Response, maximum: number, signal: AbortSignal): Promise<string> {
   if (!response.body) throw contract();
   const declared = response.headers.get("content-length");
@@ -776,6 +896,9 @@ interface SessionControllerPort {
   startIdentityTransfer(provider: string, callbackUrl: string, code: string, options: SessionOperationOptions): Promise<OAuthStartResult>;
   completeOAuth(input: { provider: string; code: string; state: string }, options: SessionOperationOptions): Promise<AuthenticatedSession>;
   completeGoogleOAuth(code: string, state: string, options: SessionOperationOptions): Promise<AuthenticatedSession>;
+  signInWithPopup(provider: string, options: OAuthPopupOptions): Promise<AuthenticatedSession>;
+  linkWithPopup(provider: string, options: OAuthPopupOptions): Promise<AuthenticatedSession>;
+  adoptCookieSession(legacyRootUrl: string, options: SessionOperationOptions): Promise<boolean>;
   listIdentities(options: SessionOperationOptions): Promise<PlayerIdentities>;
   refresh(options: SessionOperationOptions): Promise<SessionState>;
   logout(options: SessionOperationOptions): Promise<SessionState>;
@@ -802,6 +925,10 @@ class SessionFacade implements PlayerSession {
   startIdentityTransfer(provider: string, callbackUrl: string, code: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> { return this.#port.startIdentityTransfer(provider, callbackUrl, code, options); }
   completeOAuth(input: { provider: string; code: string; state: string }, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.completeOAuth(input, options); }
   completeGoogleOAuth(code: string, state: string, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.completeGoogleOAuth(code, state, options); }
+  // The popup openers call straight through (no `await`, no wrapper): `window.open` must run inside the caller's click handler.
+  signInWithPopup(provider: string, options: OAuthPopupOptions = {}): Promise<AuthenticatedSession> { return this.#port.signInWithPopup(provider, options); }
+  linkWithPopup(provider: string, options: OAuthPopupOptions = {}): Promise<AuthenticatedSession> { return this.#port.linkWithPopup(provider, options); }
+  adoptCookieSession(legacyRootUrl: string, options: SessionOperationOptions = {}): Promise<boolean> { return this.#port.adoptCookieSession(legacyRootUrl, options); }
   listIdentities(options: SessionOperationOptions = {}): Promise<PlayerIdentities> { return this.#port.listIdentities(options); }
   refresh(options: SessionOperationOptions = {}): Promise<SessionState> { return this.#port.refresh(options); }
   logout(options: SessionOperationOptions = {}): Promise<SessionState> { return this.#port.logout(options); }
@@ -824,6 +951,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   readonly #publicPlugins = new Set<{ dispose(): void }>();
   readonly #realtimeClient: RealtimeClient;
   readonly #guestBootstrap: GuestBootstrapVault;
+  /** Jeton kipinde oturum/yenileme jetonlarının sahibi; çerez kipinde `undefined`. */
+  readonly #tokens: PlayerTokenVault | undefined;
   readonly session: PlayerSession;
   #browserUnsubscribe: (() => void) | undefined;
   #csrfChannel: CsrfChannelPort | undefined;
@@ -840,7 +969,9 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     this.#root = rootUrl(options.baseUrl);
     this.#origin = new URL(this.#root).origin;
     this.#environmentId = asEnvironmentId(options.environmentId);
-    if (options.auth !== undefined && options.auth.mode !== "cookie") throw configuration();
+    const auth = options.auth;
+    if (auth !== undefined && (auth === null || typeof auth !== "object" || (auth.mode !== "cookie" && auth.mode !== "token"))) throw configuration();
+    this.#tokens = auth?.mode === "token" ? new PlayerTokenVault(auth.storage, playerTokenStorageKey(this.#root, this.#environmentId as string)) : undefined;
     const fetcher = options.fetch ?? globalThis.fetch;
     if (typeof fetcher !== "function") throw configuration();
     this.#fetch = fetcher.bind(globalThis);
@@ -856,12 +987,13 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     }
     this.#locks = this.#browser.locks;
     this.#browserUnsubscribe = this.#browser.subscribe((event) => this.#onCoordination(event));
-    this.#csrfChannel = openCsrfChannel(options.csrf, this.#origin, this.#environmentId, (token) => this.#adoptCsrfToken(token));
+    // Token mode has no CSRF double-submit, so there is no token to share between tabs.
+    this.#csrfChannel = this.#tokens === undefined ? openCsrfChannel(options.csrf, this.#origin, this.#environmentId, (token) => this.#adoptCsrfToken(token)) : undefined;
     const realtimeOptions: RealtimeClientOptions = {
       ...(options.realtime ?? {}),
       baseUrl: this.#root,
       environmentId: this.#environmentId,
-      fetch: this.#fetch,
+      fetch: this.#tokens === undefined ? this.#fetch : this.#bearerFetch,
       getSession: (): RealtimeSession | null => {
         const state = this.#state;
         if (state.status !== "authenticated") return null;
@@ -2062,6 +2194,210 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   }
 
   /**
+   * Sağlayıcı penceresiyle giriş yapar (tam sayfa yönlendirmesi yok); sonuç sunucu üzerinden oyun sekmesine aktarılır.
+   *
+   * **Neden yazıldı:** Oyun müşterinin alan adında kalır, oyuncu API'si stüdyonun adresindedir; sağlayıcı dönüşü stüdyonun
+   * `/auth/callback/<sağlayıcı>` sayfasına gider ve oyun sayfası hiç yönlenmez.
+   * **Kullanım:** Bir tıklama işleyicisinden doğrudan çağrılır: boş pencere ilk `await`'ten ÖNCE eşzamanlı açılır. Sonra talep sırrı
+   * üretilir, özeti `POST /v1/auth/oauth/popup/{provider}` ile gönderilir, pencere dönen adrese götürülür ve
+   * `POST /v1/auth/oauth/claim/{provider}` her `pollIntervalMs` sorulur (202 = bekliyor). Pencere sonunda kapatılmaya çalışılır;
+   * `popup.closed` ve `window.opener` kullanılmaz (sağlayıcının COOP'u keser). Jeton kipinde giriş yanıtının jetonları saklanır,
+   * çerez kipinde yanıtın çerezleri oturumu taşır; dönen oturum `GET /v1/auth/session` ile doğrulanır. Bekleme sırasında oturum
+   * durumu değişmez.
+   *
+   * # Parametreler
+   * - `provider: string` — `[a-z][a-z0-9-]{0,63}` sağlayıcı adı (`google`).
+   * - `options: OAuthPopupOptions` — `signal`, toplam `timeoutMs` (300000) ve `pollIntervalMs` (1000).
+   *
+   * # Dönüş
+   * - `AuthenticatedSession` — doğrulanmış yeni oturum.
+   *
+   * # Hatalar
+   * - `CrxError(CapabilityUnavailable, code: popup_blocked)` — tarayıcı pencereyi engelledi (ağ isteği yok).
+   * - `CrxError(Configuration)` — ortamda `window.open`/`crypto.subtle` yok ya da seçenek aralık dışı.
+   * - `CrxError(Http|Auth)` — başlatma ya da talep reddi (ör. 409 `oauth_handler_unavailable`: istemci stüdyo adresinde değil);
+   *   talep ucu hata dönünce sorgulama durur.
+   * - `CrxError(Timeout)` — `timeoutMs` doldu; `CrxError(Cancelled)` — `signal` iptal edildi; `CrxError(Disposed)` — client kapandı.
+   * - `CrxError(Auth|Network|…)` — talep başarılı ama oturum doğrulaması başarısız (durum `reauthRequired`).
+   */
+  signInWithPopup(provider: string, options: OAuthPopupOptions = {}): Promise<AuthenticatedSession> {
+    return this.#popupFlow(OAuthPopupIntent.SignIn, provider, options);
+  }
+
+  /**
+   * Oturumdaki oyuncuya sağlayıcı kimliğini pencereyle bağlar; `signInWithPopup` ile aynı akış, başlatma ve talep oturumu taşır.
+   *
+   * **Neden yazıldı:** Misafir ilerlemesini koruyarak Google'a bağlamanın, oyun sayfasından ayrılmayan karşılığıdır (`linkOAuth`).
+   * **Kullanım:** `authenticated` değilse pencere açılmadan ve istek gönderilmeden `CrxError(Auth)` ile biter. Sunucunun kesin retleri
+   * (409 kimlik başka sürücüde, 422 zaten bağlı, 429) `CrxError(Http)` olarak döner ve mevcut oturumu düşürmez.
+   *
+   * # Parametreler
+   * - `provider: string` — sağlayıcı adı.
+   * - `options: OAuthPopupOptions` — `signInWithPopup` ile aynı.
+   *
+   * # Dönüş
+   * - `AuthenticatedSession` — bağlama sonrası doğrulanmış oturum (aynı oyuncu).
+   *
+   * # Hatalar
+   * - `CrxError(Auth)` — SDK durumu `authenticated` değil; diğerleri `signInWithPopup` ile aynı.
+   */
+  linkWithPopup(provider: string, options: OAuthPopupOptions = {}): Promise<AuthenticatedSession> {
+    return this.#popupFlow(OAuthPopupIntent.Link, provider, options);
+  }
+
+  /**
+   * İki popup yolunun ortak gövdesi: pencere, başlatma, sorgulama, oturum doğrulaması.
+   *
+   * **Neden yazıldı:** Giriş ve bağlama yalnız `intent` değerinde ve bağlamada oturum gerektirmesinde ayrışır.
+   * **Kullanım:** Yalnız `signInWithPopup`/`linkWithPopup` çağırır. `async` bir işlev ilk `await`'e kadar çağıranın yığınında
+   * çalışır: doğrulamalar ve `openOAuthPopup()` eşzamanlıdır, bu yüzden pencere tıklama işleyicisinin içinde açılır. Bekleme boyunca
+   * `authAttempt` çitlenmez (süresince çağrılan bir `restore()` başarılı bir girişi öldürmesin); çit yalnız talep başarılı olunca,
+   * oturum doğrulamasında kurulur. Bekleyen istekler dispose'da `#controllers` ile iptal edilir.
+   *
+   * # Parametreler
+   * - `intent: OAuthPopupIntent` — `sign_in` ya da `link`.
+   * - `provider: string` — sağlayıcı adı.
+   * - `options: OAuthPopupOptions` — `signal`, `timeoutMs`, `pollIntervalMs`.
+   *
+   * # Dönüş
+   * - `AuthenticatedSession` — doğrulanmış yeni oturum.
+   *
+   * # Hatalar
+   * - `signInWithPopup`'taki tüm hatalar; bağlamada ek olarak `CrxError(Auth)` (SDK `authenticated` değil).
+   */
+  async #popupFlow(intent: OAuthPopupIntent, provider: string, options: OAuthPopupOptions): Promise<AuthenticatedSession> {
+    this.#assertAlive();
+    const normalizedProvider = safeProvider(provider);
+    const pollIntervalMs = bounded(options.pollIntervalMs, POPUP_POLL_INTERVAL_MS, 1, 60_000);
+    const timeoutMs = bounded(options.timeoutMs, POPUP_TIMEOUT_MS, 1, 600_000);
+    if (intent === OAuthPopupIntent.Link) this.#requireAuthenticated();
+    if (options.signal?.aborted) throw new CrxError(ErrorKind.Cancelled);
+    // No `await` may run before this line: the window must open inside the caller's user gesture.
+    const popup = openOAuthPopup();
+    const flow = new AbortController();
+    let timedOut = false;
+    const cancel = (): void => flow.abort();
+    options.signal?.addEventListener("abort", cancel, { once: true });
+    const timer = setTimeout(() => { timedOut = true; flow.abort(); }, timeoutMs);
+    this.#controllers.add(flow);
+    try {
+      const secret = createClaimSecret();
+      const claimHash = await claimSecretDigest(secret);
+      const started = await this.#mutation(
+        `${OAUTH_POPUP_START_PATH}${encodeURIComponent(normalizedProvider)}`,
+        { intent, claim_hash: claimHash },
+        { signal: flow.signal },
+        {},
+        "POST",
+        IDENTITY_MUTATION,
+      );
+      this.#assertAlive();
+      const record = dataRecord(started.body);
+      const url = safeOAuthUrl(record.url);
+      const claim: JsonValue = { state: safeToken(record.state, 512), claim_secret: base64UrlEncode(secret) };
+      navigateOAuthPopup(popup, url);
+      const claimPath = `${OAUTH_POPUP_CLAIM_PATH}${encodeURIComponent(normalizedProvider)}`;
+      for (;;) {
+        await pause(pollIntervalMs, flow.signal);
+        this.#assertAlive();
+        // 202 = the studio's return page has not handed the result over yet; 200 = the sign-in envelope (tokens are stored by `#requestOnce`).
+        const answer = await this.#request(claimPath, "POST", claim, { signal: flow.signal }, undefined, {}, "include", [202]);
+        if (answer.status === 200) break;
+        if (answer.status !== 202) throw contract();
+      }
+    } catch (error: unknown) {
+      if (this.#disposed) throw disposed();
+      if (flow.signal.aborted) throw new CrxError(timedOut ? ErrorKind.Timeout : ErrorKind.Cancelled);
+      throw normalizePlayerError(error);
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener("abort", cancel);
+      this.#controllers.delete(flow);
+      closeOAuthPopup(popup);
+    }
+    return this.#establishFromPopup(options.signal === undefined ? {} : { signal: options.signal });
+  }
+
+  /**
+   * Başarılı talepten sonra oturumu `/v1/auth/session` ile doğrular ve state'e yükseltir.
+   *
+   * **Neden yazıldı:** SDK yanıt gövdesini auth state'e yükseltmez (`completeOAuth` ile aynı ilke); yalnız jeton ya da çerezle
+   * doğrulanmış oturum yayınlanır. Talep sırrı zaten kanıtlanmıştır, bu yüzden hata `signedOut` değil `reauthRequired` bırakır:
+   * sunucu oturumu açmış olabilir, `restore()` gerçek durumu bulur.
+   *
+   * # Parametreler
+   * - `options: RequestOptions` — doğrulama isteğinin iptal sinyali.
+   *
+   * # Dönüş
+   * - `AuthenticatedSession` — doğrulanmış yeni state.
+   *
+   * # Hatalar
+   * - `CrxError(ScopeChanged|Disposed)` — doğrulama sürerken scope değişti ya da client kapandı.
+   * - `CrxError(Auth|Network|Timeout|Cancelled|Contract|Http)` — doğrulama başarısız (durum `reauthRequired`).
+   */
+  async #establishFromPopup(options: RequestOptions): Promise<AuthenticatedSession> {
+    this.#assertAlive();
+    const owner = this.#generation;
+    const authAttempt = ++this.#authAttempt;
+    this.#setState({ status: "authenticating" });
+    try {
+      const session = await this.#readSession(options);
+      this.#assertGeneration(owner);
+      this.#assertAuthAttempt(authAttempt);
+      if (!session) throw new CrxError(ErrorKind.Auth);
+      return this.#establish(session);
+    } catch (error: unknown) {
+      if (this.#disposed) throw disposed();
+      if (this.#generation !== owner || this.#authAttempt !== authAttempt) throw scopeChanged();
+      this.#setState({ status: "reauthRequired" });
+      throw normalizePlayerError(error);
+    }
+  }
+
+  /**
+   * Eski çerez kökünde oturumu olan oyuncuyu jeton kipine bir kez taşır.
+   *
+   * **Neden yazıldı:** Oyun çerez kipinden jeton kipine (stüdyo adresine) geçerken oyuncu çıkış yapmış görünmemeli: eski kök aynı
+   * siteyse çerezler orada hâlâ geçerlidir ve `POST /v1/auth/refresh` onları jetonlara çevirir.
+   * **Kullanım:** Yalnız jeton kipinde. `GET {eski kök}/v1/auth/csrf` sonra `POST {eski kök}/v1/auth/refresh` (CSRF başlığı, gövdesiz),
+   * ikisi de `credentials: "include"`. Başarıda zarfın jetonları saklanır (varsa üzerine yazılır). Oturum durumu değişmez: çağıran
+   * `true` sonrası `restore()` çağırır. Yenileme eski çerez oturumunun yenileme jetonunu döndürür; bu yüzden bir kez çağrılır.
+   *
+   * # Parametreler
+   * - `legacyRootUrl: string` — eski API kökü; `baseUrl` ile aynı kural (HTTPS ya da loopback HTTP; kimlik bilgisi/sorgu/fragment yok).
+   * - `options: SessionOperationOptions` — her istek için deadline ve iptal sinyali.
+   *
+   * # Dönüş
+   * - `boolean` — `true`: jetonlar saklandı; `false`: eski kökte oturum yok (401/403).
+   *
+   * # Hatalar
+   * - `CrxError(Configuration)` — jeton kipinde değil ya da `legacyRootUrl` geçersiz.
+   * - `CrxError(Network|Timeout|Cancelled|Http|Contract|Disposed)` — 401/403 dışındaki hatalar (belirsiz sonuç `false` sayılmaz).
+   */
+  async adoptCookieSession(legacyRootUrl: string, options: SessionOperationOptions = {}): Promise<boolean> {
+    this.#assertAlive();
+    const vault = this.#tokens;
+    if (vault === undefined) throw configuration();
+    const root = rootUrl(legacyRootUrl);
+    const legacy = { root, origin: new URL(root).origin };
+    try {
+      const grant = await this.#request(CSRF_PATH, "GET", undefined, options, undefined, {}, "include", [], false, legacy);
+      const csrf = validateHeaderToken(grant.headers.get("x-csrf-token")) ?? safeToken(dataRecord(grant.body).token, 512);
+      const refreshed = await this.#request(REFRESH_PATH, "POST", undefined, options, csrf, {}, "include", [], false, legacy);
+      const issued = PlayerClientImpl.#envelopeTokens(refreshed.body);
+      if (issued === undefined) throw contract();
+      this.#assertAlive();
+      vault.write(issued);
+      return true;
+    } catch (error: unknown) {
+      if (this.#disposed) throw disposed();
+      const safe = normalizePlayerError(error);
+      if (safe.status === 401 || safe.status === 403) return false;
+      throw safe;
+    }
+  }
+
+  /**
    * Oturumdaki oyuncunun bağlı sağlayıcı kimliklerini okur (`GET /v1/auth/identities`).
    *
    * **Neden yazıldı:** "Hesabım" ekranı ve link kararı (zaten bağlı mı, son sağlayıcı mı) sunucunun
@@ -2118,10 +2454,17 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     this.#setState({ status: "signingOut" });
     this.#realtimeClient.invalidate();
     try {
-      await this.#mutation("/v1/auth/logout", {}, options);
+      if (this.#tokens === undefined) {
+        await this.#mutation("/v1/auth/logout", {}, options);
+      } else {
+        // Token mode: the refresh token goes in the body (there is no cookie). Nothing stored means nothing the server can revoke.
+        const held = this.#tokens.read();
+        if (held !== undefined) await this.#mutation("/v1/auth/logout", { refresh_token: held.refreshToken }, options);
+      }
       this.#assertGeneration(owner);
       this.#assertAuthAttempt(authAttempt);
       this.#csrfToken = undefined;
+      this.#tokens?.clear();
       if (!wasBanned) void this.#guestBootstrap.clear();
       this.#setState({ status: "signedOut" });
       return this.#state;
@@ -2130,6 +2473,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       const safe = normalizePlayerError(error);
       if (safe.status !== null && isAuthStatus(safe.status)) {
         this.#csrfToken = undefined;
+        this.#tokens?.clear();
         // 401 = oturum sunucuda zaten yok (çıkış tamam); 403 belirsizdir (CSRF/yetki), misafir kimliği silinmez.
         if (safe.status === 401 && !wasBanned) void this.#guestBootstrap.clear();
         this.#setState({ status: "signedOut" });
@@ -2146,7 +2490,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   async #refreshOnce(owner: bigint, authAttempt: bigint, options: SessionOperationOptions): Promise<SessionState> {
     this.#setState({ status: "refreshing" });
     try {
-      await this.#mutation("/v1/auth/refresh", {}, options);
+      if (this.#tokens === undefined) await this.#mutation(REFRESH_PATH, {}, options);
+      else if (!(await this.#rotateTokens(options))) throw new CrxError(ErrorKind.Auth);
       this.#assertGeneration(owner);
       this.#assertAuthAttempt(authAttempt);
       const session = await this.#readSession(options);
@@ -2312,6 +2657,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    *   lock bırakılmadan yapılan başarı geçişi, gövdesiz 200 kabulü ve yalnız CSRF katmanı reddini yeniden gönderme:
    *   misafir/e-posta kimlik uçları, kimlik devri kodu, parola akışları); boş nesne mevcut davranıştır.
    *   Politikadan bağımsız olarak `account_banned` 403'ü hiçbir modda yeniden gönderilmez.
+   *   Jeton kipinde CSRF yoktur: grant alınmaz, `x-csrf-token` gönderilmez ve 403 hiçbir politikada yeniden gönderilmez.
    *
    * # Dönüş
    * - `HttpResult` — 2xx yanıtın durum, başlık ve gövdesi.
@@ -2330,12 +2676,16 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   ): Promise<HttpResult> {
     const attempt = (freshGrant: boolean): Promise<HttpResult> => this.#locks.runExclusive(originLockName(this.#origin), async () => {
       policy.beforeAttempt?.();
-      if (freshGrant) this.#csrfToken = undefined;
-      let token = this.#csrfToken;
-      if (token === undefined) {
-        token = await this.#issueCsrf();
-        // The grant fetch awaited inside the lock; a lock-free `restore()` may have moved the scope.
-        policy.beforeAttempt?.();
+      // Token mode sends no cookie, so the server asks for no CSRF double-submit and `/v1/auth/csrf` is never called.
+      let token: string | undefined;
+      if (this.#tokens === undefined) {
+        if (freshGrant) this.#csrfToken = undefined;
+        token = this.#csrfToken;
+        if (token === undefined) {
+          token = await this.#issueCsrf();
+          // The grant fetch awaited inside the lock; a lock-free `restore()` may have moved the scope.
+          policy.beforeAttempt?.();
+        }
       }
       policy.beforeSend?.();
       const result = await this.#request(path, method, body, options, token, extraHeaders, "include", [], policy.acceptEmptyOk === true);
@@ -2348,6 +2698,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       if (!(error instanceof CrxError) || error.status !== 403) throw error;
       // A banned answer is a definitive endpoint decision, never a stale-CSRF symptom.
       if (isAccountBanned(error)) throw error;
+      // No CSRF token exists in token mode: a 403 is the endpoint's own decision, there is nothing to renew and re-send.
+      if (this.#tokens !== undefined) throw error;
       if (policy.retryOnlyCsrfRejected === true && !isCsrfRejection(error)) throw error;
       // Fresh grant and resend in ONE lane section: no other tab can replace the single CSRF cookie in between.
       return attempt(true);
@@ -2391,6 +2743,20 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       const state = this.#state;
       if (state.status !== "authenticated" || state.generation !== context.generation) throw scopeChanged();
     };
+    if (this.#tokens !== undefined) {
+      // Token mode: no CSRF lane and no lock to serialize on. The ticket request carries the bearer token (`#bearerFetch`);
+      // a 401 renews the session once and re-sends, exactly like every other session call.
+      assertCurrent();
+      const held = this.#tokens.read();
+      let response = await send(undefined);
+      if (response.status === 401 && held !== undefined) {
+        void response.body?.cancel().catch(() => undefined);
+        if (!(await this.#tryRotateTokens({ signal: context.signal }, held.sessionToken))) throw new CrxError(ErrorKind.Auth, 401);
+        assertCurrent();
+        response = await send(undefined);
+      }
+      return response;
+    }
     const attempt = (freshGrant: boolean): Promise<R> => this.#locks.runExclusive(originLockName(this.#origin), async () => {
       assertCurrent();
       if (freshGrant) this.#csrfToken = undefined;
@@ -2525,6 +2891,21 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     return result;
   }
 
+  /**
+   * Tek HTTP isteği; jeton kipinde oturum gerektiren bir çağrının 401'inde oturumu bir kez yeniler ve isteği bir kez yeniden gönderir.
+   *
+   * **Neden yazıldı:** Jeton kipinde oturum jetonu çerez gibi kendiliğinden yenilenmez; süresi dolan jeton her çağıranı 401'e
+   * düşürür. Yenileme tek yerde, yalnız oturum taşıyan (`credentials: "include"` = ortam yetkisi) ve yenilemenin anlamlı olduğu
+   * (`NO_REFRESH_RETRY_PREFIXES` dışı) çağrılar için yapılır; yenileme başarısızsa jetonlar silinir ve orijinal 401 çağırana döner.
+   * Aynı gövde ve başlıklar (idempotency anahtarı dahil) yeniden gönderilir, bu yüzden tekrar güvenlidir.
+   * **Kullanım:** Çerez kipinde doğrudan `#requestOnce`'dır.
+   *
+   * # Parametreler
+   * - Hepsi `#requestOnce` ile aynıdır.
+   *
+   * # Hatalar
+   * - `CrxError` — `#requestOnce`'ın hatası; yenilemeden sonra yeniden denenen isteğin hatası da olduğu gibi döner (ikinci 401 dahil).
+   */
   async #request(
     path: string,
     method: string,
@@ -2535,11 +2916,125 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     credentials: "omit" | "include" = "include",
     acceptedStatuses: readonly number[] = [],
     acceptEmptyOk = false,
+    legacy?: { readonly root: string; readonly origin: string },
+  ): Promise<HttpResult> {
+    // The session in use BEFORE the attempt: a refresh by another call or tab in between must not be raced.
+    const held = legacy === undefined && credentials === "include" ? this.#tokens?.read() : undefined;
+    try {
+      return await this.#requestOnce(path, method, body, options, csrfToken, extraHeaders, credentials, acceptedStatuses, acceptEmptyOk, legacy);
+    } catch (error: unknown) {
+      if (held === undefined || !(error instanceof CrxError) || error.status !== 401 || !refreshRetryable(path)) throw error;
+      if (!(await this.#tryRotateTokens(options, held.sessionToken))) throw error;
+      return this.#requestOnce(path, method, body, options, csrfToken, extraHeaders, credentials, acceptedStatuses, acceptEmptyOk, legacy);
+    }
+  }
+
+  /**
+   * Jeton kipinde oturumu bir kez yeniler: `POST /v1/auth/refresh` gövdede yenileme jetonuyla; başarıda yeni jetonlar saklanır.
+   *
+   * **Neden yazıldı:** Yenileme jetonları döner (rotasyon); aynı jetonu iki kez sunmak ailenin düşmesine yol açar. Oyun aynı anda
+   * birçok çağrı yaptığı için ilk 401'de hepsi aynı yenilemeyi paylaşmalıdır. Kilit (sekmeler arası da) yenilemeyi sıraya alır ve
+   * kilit alındığında jetonlar yeniden okunur: bu çağrının gördüğü oturum jetonu değişmişse başka biri yenilemiştir, ikinci
+   * yenileme yapılmaz.
+   * **Kullanım:** `#request` (401 yolu), `#refreshOnce` (açık `refresh()`) ve gerçek zamanlı bilet yolu çağırır. Yenileme isteği
+   * oturum kilidini (`originLockName`) almaz, bu yüzden bir `#mutation`'ın içinden çağrılması kilitlenmez.
+   *
+   * # Parametreler
+   * - `options: RequestOptions` — yenileme isteğinin deadline ve iptal sinyali.
+   * - `staleSession: string | undefined` — 401 alan isteğin kullandığı oturum jetonu; verilirse ve depodaki jeton farklıysa yenileme atlanır.
+   *
+   * # Dönüş
+   * - `boolean` — `true`: kullanılabilir yeni jetonlar var (bu çağrı ya da başkası yeniledi); `false`: yenilenecek jeton yok ya da
+   *   istek gönderilmeden iptal edildi / client kapandı (jetonlara dokunulmaz).
+   *
+   * # Hatalar
+   * - `CrxError` — yenileme isteği reddedildi, kayboldu ya da zarf jeton taşımıyor: jetonlar SİLİNİR (rotasyon tüketilmiş olabilir,
+   *   eski jeton bir daha sunulmaz) ve isteğin gerçek hatası (ör. `account_banned` 403) döner.
+   */
+  async #rotateTokens(options: RequestOptions, staleSession?: string): Promise<boolean> {
+    const vault = this.#tokens;
+    if (vault === undefined) return false;
+    return this.#locks.runExclusive(originLockName(`token-refresh:${this.#root}:${this.#environmentId as string}`), async () => {
+      const current = vault.read();
+      if (current === undefined) return false;
+      if (staleSession !== undefined && current.sessionToken !== staleSession) return true;
+      if (this.#disposed || options.signal?.aborted) return false;
+      try {
+        // Anonymous request (`credentials: "omit"`): only the refresh token in the body proves the session; `#requestOnce` stores the new tokens.
+        const result = await this.#request(REFRESH_PATH, "POST", { refresh_token: current.refreshToken }, options, undefined, {}, "omit");
+        if (PlayerClientImpl.#envelopeTokens(result.body) === undefined) throw contract();
+        return true;
+      } catch (error: unknown) {
+        if (!this.#disposed) vault.clear();
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * `#rotateTokens`'ın hata yutan hâli: 401 yolunda yenileme başarısızlığı yeni bir hata değil, orijinal 401'in çağırana dönmesidir.
+   *
+   * # Parametreler
+   * - `options: RequestOptions` — yenileme isteğinin deadline ve iptal sinyali.
+   * - `staleSession: string` — 401 alan isteğin kullandığı oturum jetonu.
+   *
+   * # Dönüş
+   * - `boolean` — yalnız yeniden denemeye değer yeni jetonlar varsa `true`.
+   */
+  async #tryRotateTokens(options: RequestOptions, staleSession: string): Promise<boolean> {
+    try { return await this.#rotateTokens(options, staleSession); } catch { return false; }
+  }
+
+  /**
+   * Jeton kipinin `fetch`'i: her isteğe oturum jetonunu `Authorization: Bearer` olarak ekler ve çerezi hiç göndermez.
+   *
+   * **Neden yazıldı:** Gerçek zamanlı bilet isteği (`POST /v1/realtime/tickets`) `RealtimeClient` içinde, kendi `fetch`'iyle
+   * yapılır ve çerezle kimlik doğrulardı; jeton kipinde aynı isteğin Bearer taşıması gerekir.
+   * **Kullanım:** Yalnız jeton kipinde `RealtimeClient`'a `fetch` olarak verilir. Oturum yoksa başlık eklenmez.
+   */
+  readonly #bearerFetch = ((input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
+    const headers = new Headers(init.headers);
+    const held = this.#tokens?.read();
+    if (held !== undefined) headers.set("Authorization", `Bearer ${held.sessionToken}`);
+    return this.#fetch(input, { ...init, headers, credentials: "omit" });
+  }) as typeof globalThis.fetch;
+
+  /**
+   * Bir yanıt gövdesi oturum açma zarfıysa (`tokens.session_token` + `tokens.refresh_token`) jeton çiftini çıkarır.
+   *
+   * **Neden yazıldı:** Her giriş yanıtı (misafir, e-posta, yenileme, OAuth talebi ve dönüşü) aynı `{player, tokens, is_new_player}`
+   * zarfını taşır; jeton kipi bu zarfın jetonlarını saklar. Zarf olmayan yanıt (ör. `GET /v1/auth/session`) sessizce atlanır.
+   *
+   * # Parametreler
+   * - `body: JsonValue | null` — ayrıştırılmış yanıt gövdesi.
+   *
+   * # Dönüş
+   * - `PlayerTokenSet | undefined` — iki jetonu da geçerli biçimde taşıyorsa çifti; aksi halde `undefined`.
+   */
+  static #envelopeTokens(body: JsonValue | null): PlayerTokenSet | undefined {
+    try {
+      const issued = dataRecord(dataRecord(body).tokens);
+      return { sessionToken: safeToken(issued.session_token), refreshToken: safeToken(issued.refresh_token) };
+    } catch { return undefined; }
+  }
+
+  async #requestOnce(
+    path: string,
+    method: string,
+    body: JsonValue | undefined,
+    options: RequestOptions,
+    csrfToken?: string,
+    extraHeaders: Record<string, string> = {},
+    credentials: "omit" | "include" = "include",
+    acceptedStatuses: readonly number[] = [],
+    acceptEmptyOk = false,
+    legacy?: { readonly root: string; readonly origin: string },
   ): Promise<HttpResult> {
     this.#assertAlive();
     if (!path.startsWith("/") || path.includes("\\") || /[\u0000-\u001f\u007f]/.test(path)) throw contract();
-    const url = new URL(this.#root + path);
-    if (url.origin !== this.#origin || url.username || url.password || url.hash) throw contract();
+    // `legacy` points one request at the OLD cookie API root (`adoptCookieSession`): cookies, no bearer, no token bookkeeping.
+    const url = new URL((legacy?.root ?? this.#root) + path);
+    if (url.origin !== (legacy?.origin ?? this.#origin) || url.username || url.password || url.hash) throw contract();
     const timeout = bounded(options.timeoutMs, this.#timeoutMs, 1, 120_000);
     const controller = new AbortController();
     const external = options.signal;
@@ -2560,6 +3055,13 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     try {
       if (controller.signal.aborted) throw new CrxError(timedOut ? ErrorKind.Timeout : ErrorKind.Cancelled);
       const headers = new Headers({ Accept: "application/json", "x-crx-env": this.#environmentId as string });
+      // Token mode: an ambient request (`credentials: "include"`) carries the session as a bearer token; an anonymous one
+      // (`"omit"`, public plugin reads and the refresh call itself) carries nothing.
+      const tokenMode = this.#tokens !== undefined && legacy === undefined;
+      if (tokenMode && credentials === "include") {
+        const held = this.#tokens?.read();
+        if (held !== undefined) headers.set("Authorization", `Bearer ${held.sessionToken}`);
+      }
       if (csrfToken !== undefined) headers.set("x-csrf-token", safeToken(csrfToken, 512));
       for (const [name, value] of Object.entries(extraHeaders)) headers.set(name, safeHeader(name, value));
       let payload: string | undefined;
@@ -2575,7 +3077,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
           headers,
           ...(payload === undefined ? {} : { body: payload }),
           redirect: "error",
-          credentials,
+          credentials: tokenMode ? "omit" : credentials,
           cache: "no-store",
           referrerPolicy: "no-referrer",
           signal: requestSignal,
@@ -2584,7 +3086,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
         throw abortError(requestSignal, timedOut);
       }
       const rotated = validateHeaderToken(response.headers.get("x-csrf-token"));
-      if (rotated !== undefined) this.#setCsrfToken(rotated);
+      if (rotated !== undefined && legacy === undefined) this.#setCsrfToken(rotated);
       if (response.redirected || response.status === 0) {
         void response.body?.cancel().catch(() => undefined);
         throw new CrxError(ErrorKind.Contract, response.status || null);
@@ -2616,7 +3118,13 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
         throw contract();
       }
       const text = await readResponseBody(response, this.#maxResponseBytes, requestSignal);
-      return { status: response.status, headers: response.headers, body: parseJson(text, this.#maxResponseBytes) };
+      const parsed = parseJson(text, this.#maxResponseBytes);
+      // Token mode keeps the tokens of EVERY sign-in envelope (guest, e-mail, refresh, OAuth callback and claim) before anything else runs.
+      if (tokenMode && path.startsWith("/v1/auth/")) {
+        const issued = PlayerClientImpl.#envelopeTokens(parsed);
+        if (issued !== undefined) this.#tokens?.write(issued);
+      }
+      return { status: response.status, headers: response.headers, body: parsed };
     } catch (error: unknown) {
       if (error instanceof CrxError) throw error;
       throw new CrxError(ErrorKind.Contract);

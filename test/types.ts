@@ -14,7 +14,8 @@ import {
   type RenameResult,
   type SessionState,
 } from '../src/index.js';
-import type { AuthenticatedSession, OAuthStartResult, PlayerClient, PlayerClientOptions, PlayerIdentities, PluginStateKeepalive, SignInEmailInput, SignUpEmailInput, UpgradeGuestInput } from '../src/player.js';
+import type { AuthenticatedSession, OAuthPopupOptions, OAuthStartResult, PlayerClient, PlayerClientOptions, PlayerIdentities, PlayerTokenStorage, PluginStateKeepalive, SignInEmailInput, SignUpEmailInput, UpgradeGuestInput } from '../src/player.js';
+import { OAuthPopupCode } from '../src/player.js';
 import type { BoundCommandMap, BoundQueryMap, PluginCommandDefinition, PluginModuleDefinition, PluginQueryDefinition, PublicBoundQueryMap } from '../src/plugin.js';
 import type { CommandLookupResult, PluginCommandAttempt, PluginLogicalCommandExecutor, PluginRequestExecutor } from '../src/plugin.js';
 import type { GameClient, PluginCompatibilityPin } from '../src/game.js';
@@ -121,6 +122,34 @@ void playerClient.session.requestMagicLink({ email: 'x@example.test' });
 void playerClient.session.verifyMagicLink({ token: 'a'.repeat(64) });
 // @ts-expect-error unlinkOAuth does not exist
 void playerClient.session.unlinkOAuth('google');
+// SPEC-0240: token mode, popup sign-in/linking and the one-time cookie adoption.
+const tokenOptions: PlayerClientOptions = { baseUrl: 'https://studio.example.test/api', environmentId: '00000000-0000-0000-0000-000000000001', auth: { mode: 'token' } };
+const cookieOptions: PlayerClientOptions = { baseUrl: 'https://studio.example.test/api', environmentId: '00000000-0000-0000-0000-000000000001', auth: { mode: 'cookie' } };
+declare const tokenStorageLike: PlayerTokenStorage;
+const customTokenStorage: PlayerClientOptions = { ...tokenOptions, auth: { mode: 'token', storage: sessionStorage } };
+const customTokenStorage2: PlayerClientOptions = { ...tokenOptions, auth: { mode: 'token', storage: tokenStorageLike } };
+void [tokenOptions, cookieOptions, customTokenStorage, customTokenStorage2];
+// @ts-expect-error only cookie and token modes exist
+const bearerMode: PlayerClientOptions = { ...tokenOptions, auth: { mode: 'bearer' } };
+void bearerMode;
+// @ts-expect-error cookie mode has no storage
+const cookieStorage: PlayerClientOptions = { ...tokenOptions, auth: { mode: 'cookie', storage: tokenStorageLike } };
+void cookieStorage;
+const popupSignIn: Promise<AuthenticatedSession> = playerClient.session.signInWithPopup('google');
+const popupLink: Promise<AuthenticatedSession> = playerClient.session.linkWithPopup('google', { signal: new AbortController().signal, timeoutMs: 1_000, pollIntervalMs: 250 });
+const adopted: Promise<boolean> = playerClient.session.adoptCookieSession('https://legacy.example.test/api');
+const popupOptions: OAuthPopupOptions = { timeoutMs: 1 };
+const popupBlocked: string = OAuthPopupCode.Blocked;
+void [popupSignIn, popupLink, adopted, popupOptions, popupBlocked];
+// @ts-expect-error the popup sign-in takes a provider name
+void playerClient.session.signInWithPopup();
+// @ts-expect-error unknown popup option
+void playerClient.session.signInWithPopup('google', { windowFeatures: 'popup' });
+// @ts-expect-error the legacy root is required
+void playerClient.session.adoptCookieSession();
+// @ts-expect-error adoption resolves a boolean, not a session
+const adoptedSession: Promise<AuthenticatedSession> = playerClient.session.adoptCookieSession('https://legacy.example.test/api');
+void adoptedSession;
 declare const identities: PlayerIdentities;
 const linkedAt: string | undefined = identities.identities[0]?.linkedAt;
 const identityPlayer: string = identities.playerId;

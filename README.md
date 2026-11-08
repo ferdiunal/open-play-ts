@@ -82,7 +82,7 @@ try {
 
 ## Oyuncu, plugin ve realtime örneği
 
-Oyuncu façade'ı cookie jar'ını kullanır; session/refresh/token gövdesi public state'e veya journal'a girmez. IndexedDB açık bir tercihtir; SSR/Node tarafında `journal: 'memory'` seçimi yapılmalıdır. Her oyuncu mutation'ı (auth `refresh` dahil) 403 aldığında tek bir taze CSRF grant'iyle bir kez yeniden denenir; ikinci 403 çağırana (refresh için `reauthRequired`) iletilir. İstisna: `session.rename`, `session.changePassword` ve kimlik uçları (`signInEmail`, `signUpEmail`, `signInGuest`, `upgradeGuest`) yalnız CSRF/origin reddini yeniden dener: rotated `x-csrf-token` ya da JSON makine kodu (`code`) taşıyan 403 isteğin CSRF katmanından geçtiğini ve reddin uçtan geldiğini gösterir, bu yüzden parola ya da bootstrap sırrı ikinci kez gönderilmez (aşağıda "Görünen ad ve parola" ve "Misafir kimliği saklama"). `account_banned` 403'ü hiçbir mutation'da yeniden gönderilmez.
+Oyuncu façade'ı varsayılan olarak cookie jar'ını kullanır (oyun ve API farklı siteyse jeton kipi: [aşağıdaki bölüm](#jeton-kipi-ve-açılır-pencere-girişi-spec-0240-sdk-0117)); session/refresh/token gövdesi public state'e veya journal'a girmez. IndexedDB açık bir tercihtir; SSR/Node tarafında `journal: 'memory'` seçimi yapılmalıdır. Her oyuncu mutation'ı (auth `refresh` dahil) 403 aldığında tek bir taze CSRF grant'iyle bir kez yeniden denenir; ikinci 403 çağırana (refresh için `reauthRequired`) iletilir. İstisna: `session.rename`, `session.changePassword` ve kimlik uçları (`signInEmail`, `signUpEmail`, `signInGuest`, `upgradeGuest`) yalnız CSRF/origin reddini yeniden dener: rotated `x-csrf-token` ya da JSON makine kodu (`code`) taşıyan 403 isteğin CSRF katmanından geçtiğini ve reddin uçtan geldiğini gösterir, bu yüzden parola ya da bootstrap sırrı ikinci kez gönderilmez (aşağıda "Görünen ad ve parola" ve "Misafir kimliği saklama"). `account_banned` 403'ü hiçbir mutation'da yeniden gönderilmez.
 
 ```ts
 import { CrxError, ErrorKind } from '@ferdiunal/open-play-ts';
@@ -284,6 +284,56 @@ try {
 **Operatör destekli kimlik devri iptal edildi (SPEC-0196 S3, kullanıcı kararı 2026-10-30).** Sunucuda `POST /v1/auth/identity-transfer/start/{provider}` ucu yoktur (404) ve yapılması planlanmıyor; e-postasız kurtarma için kod verilmez. `startIdentityTransfer` ve `OAuthIntent.Transfer` S1'den kalma ölü yüzeydir: **kullanmayın**, çağrı sunucuda 404 döner. Kaldırılması TD-842'dedir; o zamana kadar yöntem imzası bilerek yerinde bırakıldı.
 
 **Bağlı kimlikler.** `listIdentities()` (`GET /v1/auth/identities`) `{ playerId, identities: [{ provider, linkedAt }] }` döndürür (camelCase; `linkedAt` RFC 3339 metni). Yanıt sıkı doğrulanır (tip, UUID, sağlayıcı adı, tarih biçimi, en çok 64 kayıt): beklenmeyen biçim `CrxError(Contract)`, oturum yoksa 401 `CrxError(Auth)` olur; çağrı sürerken oturum değişirse `ScopeChanged`. `unlinkOAuth` bu sürümde yoktur.
+
+### Jeton kipi ve açılır pencere girişi (SPEC-0240, SDK 0.1.17)
+
+Oyun müşterinin kendi alan adında, oyuncu API'si stüdyonun adresindedir (`https://<kısa ad>.open-play.tech/api`): iki taraf farklı sitedir ve `SameSite` çerez gitmez. Bu durumda **jeton kipi** oturumu çerez yerine `Authorization: Bearer` ile taşır ve Google girişi oyun sayfasından ayrılmadan **açılır pencerede** yapılır. Çerez kipi varsayılandır ve değişmedi.
+
+```ts
+const client = createPlayerClient({
+  baseUrl: 'https://my-studio.open-play.tech/api',
+  environmentId,
+  auth: { mode: 'token' }, // storage: localStorage varsayılan; { mode: 'token', storage: özelDepo } ile değişir
+});
+await client.session.restore(); // saklı jeton varsa Bearer ile doğrular; yoksa signedOut
+```
+
+**Davranış.**
+- Her istek `credentials: "omit"` gönderir; saklı oturum varsa `Authorization: Bearer <oturum jetonu>` eklenir. `GET /v1/auth/csrf` hiç çağrılmaz, `x-csrf-token` gönderilmez (sunucu çerezsiz istekte çift gönderimi atlar); `csrf` seçeneği bu kipte yok sayılır. Public plugin okumaları anonim kalır (Bearer yok). Gerçek zamanlı bilet isteği de Bearer taşır.
+- Her giriş yanıtının zarfındaki `tokens.session_token` ve `tokens.refresh_token` saklanır (misafir, e-posta, yenileme, OAuth dönüşü ve açılır pencere talebi). Kısa ömürlü `access_token` (oyun sunucuları içindir) saklanmaz, SDK yüzeyinde yoktur; jetonlar `SessionState`'e, `CrxError`'a ve günlüğe girmez.
+- Depo: pencere bağlamında `localStorage`, anahtar `crx-player-tokens:v1:<API kökü>:<küçük harfli ortam kimliği>` (kök yol önekini de içerir); SSR/Node'da bellek (süreç genelinde paylaşılan depo kullanılmaz); depo fırlatırsa o istemci için bellek. Özel depo `{ getItem, setItem, removeItem }` biçimindedir ve **senkrondur** (`sessionStorage` olduğu gibi uyar; asenkron bir depoyu kendi bellek önbelleğinizle sarın). Jetonlar aynı origin'deki her betiğe okunabilir: sayfada güvenilmeyen betik barındırmayın.
+- Oturum gerektiren bir çağrı (oyuncu API'si, plugin, `GET /v1/auth/session`, bağlama, açılır pencere başlatması) **401** alırsa SDK bir kez `POST /v1/auth/refresh` yapar (gövdede `{ "refresh_token": … }`) ve isteği bir kez yeniden gönderir (aynı gövde ve `Idempotency-Key`). Eşzamanlı 401'ler tek yenilemeyi paylaşır (jeton rotasyonlu: aynı yenileme jetonu iki kez sunulmaz); Web Locks'lu tarayıcı adaptöründe sekmeler arası da. Yenileme reddedilirse (ya da yanıtı kaybolursa) jetonlar silinir ve orijinal 401 çağırana döner; kimlik bilgisi uçları (giriş, kayıt, sıfırlama, çıkış, talep) yenilenmez. `SessionState` kendiliğinden değişmez: uygulama 401'de `restore()` çağırır.
+- `session.refresh()` saklı yenileme jetonunu gövdede yollar. `session.logout()` yenileme jetonunu gövdede yollar ve depoyu siler; yanıt kaybolursa (`logoutUncertain`) jetonlar kalır ve çıkış yeniden denenebilir. 403 bu kipte yeniden gönderilmez (yenilenecek CSRF token'ı yoktur).
+
+**Açılır pencere ile giriş ve bağlama.**
+
+```ts
+import { CrxError, OAuthPopupCode } from '@open-play/sdk';
+
+signInButton.addEventListener('click', async () => {
+  try {
+    const session = await client.session.signInWithPopup('google'); // oturumdaki oyuncuya bağlamak için linkWithPopup('google')
+    renderAuthenticatedPlayer(session.playerId);
+  } catch (error) {
+    if (error instanceof CrxError && error.code === OAuthPopupCode.Blocked) showPopupHelp();               // pencere engellendi
+    else if (error instanceof CrxError && error.code === OAuthPopupCode.HandlerUnavailable) showStudioUrlHelp(); // 409: istemci stüdyo adresinde değil
+    else throw error; // Timeout (varsayılan 300 sn), Cancelled (signal), Http/Auth (ret) ...
+  }
+});
+```
+
+`signInWithPopup(provider, { signal?, timeoutMs?, pollIntervalMs? })` ve `linkWithPopup(provider, options?)` `AuthenticatedSession` döndürür (`completeOAuth` ile aynı tür; oturum `GET /v1/auth/session` ile doğrulanır). **Bir tıklama işleyicisinden doğrudan çağırın:** boş pencere (`window.open("", "crx-oauth", …)`) ilk `await`'ten ÖNCE eşzamanlı açılır; tarayıcı yine engellerse çağrı ağ isteği göndermeden `CrxError(CapabilityUnavailable, code: popup_blocked)` ile biter. Sonra SDK `crypto.getRandomValues` ile 32 baytlık bir talep sırrı üretir, yalnız özetini (`base64url(SHA-256(sır baytları))`, dolgusuz) `POST /v1/auth/oauth/popup/{provider}` ile `{ "intent": "sign_in" | "link", "claim_hash": … }` olarak yollar, pencereyi dönen `url`'e götürür ve `POST /v1/auth/oauth/claim/{provider}` `{ "state", "claim_secret" }` (sır base64url) çağrısını `pollIntervalMs` (1000 ms) aralıkla sorar: `202` bekliyor, `200` giriş zarfı (jeton kipinde jetonlar saklanır; çerez kipinde yanıtın çerezleri oturumu taşır), başka her yanıt akışı durdurur. Talep CSRF başlığı taşımaz. Sağlayıcı sayfasının `Cross-Origin-Opener-Policy`'si `window.opener` bağını keser; SDK bu yüzden `popup.closed`, `window.opener` ya da pencere mesajına dayanmaz, yalnız sonda pencereyi kapatmayı dener (hata yutulur). Pencereyi kullanıcı kapatsa bile akış `timeoutMs` (300000 ms) dolana ya da `signal` iptal edilene kadar sürer: bir "Vazgeç" düğmesi `AbortController` ile `CrxError(Cancelled)` üretir. Bekleme sırasında oturum durumu değişmez. `linkWithPopup` başlatma ve talepte oturumu (Bearer ya da çerez) taşır; `authenticated` değilse pencere açmadan `CrxError(Auth)` verir. Sunucunun kesin retleri (409 kimlik başka sürücüde, 422 zaten bağlı, 429) `CrxError(Http)` olarak döner ve oturumu düşürmez. İstemci stüdyo adresinde değilse başlatma 409 `oauth_handler_unavailable` verir (`OAuthPopupCode.HandlerUnavailable`).
+
+**Çerezden jetona geçiş.** Çerez kipinde oturum açmış oyuncu jeton kipine bir kez taşınır; eski kök, sayfayla aynı site olmalıdır (çerezler orada geçerlidir):
+
+```ts
+if (await client.session.adoptCookieSession('https://api.example.com/open-play')) await client.session.restore();
+```
+
+`adoptCookieSession(legacyRootUrl)` eski kökte `GET /v1/auth/csrf` ve ardından `POST /v1/auth/refresh` (çerezli, `x-csrf-token` + `x-crx-env`, gövdesiz) gönderir; yanıttaki jetonları saklar ve `true` döner. Eski kökte oturum yoksa (401/403) `false` döner, hata fırlatmaz. Ağ hatası, 5xx ya da zarf dışı yanıt hata fırlatır (belirsiz sonuç "oturum yok" sayılmaz). Kök `baseUrl` ile aynı kuralla doğrulanır (HTTPS, loopback'te HTTP; kimlik bilgisi/sorgu/fragment yok); jeton kipinde değilse `CrxError(Configuration)`. Oturum durumunu değiştirmez (`restore()` çağırın) ve eski çerez oturumunun yenileme jetonunu döndürür: sayfa açılışında her seferinde değil, bir kez çağırın.
+
+**Değişiklik notu (SDK):** `PlayerClientOptions.auth` artık `{ mode: 'cookie' } | { mode: 'token', storage? }`'dir; `PlayerSession`'a `signInWithPopup`, `linkWithPopup` ve `adoptCookieSession` eklendi (yeni, geriye uyumlu). Arayüzü kendi sahtelerinde uygulayanlar bu üyeleri eklemelidir. Yeni dışa aktarımlar: `OAuthPopupCode`, `OAuthPopupOptions`, `PlayerTokenAuth`, `PlayerTokenStorage`, `PlayerCookieAuth`.
+
 
 ### Görünen ad ve parola
 
