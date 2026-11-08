@@ -1,5 +1,19 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.17] — 2026-11-08
+
+**Change ID:** CHG-0379 (Open Play CHG-1007 / SPEC-0240: jeton kipi, açılır pencere girişi, çerez oturumunu taşıma)
+**Spec:** `docs/specs/SPEC-0379-sdk-0.1.17-token-popup.md`
+**Commit:** `ae868c8`
+
+0.1.17, Open Play `sdks/typescript` kopyasının CHG-1007 değişimini (main `57a4b20e9`..`4d88d5bd6`) taşır. Oyun müşterinin alan adında, API stüdyonun adresinde olduğunda çerez gitmez; bu sürüm oturumu jetonla taşır ve Google girişini oyundan ayrılmadan açılır pencerede yapar.
+
+- **Jeton kipi.** `auth: { mode: "token", storage? }`: `credentials: "omit"`, `Authorization: Bearer`, CSRF çağrısı yok; jetonlar `localStorage`'da (`crx-player-tokens:v1:<kök>:<ortam>`), 401'de tek yenileme + tek tekrar (eşzamanlı 401'ler tek yenilemeyi paylaşır), realtime bileti Bearer. Çerez kipi varsayılandır ve değişmedi.
+- **Açılır pencere.** `session.signInWithPopup(provider, options?)` / `session.linkWithPopup(provider, options?)`; pencere ilk `await`'ten önce açılır (`popup_blocked`), sonuç `POST /v1/auth/oauth/claim/{provider}` ile talep sırrıyla alınır (`OAuthPopupCode`).
+- **Geçiş.** `session.adoptCookieSession(legacyRootUrl)`: çerezle açılmış oturumu bir kez jetona taşır.
+- Birleştirme: `player.ts` temiz uydu; `index.ts` dışa aktarımları, oturum üyesi testi (`rename` korundu), `test/types.ts` içe aktarımı ve README elle. README örnekleri nötr adreslerle. `src/generated/pin.json` alınmadı (SPEC-0363).
+- Kapılar: typecheck, build PASS; `npm test` 539/539; `check:bundle` PASS (player.js 41,572 B gzip); `npm pack --dry-run` ürün adı taraması 0. Koşmayan: `test:browser` (Chromium yok).
+
 ## [0.1.16] — 2026-11-04
 
 **Change ID:** CHG-0378 (Open Play TD-1670: oyuncu verisi, hesap silme, paket adı seçeneği)

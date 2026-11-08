@@ -344,8 +344,8 @@ test('the session facade serves the e-mail/password surface next to guest and OA
   const client = newClient(fakeHost());
   const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(client.session)).sort();
   assert.deepEqual(methods, [
-    'changePassword', 'completeGoogleOAuth', 'completeOAuth', 'constructor', 'deleteAccount', 'linkOAuth', 'listIdentities', 'logout', 'refresh', 'rename',
-    'requestPasswordReset', 'resetPassword', 'restore', 'signInEmail', 'signInGuest', 'signUpEmail',
+    'adoptCookieSession', 'changePassword', 'completeGoogleOAuth', 'completeOAuth', 'constructor', 'deleteAccount', 'linkOAuth', 'linkWithPopup', 'listIdentities', 'logout', 'refresh', 'rename',
+    'requestPasswordReset', 'resetPassword', 'restore', 'signInEmail', 'signInGuest', 'signInWithPopup', 'signUpEmail',
     'startGoogleOAuth', 'startIdentityTransfer', 'startOAuth', 'state', 'subscribe', 'upgradeGuest',
   ]);
   // The user decision of 2026-10-30 covers e-mail/password, password reset and password change, not magic link.
