@@ -165,6 +165,12 @@ const client = createPlayerClient({
 });
 ```
 
+**Sayfa FPS raporu (`perfReport`, Open Play SPEC-0248, 0.1.18).** Tarayıcıda `RealtimeClient`, sayfanın kare hızını kendiliğinden ölçer ve her 5 sn'de bir `PerfReport { protocolVersion: 1, fps, fpsLow, windowMs }` çerçevesi yollar (`fps` pencere ortalaması, `fpsLow` penceredeki en düşük tam 1 sn'lik kova, ikisi de 0..1000 tamsayı). Rapor yalnız bilet yanıtı (`POST /v1/realtime/tickets`) `x-crx-realtime-features: perf_report` başlığını taşıyorsa gönderilir; eski sunucu ya da `CRX_LIVE_MONITOR=off` açık sunucu başlığı vermez ve SDK hiçbir şey göndermez (eski sunucu bilinmeyen çerçevede soketi kapatırdı). Ölçüm `requestAnimationFrame` ve `cancelAnimationFrame` olan ortamda çalışır (Node ve işçide kendiliğinden kapalıdır), sayfa gizliyken durur ve gizlilik içeren pencere atılır; soket kopunca durur, yeniden bağlanınca yeni biletin başlığına göre yeniden başlar. `perfReport: false` ölçümü hiç başlatmaz. Değerler istemci beyanıdır: panelde "bildirilen" olarak görünür, oynanışta ya da hile savunmasında kullanılmaz. Unity C# SDK'da yoktur.
+
+```ts
+const client = createPlayerClient({ baseUrl, environmentId, realtime: { perfReport: false } }); // FPS raporunu kapatır
+```
+
 **İlişkisiz `ResyncRequired` (SPEC-0374 / Open Play SPEC-0181, 0.1.12).** Sunucu `ResyncRequired` hatasını yalnız join'in `requestId`'siyle ya da `requestId`'siz durable iletici görevinden yazar. SDK artık tam resync'i yalnız ilgili aboneliğe gönderir: korelasyonlu join/girdi → o abonelik; `requestId` var ama bekleyen hiçbir isteğe bağlanmıyorsa (geç yanıt) yok sayılır; `requestId` yoksa yalnız cursor taşıyan (durable) abonelikler. Başka bir aboneliğin join hatası canlı aboneliklere tam resync yaptırmaz.
 
 `CommandHandle.lookup()` sonucu oyun-bağımsız bir `committed | pending | rejected | notFound | expired` discriminated union'dır. `committed` response schema ile decode edilir; `pending`, `rejected` ve `expired` aynı command'ı tekrar göndermez. `notFound`, backend B3 sözleşmesi exact-key replay'e izin veriyorsa yalnız aynı idempotency key ile `resume()` kapısını açar. Gerçek result endpoint'i descriptor'ın `resultPath` alanından generated binding ile gelir; SDK consumer endpoint'i uydurmaz.
