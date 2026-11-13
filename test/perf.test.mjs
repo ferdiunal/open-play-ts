@@ -1,9 +1,13 @@
 // SPEC-0248 K9–K11: sayfa FPS ölçümü (`FrameRateMeter`) ve `RealtimeClient`'ın `PerfReport` çerçevesi.
-// Ölçüm kuralları: fps = kare x 1000 / geçen ms (tam sayı), fpsLow = penceredeki en düşük TAM 1 sn'lik kova,
-// gizlilik görülen pencere atılır, değerler 1000'de kırpılır. İstemci yalnız bilet yanıtı `perf_report` özelliğini
-// duyurduysa rapor yollar (eski sunucu bilinmeyen çerçevede soketi kapatır).
+// Ölçüm kuralları: fps = yuvarlanmış (kare x 1000 / geçen ms) (tam sayı; kesirli kare zamanlarında `floor` her pencerede bir eksik
+// okurdu), fpsLow = penceredeki en düşük TAM 1 sn'lik kova, kare zamanı rAF geri çağrısının kendi damgasıdır, gizlilik görülen
+// ya da `visibilitychange` ile bozulan pencere atılır, değerler 1000'de kırpılır. İstemci yalnız bilet yanıtı `perf_report`
+// özelliğini duyurduysa rapor yollar (eski sunucu bilinmeyen çerçevede soketi kapatır). Çerçeve biçimi, Rust'ın da okuduğu
+// `realtime-client-perf-frames.json` vektörüne karşı sınanır.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { FrameRateMeter } from '../dist/perf.js';
 import { RealtimeClient } from '../dist/realtime.js';
 
@@ -199,6 +203,60 @@ test('an_error_thrown_by_onWindow_does_not_stop_the_meter', () => {
   meter.stop();
 });
 
+test('jittered_timestamps_read_the_true_rate', () => {
+  // Gerçek ekranlar kare zamanını tam ms'ye oturtmaz: ±0,3 ms titreşimde `floor` pencerelerin ~%58'inde bir eksik (59) okurdu.
+  // Her pencere gerçek hızı (60, 144, 30) okumalı; fpsLow en çok bir kare oynar ama fps'i aşmaz.
+  for (const [hz, seed] of [[60, 12345], [144, 777], [30, 4242]]) {
+    const frames = new FakeFrames();
+    const { meter, windows } = meterOf(frames);
+    meter.start();
+    let state = seed;
+    const jitter = () => { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; return (state / 0x100000000 - 0.5) * 0.6; };
+    const frameMs = 1000 / hz;
+    for (let index = 0; index <= hz * 100; index++) frames.at(index * frameMs + jitter());
+    assert.ok(windows.length >= 19, `${hz} Hz: yeterli pencere`);
+    for (const window of windows) {
+      assert.equal(window.fps, hz, `${hz} Hz: fps ${window.fps}`);
+      assert.ok(window.fpsLow <= window.fps && window.fpsLow >= hz - 2, `${hz} Hz: fpsLow ${window.fpsLow}`);
+      assert.ok(window.windowMs >= 5000 && window.windowMs <= 5000 + Math.ceil(frameMs), `${hz} Hz: windowMs ${window.windowMs}`);
+    }
+    meter.stop();
+  }
+});
+
+test('reads_the_frame_timestamp_not_the_clock', () => {
+  const frames = new FakeFrames();
+  // rAF'in kendi damgası vsync anıdır; geri çağrı içinde saati okumak ana iş parçacığı gecikmesini ölçüme katar.
+  const { meter, windows } = meterOf(frames, { now: () => { throw new Error('now() kare geri çağrısında okunmamalı'); } });
+  meter.start();
+  frameRun(frames, 0, 5000, 20);
+  assert.deepEqual(windows, [{ fps: 50, fpsLow: 50, windowMs: 5000 }]);
+  meter.stop();
+});
+
+test('falls_back_to_the_injected_clock_when_the_callback_has_no_timestamp', () => {
+  const frames = new FakeFrames();
+  // Damga vermeyen bir rAF çoklu doldurması (polyfill): ölçüm enjekte edilen saate düşer.
+  const { meter, windows } = meterOf(frames, { raf: (callback) => frames.request(() => callback()) });
+  meter.start();
+  frameRun(frames, 0, 5000, 20);
+  assert.deepEqual(windows, [{ fps: 50, fpsLow: 50, windowMs: 5000 }]);
+  meter.stop();
+});
+
+test('discardWindow_drops_the_running_window_and_the_next_frame_opens_a_clean_one', () => {
+  const frames = new FakeFrames();
+  const { meter, windows } = meterOf(frames);
+  meter.discardWindow(); // durmuşken zararsız
+  meter.start();
+  frameRun(frames, 0, 2000, 20);
+  meter.discardWindow();
+  frameRun(frames, 2020, 7020, 20);
+  assert.deepEqual(windows, [{ fps: 50, fpsLow: 50, windowMs: 5000 }], 'yalnız atıştan sonra açılan temiz pencere raporlanır');
+  meter.stop();
+  meter.discardWindow();
+});
+
 // ── RealtimeClient: PerfReport ───────────────────────────────────────────────────────────────
 
 class FakeWebSocket {
@@ -278,11 +336,11 @@ function installFrames(frames) {
   };
 }
 
-/** Saati `to` ms'ye ilerleterek (kare başına `step`) kare üretir; istemci ölçümü `clock.now`'dan okur. */
+/** Saati `to` ms'ye ilerleterek (kare başına `step`) kare üretir; kare zamanı rAF damgasıdır (`frames.at`), saat zamanlayıcıları da ilerler. */
 function clientFrames(frames, clock, from, to, step) {
   for (let time = from; time <= to; time += step) {
     clock.advance(time - clock.time);
-    frames.fire();
+    frames.at(time);
   }
 }
 
@@ -436,6 +494,109 @@ test('a_blocked_socket_buffer_skips_the_report_and_keeps_the_connection', async 
     socket.bufferedAmount = 0;
     clientFrames(frames, clock, 5020, 10_000, 20);
     assert.deepEqual(perfReports(socket), [steady]);
+    await realtime.close();
+  } finally { restore(); }
+});
+
+// ── RealtimeClient: sekme gizlenmesi ve ortak tel vektörü ─────────────────────────────────────
+
+/** `visibilitychange` dinleyicilerini sayan dar `document` sahtesi. */
+function fakeDocument() {
+  const listeners = new Map();
+  return {
+    visibilityState: 'visible',
+    addEventListener(type, listener) { const set = listeners.get(type) ?? new Set(); set.add(listener); listeners.set(type, set); },
+    removeEventListener(type, listener) { listeners.get(type)?.delete(listener); },
+    count: () => listeners.get('visibilitychange')?.size ?? 0,
+    /** Görünürlüğü değiştirip `visibilitychange` olayını yollar. */
+    set(state) { this.visibilityState = state; for (const listener of [...(listeners.get('visibilitychange') ?? [])]) listener({ type: 'visibilitychange' }); },
+  };
+}
+
+/** `globalThis.document`'i sahteyle değiştirir; geri alma işlevini döndürür. */
+function installDocument(document) {
+  const had = Object.hasOwn(globalThis, 'document');
+  const saved = globalThis.document;
+  Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: document });
+  return () => { if (had) globalThis.document = saved; else Reflect.deleteProperty(globalThis, 'document'); };
+}
+
+test('a_short_hide_drops_the_running_window_and_the_next_one_is_clean', async () => {
+  const frames = new FakeFrames();
+  const restoreFrames = installFrames(frames);
+  const document = fakeDocument();
+  const restoreDocument = installDocument(document);
+  try {
+    const { realtime, clock } = setup({ header: 'perf_report' });
+    const socket = await openRealtime(realtime);
+    assert.equal(document.count(), 1, 'ölçüm başlayınca tek visibilitychange dinleyicisi');
+    // 2 sn akıcı kare, sonra oyuncu 1,5 sn başka sekmeye geçer (tarayıcı rAF'i durdurur: gizli sayfada hiçbir kare `visible() === false` görmez).
+    clientFrames(frames, clock, 0, 2000, 20);
+    document.set('hidden');
+    clock.advance(1500);
+    document.set('visible');
+    clientFrames(frames, clock, 3520, 9000, 20);
+    // 3 sn'lik boşluk kuralı bu kısa gizlenmeyi yakalayamaz; yarım kalan pencere atılır, dönüşten sonraki temiz pencere raporlanır.
+    assert.deepEqual(perfReports(socket), [steady]);
+    await realtime.close();
+  } finally { restoreDocument(); restoreFrames(); }
+});
+
+test('the_visibility_listener_follows_the_meter', async () => {
+  const frames = new FakeFrames();
+  const restoreFrames = installFrames(frames);
+  const document = fakeDocument();
+  const restoreDocument = installDocument(document);
+  try {
+    // Başlık yoksa ölçüm yoktur, dinleyici de yoktur.
+    const bare = setup({ header: undefined });
+    await openRealtime(bare.realtime);
+    assert.equal(document.count(), 0);
+    await bare.realtime.close();
+
+    // Soket kopunca dinleyici kalkar; yeniden bağlanıp özellik duyurulunca yeniden tek dinleyici olur.
+    const { realtime, clock } = setup({ header: 'perf_report' });
+    const first = await openRealtime(realtime);
+    assert.equal(document.count(), 1);
+    first.close(1006, 'network lost');
+    assert.equal(document.count(), 0, 'soket kopunca ölçümle birlikte kalktı');
+    clock.advance(1000);
+    await tick();
+    const second = FakeWebSocket.instances.at(-1);
+    second.open();
+    second.receive({ type: 'Ready', protocolVersion: 1, connectionId: connectionB, playerId: player, sessionEpoch: '8', authorityGeneration: '3' });
+    await tick();
+    await tick();
+    assert.equal(document.count(), 1, 'yeniden başlayan ölçüm tek dinleyici ekler');
+    await realtime.close();
+    assert.equal(document.count(), 0, 'kapanışta kalktı');
+  } finally { restoreDocument(); restoreFrames(); }
+});
+
+/** Rust'ın da okuduğu ortak PerfReport vektörleri: Open Play'de `sdks/contract/`, yayımlanan SDK deposunda `contract/` altındadır. */
+const perfVectorPath = [
+  new URL('../../contract/realtime-client-perf-frames.json', import.meta.url),
+  new URL('../contract/realtime-client-perf-frames.json', import.meta.url),
+].map((url) => fileURLToPath(url)).find((path) => existsSync(path));
+
+test('perf_report_frame_matches_the_shared_wire_vector', async () => {
+  assert.ok(perfVectorPath, 'realtime-client-perf-frames.json bulunamadı');
+  const vector = JSON.parse(readFileSync(perfVectorPath, 'utf8')).frames.find((frame) => frame.label === 'perf-report-typical');
+  assert.ok(vector, 'perf-report-typical vektörü yok');
+  const wire = JSON.parse(vector.wire);
+  assert.deepEqual(wire, vector.expect, 'vektörün kendi wire ve expect alanları aynı çerçeveyi anlatır');
+  const frames = new FakeFrames();
+  const restore = installFrames(frames);
+  try {
+    const { realtime, clock } = setup({ header: 'perf_report' });
+    const socket = await openRealtime(realtime);
+    // Ölçümü vektörün değerlerine sür: `fps` Hz'de düzenli kareler, `windowMs` uzunluğunda tek pencere.
+    clientFrames(frames, clock, 0, vector.expect.windowMs, 1000 / vector.expect.fps);
+    const sent = perfReports(socket);
+    assert.equal(sent.length, 1);
+    assert.deepEqual(sent[0], wire);
+    assert.deepEqual(sent[0], vector.expect);
+    assert.deepEqual(Object.keys(sent[0]).sort(), Object.keys(wire).sort(), 'anahtar kümesi tel anahtar kümesiyle birebir aynı');
     await realtime.close();
   } finally { restore(); }
 });

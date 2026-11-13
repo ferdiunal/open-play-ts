@@ -5,7 +5,9 @@
  * Ölçüm oyun koduna dokunmadan SDK içinde yapılır; tarayıcı API'leri (`requestAnimationFrame`, saat, sayfa görünürlüğü)
  * dışarıdan verildiği için sınıf Node testlerinde deterministik koşar.
  * **Kapsam:** Kare sayımı, 1 sn'lik kovalar, pencere kapanışı ve geçersiz pencerelerin (gizli sayfa, kare boşluğu,
- * geri giden saat) atılması. Ağ, soket ve çerçeve biçimi `realtime.ts`'tedir.
+ * geri giden saat, `discardWindow()` ile atılanlar) atılması. Ağ, soket ve çerçeve biçimi `realtime.ts`'tedir.
+ * **Kare zamanı:** `requestAnimationFrame` geri çağrısının kendi zaman damgası (vsync anı) kullanılır; geri çağrı içinde saati okumak
+ * ana iş parçacığı gecikmesini ölçüme katar ve `fps`'i sistematik oynatır. Damga yoksa (çoklu doldurma) `now()`'a düşülür.
  * **Sahip olduğu tipler:** `FrameRateMeter`, `FrameRateMeterOptions`, `FrameRateWindow`.
  *
  * Değerler istemci beyanıdır: panelde "bildirilen" olarak gösterilir, oynanışta ya da hile savunmasında kullanılmaz.
@@ -25,13 +27,19 @@ const VALUE_CAP = 1_000;
  * İki kare arasında bu süreden uzun boşluk (ms) sayfanın askıya alındığını gösterir.
  *
  * Gizli sekmede tarayıcı kare üretmez; sayfa dönünce ilk karede `visible()` doğrudur ama aradaki boşluk sahte düşük
- * FPS üretirdi. Daha kısa takılmalar (örneğin 1-3 sn) gerçek ölçümdür ve `fpsLow`'a sıfır kova olarak yansır.
+ * FPS üretirdi. Daha kısa takılmalar (örneğin 1-3 sn) gerçek ölçümdür ve `fpsLow`'a sıfır kova olarak yansır; kısa bir
+ * gizlenmeyi (alt-tab) bu kural yakalayamaz, onu `visibilitychange` ile çağrılan `discardWindow()` atar.
  */
 const SUSPENSION_GAP_MS = 3_000;
 
 /** Bir pencerenin ölçüm sonucu. */
 export interface FrameRateWindow {
-  /** Pencerede saniyedeki kare sayısı: `floor(kare x 1000 / geçen ms)`, 0..=1000. */
+  /**
+   * Pencerede saniyedeki kare sayısı: `round(kare x 1000 / geçen ms)`, 0..=1000.
+   *
+   * Yuvarlanır, kesilmez: kare sayısı tam sayıdır ama geçen süre kesirlidir (5 sn'lik pencere 5 000,4 ms sürebilir), `floor` bu yüzden
+   * 60 Hz'lik sağlıklı bir ekranda pencerelerin yarısından çoğunda bir eksik (59) okurdu.
+   */
   readonly fps: number;
   /** Penceredeki en düşük tam 1 sn'lik kovanın kare sayısı, 0..=`fps`. */
   readonly fpsLow: number;
@@ -45,7 +53,7 @@ export interface FrameRateMeterOptions {
   readonly raf: (callback: (timestamp: number) => void) => number;
   /** `cancelAnimationFrame` eşdeğeri. */
   readonly caf: (handle: number) => void;
-  /** Milisaniye cinsinden saat; kare zamanı ve pencere uzunluğu bundan hesaplanır. */
+  /** Milisaniye cinsinden saat; yalnız `raf` geri çağrısı zaman damgası vermezse kare zamanı bundan okunur. */
   readonly now: () => number;
   /** Sayfa şu an görünür mü (`document.visibilityState !== "hidden"`). */
   readonly visible: () => boolean;
@@ -62,7 +70,8 @@ export interface FrameRateMeterOptions {
  * ya da sunucu tick'inden türetilemez.
  * **Kullanım:** `start()` kare döngüsünü başlatır, `stop()` bekleyen kareyi iptal eder. Pencereler ardışıktır: kapanış
  * karesi bir sonraki pencerenin ilk karesidir, kare kaybolmaz. Gizli sayfa görülen, kare boşluğu içeren ya da saati
- * geri giden pencere rapor üretmeden atılır; sıfır ya da uydurma değer yazılmaz.
+ * geri giden pencere rapor üretmeden atılır; sıfır ya da uydurma değer yazılmaz. Sayfa gizlenip dönünce tarayıcı kare
+ * üretmez ve hiçbir kare gizliliği görmez: `visibilitychange` olayını dinleyen çağıran `discardWindow()` ile yarım pencereyi atar.
  */
 export class FrameRateMeter {
   readonly #raf: (callback: (timestamp: number) => void) => number;
@@ -122,11 +131,22 @@ export class FrameRateMeter {
     if (handle !== undefined) this.#caf(handle);
   }
 
-  /** Her karede çalışır: önce sonraki kareyi ister (geri çağrı hata verse de döngü sürer), sonra kareyi işler. */
-  readonly #tick = (): void => {
+  /**
+   * Yarım kalan pencereyi atar; sonraki görünür kare temiz bir pencere açar. Durmuşken çağrılması zararsızdır.
+   *
+   * **Neden var:** Gizli sekmede tarayıcı `requestAnimationFrame`'i durdurur; hiçbir kare `visible() === false` görmez ve 3 sn'den kısa
+   * gizlenme (alt-tab) kare boşluğu kuralına da takılmaz. Pencere sahte düşük `fps` ve boş kovayla raporlanırdı. Çağıran sayfa
+   * görünürlüğü değişince (`visibilitychange`) bunu çağırır.
+   */
+  discardWindow(): void {
+    this.#resetWindow();
+  }
+
+  /** Her karede çalışır: önce sonraki kareyi ister (geri çağrı hata verse de döngü sürer), sonra kareyi işler; kare zamanı geri çağrının damgasıdır (yoksa `now()`). */
+  readonly #tick = (timestamp: number): void => {
     if (!this.#running) return;
     this.#handle = this.#raf(this.#tick);
-    this.#onFrame(this.#now(), this.#visible());
+    this.#onFrame(typeof timestamp === "number" && Number.isFinite(timestamp) ? timestamp : this.#now(), this.#visible());
   };
 
   /** Bir kareyi pencereye işler; pencere süresi dolduysa kapatır ve kapanış karesinden yenisini açar. */
@@ -174,7 +194,7 @@ export class FrameRateMeter {
 
   /** Kapanan geçerli pencerenin sonucunu hesaplayıp geri çağrıya verir. */
   #emit(elapsed: number): void {
-    const fps = Math.min(VALUE_CAP, Math.floor((this.#frames * 1000) / elapsed));
+    const fps = Math.min(VALUE_CAP, Math.round((this.#frames * 1000) / elapsed));
     // Yalnız TAM kovalar sayılır; kovası hiç kare almamış dilim (takılma) sıfır sayılır.
     const fullBuckets = Math.floor(elapsed / BUCKET_MS);
     let lowest = Number.POSITIVE_INFINITY;

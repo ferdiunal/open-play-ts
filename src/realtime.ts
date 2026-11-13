@@ -165,11 +165,10 @@ export enum RealtimeErrorCode {
  * Sunucunun bilet yanıtında (`x-crx-realtime-features`, virgülle ayrılmış liste) duyurduğu isteğe bağlı protokol özellikleri.
  *
  * **Neden yazıldı:** Eski sunucu tanımadığı istemci çerçevesinde soketi kapatır; yeni çerçeve türü yalnız sunucu özelliği
- * açıkça duyurduysa gönderilir. Metin karşılaştırması bu enum üzerinden yapılır, bilinmeyen değerler yok sayılır
- * (SPEC-0248 K10).
+ * açıkça duyurduysa gönderilir. Metin karşılaştırması bu enum üzerinden yapılır, bilinmeyen değerler yok sayılır.
  */
 export enum RealtimeFeature {
-  /** Sunucu `PerfReport` çerçevesini kabul eder (sayfa FPS raporu, SPEC-0248 K9). */
+  /** Sunucu `PerfReport` çerçevesini kabul eder (sayfa FPS raporu). */
   PerfReport = "perf_report",
 }
 
@@ -365,11 +364,12 @@ export interface RealtimeClientOptions {
    */
   readonly reconnectBaseMs?: number;
   /**
-   * Sayfa FPS ölçümünü `PerfReport` çerçevesi olarak raporlar (varsayılan `true`; SPEC-0248 K11).
+   * Sayfa FPS ölçümünü `PerfReport` çerçevesi olarak raporlar (varsayılan `true`).
    *
    * Yalnız bağlıyken, bilet yanıtı `x-crx-realtime-features: perf_report` duyurduysa ve ortamda `requestAnimationFrame`
-   * ile `cancelAnimationFrame` varsa (tarayıcı; Node ve işçide kendiliğinden kapalı) çalışır. Her 5 sn'lik pencere sonunda
-   * `fps` ve en düşük 1 sn'lik kova `fpsLow` gönderilir; sayfa gizliyken ölçüm durur ve gizlilik içeren pencere atılır.
+   * ile `cancelAnimationFrame` varsa çalışır (tarayıcı sayfası; Node'da kendiliğinden kapalıdır, `requestAnimationFrame` sunan
+   * bir işçi ortamında da çalışır). Her 5 sn'lik pencere sonunda `fps` ve en düşük 1 sn'lik kova `fpsLow` gönderilir; sayfa
+   * gizliyken ölçüm durur, gizlenme ya da dönüş (`visibilitychange`) yarım pencereyi atar.
    * Değerler istemci beyanıdır: panelde "bildirilen" yazılır, oynanışta ya da hile savunmasında kullanılmaz. `false` ölçümü
    * hiç başlatmaz.
    */
@@ -1105,6 +1105,8 @@ export class RealtimeClient implements RealtimeConnection {
   #authTimer: TimerState | undefined;
   #heartbeatTimer: TimerState | undefined;
   #perfMeter: FrameRateMeter | undefined;
+  /** `visibilitychange` dinleyicisi (`document` varsa); ölçümle birlikte kurulur ve kalkar. */
+  #perfVisibility: (() => void) | undefined;
   #reconnectTimer: TimerState | undefined;
   #reconnectAttempt = 0;
   readonly #reconnectBaseMs: number;
@@ -2182,16 +2184,28 @@ export class RealtimeClient implements RealtimeConnection {
       });
       this.#perfMeter = meter;
       meter.start();
+      // Gizli sekmede tarayıcı rAF'i durdurur: hiçbir kare gizliliği görmez ve kısa bir gizlenme (alt-tab) kare boşluğu kuralına takılmaz.
+      // Sayfa görünürlüğü değişince yarım pencere atılır; böylece gizlenme içeren pencere sahte düşük FPS ve boş kovayla raporlanmaz.
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        const onVisibility = (): void => meter.discardWindow();
+        document.addEventListener("visibilitychange", onVisibility);
+        this.#perfVisibility = onVisibility;
+      }
     } catch {
       // Ölçüm telemetridir: kurulamazsa bağlantı etkilenmez.
       this.#perfMeter = undefined;
     }
   }
 
-  /** Ölçümü durdurur ve bekleyen kareyi iptal eder; ölçüm yoksa etkisizdir. */
+  /** Ölçümü durdurur, bekleyen kareyi iptal eder ve `visibilitychange` dinleyicisini kaldırır; ölçüm yoksa etkisizdir. */
   #stopPerfMeter(): void {
     const meter = this.#perfMeter;
     this.#perfMeter = undefined;
+    const onVisibility = this.#perfVisibility;
+    this.#perfVisibility = undefined;
+    if (onVisibility !== undefined && typeof document !== "undefined") {
+      try { document.removeEventListener("visibilitychange", onVisibility); } catch { /* geç temizlik hatası kapanışı bozamaz */ }
+    }
     if (meter === undefined) return;
     try { meter.stop(); } catch { /* geç iptal hatası temizliği bozamaz */ }
   }
