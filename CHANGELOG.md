@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0380 (Open Play CHG-1098 / SPEC-0248 S3: sayfa FPS raporu)
 **Spec:** `docs/specs/SPEC-0380-sdk-0.1.18-perf-report.md`
-**Commit:** `8841dca`, `e66476c` (kod; mesajlarda Open Play numarası CHG-1098 geçer), kayıt PIN_REL
+**Commit:** `8841dca`, `e66476c` (kod; mesajlarda Open Play numarası CHG-1098 geçer), kayıt `b27840b`
 
 0.1.18, Open Play `sdks/typescript` kopyasının SPEC-0248 S3 değişimini (son inceleme düzeltmeleri dahil, Open Play `0f9f7caca`) taşır. Sunucu 2026-11-14'te canlıya çıktıktan sonra yayımlandı.
 
