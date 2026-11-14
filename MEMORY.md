@@ -1,5 +1,9 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0380 / SPEC-0380 (2026-11-14):** 0.1.18 = Open Play `0f9f7caca` (CHG-1098, SPEC-0248 S3) page FPS report: `FrameRateMeter`,
+  `PerfReport` frame only when the ticket says `x-crx-realtime-features: perf_report`, `perfReport: false` opt-out; on `feat/spec0380-sdk-0.1.18-perf-report`.
+  Publish is local, after the server deploy (Open Play CHG-1102). → CHG-0380
+
 - **CHG-0379 / SPEC-0379 (2026-11-08):** 0.1.17 = Open Play `4d88d5bd` (CHG-1007, SPEC-0240) token mode, `signInWithPopup`/`linkWithPopup`,
   `adoptCookieSession`, realtime ticket Bearer, on `feat/spec0379-sdk-0.1.17-token-popup`; `rename` kept; README examples neutral. Publish is local. → CHG-0379
 
