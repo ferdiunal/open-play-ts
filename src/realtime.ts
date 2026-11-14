@@ -12,6 +12,7 @@
 
 import { canonicalJson, dataRecord, parseJson, stringifyJson, type JsonValue } from "./json.js";
 import { CrxError, ErrorKind, readErrorEnvelope } from "./error.js";
+import { FrameRateMeter, type FrameRateWindow } from "./perf.js";
 import {
   asInputSeq,
   asIdempotencyKey,
@@ -158,6 +159,48 @@ export enum RealtimeErrorCode {
   Unavailable = "Unavailable",
   /** Subscription yeni authoritative snapshot istemeli. */
   ResyncRequired = "ResyncRequired",
+}
+
+/**
+ * Sunucunun bilet yanıtında (`x-crx-realtime-features`, virgülle ayrılmış liste) duyurduğu isteğe bağlı protokol özellikleri.
+ *
+ * **Neden yazıldı:** Eski sunucu tanımadığı istemci çerçevesinde soketi kapatır; yeni çerçeve türü yalnız sunucu özelliği
+ * açıkça duyurduysa gönderilir. Metin karşılaştırması bu enum üzerinden yapılır, bilinmeyen değerler yok sayılır.
+ */
+export enum RealtimeFeature {
+  /** Sunucu `PerfReport` çerçevesini kabul eder (sayfa FPS raporu). */
+  PerfReport = "perf_report",
+}
+
+/** Bilet yanıtının özellik başlığı; sunucu CORS `Access-Control-Expose-Headers` listesine ekler. */
+const REALTIME_FEATURES_HEADER = "x-crx-realtime-features";
+
+/**
+ * `x-crx-realtime-features` başlık değerini enum kümesine çevirir.
+ *
+ * **Neden yazıldı:** Başlık sunucu sürümüne göre büyüyebilir; bilinmeyen değer hata değil, yok sayılır.
+ * **Kullanım:** Yalnız bilet yanıtı okunurken çağrılır.
+ *
+ * # Parametreler
+ * - `header: string | null` — ham başlık değeri; başlık yoksa `null`
+ *
+ * # Dönüş
+ * - `ReadonlySet<RealtimeFeature>` — duyurulan ve bu SDK'nın tanıdığı özellikler; başlıksız yanıtta boş
+ */
+function parseRealtimeFeatures(header: string | null): ReadonlySet<RealtimeFeature> {
+  const features = new Set<RealtimeFeature>();
+  if (header === null) return features;
+  const tokens = new Set(header.split(",").map((token) => token.trim()));
+  for (const feature of Object.values(RealtimeFeature)) if (tokens.has(feature)) features.add(feature);
+  return features;
+}
+
+/** Bilet isteğinin sonucu: tek kullanımlık bilet ve sunucunun duyurduğu özellikler. */
+interface IssuedTicket {
+  /** `Authenticate` çerçevesinde gönderilecek opak bilet. */
+  readonly ticket: string;
+  /** Yanıt başlığından okunan, SDK'nın tanıdığı özellikler. */
+  readonly features: ReadonlySet<RealtimeFeature>;
 }
 
 /** Native WebSocket'in test edilebilir dar alt yüzeyi. */
@@ -320,6 +363,17 @@ export interface RealtimeClientOptions {
    * tek soket düşmesi 1–2 s yerine ~0,3 s, üç deneme 7–14 s yerine ~2–4 s sürer.
    */
   readonly reconnectBaseMs?: number;
+  /**
+   * Sayfa FPS ölçümünü `PerfReport` çerçevesi olarak raporlar (varsayılan `true`).
+   *
+   * Yalnız bağlıyken, bilet yanıtı `x-crx-realtime-features: perf_report` duyurduysa ve ortamda `requestAnimationFrame`
+   * ile `cancelAnimationFrame` varsa çalışır (tarayıcı sayfası; Node'da kendiliğinden kapalıdır, `requestAnimationFrame` sunan
+   * bir işçi ortamında da çalışır). Her 5 sn'lik pencere sonunda `fps` ve en düşük 1 sn'lik kova `fpsLow` gönderilir; sayfa
+   * gizliyken ölçüm durur, gizlenme ya da dönüş (`visibilitychange`) yarım pencereyi atar.
+   * Değerler istemci beyanıdır: panelde "bildirilen" yazılır, oynanışta ya da hile savunmasında kullanılmaz. `false` ölçümü
+   * hiç başlatmaz.
+   */
+  readonly perfReport?: boolean;
   /** Heartbeat aralığı; default 15 saniye. */
   readonly heartbeatMs?: number;
   /** Auth deadline; backend 5 saniye üst sınırına göre default 5 saniye. */
@@ -1023,6 +1077,8 @@ export class RealtimeClient implements RealtimeConnection {
   readonly #autoReconnect: boolean;
   readonly #maxReconnectAttempts: number;
   readonly #heartbeatMs: number;
+  readonly #perfReport: boolean;
+  readonly #perfNow: () => number;
   readonly #authTimeoutMs: number;
   readonly #commandTimeoutMs: number;
   readonly #maxFrameBytes: number;
@@ -1048,6 +1104,9 @@ export class RealtimeClient implements RealtimeConnection {
   #authReject: ((error: unknown) => void) | undefined;
   #authTimer: TimerState | undefined;
   #heartbeatTimer: TimerState | undefined;
+  #perfMeter: FrameRateMeter | undefined;
+  /** `visibilitychange` dinleyicisi (`document` varsa); ölçümle birlikte kurulur ve kalkar. */
+  #perfVisibility: (() => void) | undefined;
   #reconnectTimer: TimerState | undefined;
   #reconnectAttempt = 0;
   readonly #reconnectBaseMs: number;
@@ -1107,6 +1166,11 @@ export class RealtimeClient implements RealtimeConnection {
     this.#maxReconnectAttempts = bounded(options.maxReconnectAttempts, 8, 0, 20);
     this.#reconnectBaseMs = bounded(options.reconnectBaseMs, 1_000, 100, 10_000);
     this.#heartbeatMs = bounded(options.heartbeatMs, 15_000, 10, 60_000);
+    this.#perfReport = options.perfReport ?? true;
+    // FPS ölçümü monoton saat ister (`Date.now` sistem saati ayarıyla sıçrayabilir); saat enjekte edildiyse (test) o kullanılır.
+    this.#perfNow = options.clock === undefined && typeof performance !== "undefined" && typeof performance.now === "function"
+      ? () => performance.now()
+      : () => this.#clock.now();
     this.#authTimeoutMs = bounded(options.authTimeoutMs, 5_000, 1, 5_000);
     this.#commandTimeoutMs = bounded(options.commandTimeoutMs, 15_000, 1, 120_000);
     this.#maxFrameBytes = bounded(options.maxFrameBytes, MAX_REALTIME_FRAME_BYTES, 1, MAX_REALTIME_FRAME_BYTES);
@@ -1259,7 +1323,7 @@ export class RealtimeClient implements RealtimeConnection {
     try {
       this.#ownerGeneration = generation;
       this.#setState({ status: "ticketing", attempt: this.#reconnectAttempt, error: null });
-      const ticket = await this.#issueTicket(session);
+      const { ticket, features } = await this.#issueTicket(session);
       this.#assertOwner(generation);
       this.#setState({ status: "connecting", attempt: this.#reconnectAttempt, error: null });
       const socket = this.#socketFactory(this.#wsUrl(), ["openplay.realtime.v1"]);
@@ -1281,6 +1345,7 @@ export class RealtimeClient implements RealtimeConnection {
       this.#reconnectAttempt = 0;
       this.#setState({ status: this.#subscriptions.size > 0 ? "recovering" : "ready", attempt: 0, error: null });
       this.#startHeartbeat(socketGeneration);
+      this.#startPerfReporting(socketGeneration, features);
       this.#recoverSubscriptions();
       return this;
     } catch (error: unknown) {
@@ -1317,14 +1382,15 @@ export class RealtimeClient implements RealtimeConnection {
    * - `session: RealtimeSession` — ticket'ın ait olduğu doğrulanmış scope; `x-crx-env` başlığını verir.
    *
    * # Dönüş
-   * - `string` — WS `Authenticate` frame'inde gönderilecek opaque ticket.
+   * - `IssuedTicket` — WS `Authenticate` frame'inde gönderilecek opaque ticket ve yanıtın `x-crx-realtime-features`
+   *   başlığından okunan özellikler (başlık yoksa boş küme).
    *
    * # Hatalar
    * - `CrxError(Auth)` — 401 veya (taze grant ile tek denemeden sonra) 403.
    * - `CrxError(UpgradeRequired|Http|Contract)` — 426, diğer HTTP hataları veya bozuk yanıt.
    * - `CrxError(Timeout|Network)` — deadline doldu veya ağ hatası.
    */
-  async #issueTicket(session: RealtimeSession): Promise<string> {
+  async #issueTicket(session: RealtimeSession): Promise<IssuedTicket> {
     let controller: AbortController | undefined;
     let timer: unknown;
     try {
@@ -1372,7 +1438,7 @@ export class RealtimeClient implements RealtimeConnection {
       const body = parseJson(await abortable(readBody(response, MAX_REALTIME_AUTH_FRAME_BYTES, signal), signal));
       const record = dataRecord(body);
       const ticket = record.ticket;
-      return asWireText(ticket, 4096);
+      return { ticket: asWireText(ticket, 4096), features: parseRealtimeFeatures(response.headers.get(REALTIME_FEATURES_HEADER)) };
     } catch (error: unknown) {
       if (error instanceof CrxError) throw error;
       if (controller?.signal.aborted) throw new CrxError(ErrorKind.Timeout);
@@ -1445,6 +1511,7 @@ export class RealtimeClient implements RealtimeConnection {
     if (socketGeneration !== this.#socketGeneration) return;
     this.#lastClose = closeInfo(event);
     this.#clearHeartbeat();
+    this.#stopPerfMeter();
     this.#socket = undefined;
     ++this.#socketGeneration;
     this.#clearAuthTimer();
@@ -2091,6 +2158,75 @@ export class RealtimeClient implements RealtimeConnection {
     this.#heartbeatTimer = { handle: this.#clock.setTimeout(tick, this.#heartbeatMs) };
   }
 
+  /**
+   * Sayfa FPS ölçümünü başlatır; koşullar sağlanmazsa hiçbir şey yapmaz.
+   *
+   * **Neden yazıldı:** `PerfReport` yalnız sunucu bilet yanıtında duyurduysa gönderilir (eski sunucu tanımadığı çerçevede
+   * soketi kapatır) ve yalnız kare API'si olan ortamda ölçülebilir (SPEC-0248 K10/K11). Ölçüm yalnız kimliği doğrulanmış
+   * soket için çalışır ve soket kapanınca durur; yeniden bağlanmada yeni biletin başlığına göre yeniden karar verilir.
+   * **Kullanım:** Yalnız `#connectOnce` başarı yolundan, `Ready` sonrası çağrılır.
+   *
+   * # Parametreler
+   * - `socketGeneration: bigint` — raporun ait olduğu soketin nesli; eski soketin raporu yeni sokete yazılmaz
+   * - `features: ReadonlySet<RealtimeFeature>` — bu soketin bilet yanıtında duyurulan özellikler
+   */
+  #startPerfReporting(socketGeneration: bigint, features: ReadonlySet<RealtimeFeature>): void {
+    this.#stopPerfMeter();
+    if (!this.#perfReport || !features.has(RealtimeFeature.PerfReport)) return;
+    if (typeof globalThis.requestAnimationFrame !== "function" || typeof globalThis.cancelAnimationFrame !== "function") return;
+    try {
+      const meter = new FrameRateMeter({
+        raf: (callback) => globalThis.requestAnimationFrame(callback),
+        caf: (handle) => globalThis.cancelAnimationFrame(handle),
+        now: this.#perfNow,
+        visible: () => typeof document === "undefined" || document.visibilityState !== "hidden",
+        onWindow: (report) => this.#sendPerfReport(socketGeneration, report),
+      });
+      this.#perfMeter = meter;
+      meter.start();
+      // Gizli sekmede tarayıcı rAF'i durdurur: hiçbir kare gizliliği görmez ve kısa bir gizlenme (alt-tab) kare boşluğu kuralına takılmaz.
+      // Sayfa görünürlüğü değişince yarım pencere atılır; böylece gizlenme içeren pencere sahte düşük FPS ve boş kovayla raporlanmaz.
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        const onVisibility = (): void => meter.discardWindow();
+        document.addEventListener("visibilitychange", onVisibility);
+        this.#perfVisibility = onVisibility;
+      }
+    } catch {
+      // Ölçüm telemetridir: kurulamazsa bağlantı etkilenmez.
+      this.#perfMeter = undefined;
+    }
+  }
+
+  /** Ölçümü durdurur, bekleyen kareyi iptal eder ve `visibilitychange` dinleyicisini kaldırır; ölçüm yoksa etkisizdir. */
+  #stopPerfMeter(): void {
+    const meter = this.#perfMeter;
+    this.#perfMeter = undefined;
+    const onVisibility = this.#perfVisibility;
+    this.#perfVisibility = undefined;
+    if (onVisibility !== undefined && typeof document !== "undefined") {
+      try { document.removeEventListener("visibilitychange", onVisibility); } catch { /* geç temizlik hatası kapanışı bozamaz */ }
+    }
+    if (meter === undefined) return;
+    try { meter.stop(); } catch { /* geç iptal hatası temizliği bozamaz */ }
+  }
+
+  /**
+   * Kapanan pencerenin sonucunu `PerfReport` çerçevesi olarak yollar; yollanamazsa sessizce atlar.
+   *
+   * **Neden yazıldı:** Rapor en iyi çabadır; tampon doluyken ya da soket kapanırken oyun çerçevelerinin yerini almaz ve
+   * bağlantıyı düşürmez (`#transportFailure` çağrılmaz).
+   *
+   * # Parametreler
+   * - `socketGeneration: bigint` — ölçümün başladığı soketin nesli; güncel değilse rapor atılır
+   * - `report: FrameRateWindow` — pencere sonucu (`fps`, `fpsLow`, `windowMs`)
+   */
+  #sendPerfReport(socketGeneration: bigint, report: FrameRateWindow): void {
+    if (this.#disposed || socketGeneration !== this.#socketGeneration || !this.#socket) return;
+    try {
+      this.#sendFrame({ type: "PerfReport", protocolVersion: REALTIME_PROTOCOL_VERSION, fps: report.fps, fpsLow: report.fpsLow, windowMs: report.windowMs }, "control");
+    } catch { /* en iyi çaba: geri basınç ya da kapanan soket raporu düşürür */ }
+  }
+
   #scheduleReconnect(): void {
     if (!this.#autoReconnect || this.#disposed || this.#reconnectTimer || this.#reconnectAttempt >= this.#maxReconnectAttempts) return;
     this.#reconnectAttempt++;
@@ -2252,7 +2388,7 @@ export class RealtimeClient implements RealtimeConnection {
 
   #clearAuthTimer(): void { if (this.#authTimer) { this.#clock.clearTimeout(this.#authTimer.handle); this.#authTimer = undefined; } }
   #clearHeartbeat(): void { if (this.#heartbeatTimer) { this.#clock.clearTimeout(this.#heartbeatTimer.handle); this.#heartbeatTimer = undefined; } }
-  #clearTimers(): void { this.#clearAuthTimer(); this.#clearHeartbeat(); if (this.#reconnectTimer) { this.#clock.clearTimeout(this.#reconnectTimer.handle); this.#reconnectTimer = undefined; } }
+  #clearTimers(): void { this.#clearAuthTimer(); this.#clearHeartbeat(); this.#stopPerfMeter(); if (this.#reconnectTimer) { this.#clock.clearTimeout(this.#reconnectTimer.handle); this.#reconnectTimer = undefined; } }
 
   /**
    * Aktif soketi bağlarından ayırıp kapatır.
@@ -2272,6 +2408,7 @@ export class RealtimeClient implements RealtimeConnection {
     if (socket) ++this.#socketGeneration;
     this.#socket = undefined;
     this.#clearHeartbeat();
+    this.#stopPerfMeter();
     this.#clearAuthTimer();
     if (socket) { socket.onopen = null; socket.onmessage = null; socket.onerror = null; socket.onclose = null; try { socket.close(wireCode, reason); } catch { /* late native close is bounded cleanup */ } }
   }

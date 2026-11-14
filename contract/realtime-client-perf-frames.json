@@ -1,0 +1,41 @@
+{
+  "source": "hand-written canonical PerfReport client frames (SPEC-0248 K9, CHG-1098); kept apart from realtime-client-frames.json so the Unity vector test that iterates that file keeps passing; verified by crx-application realtime_protocol::tests::perf_report_* (serde) and sdks/typescript RealtimeClient tests",
+  "frames": [
+    {
+      "label": "perf-report-typical",
+      "wire": "{\"type\":\"PerfReport\",\"protocolVersion\":1,\"fps\":50,\"fpsLow\":50,\"windowMs\":5000}",
+      "expect": {
+        "type": "PerfReport",
+        "protocolVersion": 1,
+        "fps": 50,
+        "fpsLow": 50,
+        "windowMs": 5000
+      }
+    },
+    {
+      "label": "perf-report-stalled-page",
+      "wire": "{\"type\":\"PerfReport\",\"protocolVersion\":1,\"fps\":0,\"fpsLow\":0,\"windowMs\":1000}",
+      "expect": {
+        "type": "PerfReport",
+        "protocolVersion": 1,
+        "fps": 0,
+        "fpsLow": 0,
+        "windowMs": 1000
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "label": "perf-report-unknown-field",
+      "wire": "{\"type\":\"PerfReport\",\"protocolVersion\":1,\"fps\":50,\"fpsLow\":50,\"windowMs\":5000,\"unexpected\":true}"
+    },
+    {
+      "label": "perf-report-fps-as-text",
+      "wire": "{\"type\":\"PerfReport\",\"protocolVersion\":1,\"fps\":\"50\",\"fpsLow\":50,\"windowMs\":5000}"
+    },
+    {
+      "label": "perf-report-missing-protocol-version",
+      "wire": "{\"type\":\"PerfReport\",\"fps\":50,\"fpsLow\":50,\"windowMs\":5000}"
+    }
+  ]
+}

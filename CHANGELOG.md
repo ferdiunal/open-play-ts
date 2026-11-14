@@ -1,5 +1,18 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.18] — 2026-11-14
+
+**Change ID:** CHG-0380 (Open Play CHG-1098 / SPEC-0248 S3: sayfa FPS raporu)
+**Spec:** `docs/specs/SPEC-0380-sdk-0.1.18-perf-report.md`
+**Commit:** `8841dca`, `e66476c` (kod; mesajlarda Open Play numarası CHG-1098 geçer), kayıt `b27840b`
+
+0.1.18, Open Play `sdks/typescript` kopyasının SPEC-0248 S3 değişimini (son inceleme düzeltmeleri dahil, Open Play `0f9f7caca`) taşır. Sunucu 2026-11-14'te canlıya çıktıktan sonra yayımlandı.
+
+- **Sayfa FPS raporu.** `RealtimeClient` bilet yanıtında `x-crx-realtime-features: perf_report` görürse `FrameRateMeter` sayfanın çizim hızını `requestAnimationFrame` ile ölçer ve 5 sn'de bir `PerfReport` çerçevesi (`fps`, `fpsLow`, `windowMs`) gönderir. Başlık yoksa (eski sunucu) hiç gönderim yoktur; `perfReport: false` kapatır; rAF yoksa ölçülmez.
+- **Ölçüm kuralları.** FPS yuvarlanır; gizlenen sekmede ve 3 sn'yi aşan kare boşluğunda pencere atılır; rapor yalnız açık sokete gider.
+- **Sözleşme.** `contract/realtime-client-perf-frames.json` (Open Play ile bayt eşit) testte okunur.
+- Kapılar: typecheck, build PASS; `npm test` 566/566; `check:bundle` PASS (player.js 42,535 B gzip, realtime.js 15,443 B gzip); `npm pack --dry-run` 166 dosya, ürün adı taraması 0. Koşmayan: `test:browser`.
+
 ## [0.1.17] — 2026-11-08
 
 **Change ID:** CHG-0379 (Open Play CHG-1007 / SPEC-0240: jeton kipi, açılır pencere girişi, çerez oturumunu taşıma)
