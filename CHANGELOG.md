@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0381 (Open Play CHG-1114 / CHG-1115, SPEC-0249: sunucu saati ve günlük giriş ödülü)
 **Spec:** `docs/specs/SPEC-0381-sdk-0.1.19-clock-login-reward.md`
-**Commit:** <CODE>
+**Commit:** `d4161f6`
 
 0.1.19, Open Play `sdks/typescript` kopyasının SPEC-0249 değişimini (Open Play #222, `c2a363a56`) taşır. Sunucu Open Play canlı dağıtımından sonra yayımlanır.
 
