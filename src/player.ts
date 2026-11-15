@@ -78,6 +78,8 @@ import {
   type PlayerLeaderboardView,
 } from "./leaderboard.js";
 import { createPlayerStore, type PlayerStore } from "./store.js";
+import { ServerClock } from "./server-clock.js";
+import { createPlayerLoginReward, type PlayerLoginReward } from "./login-reward.js";
 import { createPlayerData, type PlayerData } from "./player-data.js";
 import {
   RealtimeClient,
@@ -561,6 +563,18 @@ export interface PlayerClient {
    * (`create` only if the key is absent, `update`/`delete` only if the version matches) and a mismatch throws `PlayerDataConflict`.
    */
   readonly data: PlayerData;
+  /**
+   * The server clock: monotonic server time aligned from `GET /v1/time` samples (round-trip corrected, slewed, never going backwards).
+   * Created on first access (nothing is requested until `start()`), anonymous (`credentials: "omit"`, no session needed), and stopped by `dispose()`.
+   * `await clock.start()` waits for the first sample attempt; `clock.now()` is `null` until a sample is accepted, then the server's epoch milliseconds.
+   */
+  readonly serverClock: ServerClock;
+  /**
+   * The daily login reward for the signed-in player: `status()` reads today's state (claimed, live streak, next rewards) and `claim()` takes today's reward.
+   * Identity comes only from the cookie session; amounts are `bigint`. A second claim on the same day is not an error: it returns the same receipt with
+   * `replayed: true` and pays nothing again.
+   */
+  readonly loginReward: PlayerLoginReward;
   /** Releases the local client resources; this is not a server sign-out. */
   dispose(): Promise<void>;
 }
@@ -951,6 +965,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   readonly #publicPlugins = new Set<{ dispose(): void }>();
   readonly #realtimeClient: RealtimeClient;
   readonly #guestBootstrap: GuestBootstrapVault;
+  #serverClock: ServerClock | undefined;
   /** Jeton kipinde oturum/yenileme jetonlarının sahibi; çerez kipinde `undefined`. */
   readonly #tokens: PlayerTokenVault | undefined;
   readonly session: PlayerSession;
@@ -1089,6 +1104,31 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     },
   });
 
+  /** Günlük giriş ödülü yüzeyi; okuma çerez oturumuyla `#request`, talep CSRF şeridi (`#mutation`) üzerinden gider. */
+  readonly loginReward: PlayerLoginReward = createPlayerLoginReward({
+    get: async (path, options) => {
+      try {
+        return (await this.#request(path, "GET", undefined, options)).body;
+      } catch (error: unknown) {
+        throw normalizePlayerError(error);
+      }
+    },
+    post: async (path, options) => {
+      try {
+        return (await this.#mutation(path, undefined, options)).body;
+      } catch (error: unknown) {
+        throw normalizePlayerError(error);
+      }
+    },
+  });
+
+  /** Sunucu saati: tembel kurulur; her örnek oturumsuz, yalnız `Accept` başlıklı basit bir GET'tir (`credentials: "omit"`); `dispose()` durdurur. */
+  get serverClock(): ServerClock {
+    this.#assertAlive();
+    this.#serverClock ??= new ServerClock({ url: `${this.#root}/v1/time`, fetch: this.#fetch });
+    return this.#serverClock;
+  }
+
   /** Oyuncu verisi yüzeyi; okuma çerez oturumuyla `#request`, PUT/DELETE CSRF şeridi (`#mutation`) üzerinden gider. */
   readonly data: PlayerData = createPlayerData({
     get: async (path, options) => {
@@ -1179,6 +1219,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     for (const controller of this.#controllers) controller.abort();
     this.#controllers.clear();
     this.#realtimeClient.dispose();
+    this.#serverClock?.stop();
     for (const plugin of this.#plugins) plugin.dispose();
     this.#plugins.clear();
     for (const plugin of this.#publicPlugins) plugin.dispose();

@@ -1,5 +1,9 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0381 / SPEC-0381 (2026-11-15):** 0.1.19 = Open Play `c2a363a56` (CHG-1114/1115, SPEC-0249) `player.serverClock` (`GET /v1/time`) and
+  `player.loginReward` (`status`/`claim`, bigint amounts); on `feat/spec0381-sdk-0.1.19-clock-login-reward`. Publish is local, after the Open Play deploy.
+  Gates need Node 22 (Node 26 breaks two OAuth sessionStorage tests). → CHG-0381
+
 - **CHG-0380 / SPEC-0380 (2026-11-14):** 0.1.18 = Open Play `0f9f7caca` (CHG-1098, SPEC-0248 S3) page FPS report: `FrameRateMeter`,
   `PerfReport` frame only when the ticket says `x-crx-realtime-features: perf_report`, `perfReport: false` opt-out; on `feat/spec0380-sdk-0.1.18-perf-report`.
   Publish is local, after the server deploy (Open Play CHG-1102). → CHG-0380
