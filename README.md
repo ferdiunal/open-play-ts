@@ -612,6 +612,46 @@ if (listing?.version != null && listing.price !== null) {
 
 **Değişiklik notu (SDK):** `player.store` eklendi (yeni, geriye uyumlu); `PlayerClient` arayüzüne `store` üyesi geldiği için arayüzü kendi sahtelerinde uygulayanlar bu üyeyi eklemelidir.
 
+## Sunucu saati (SPEC-0249 K4, SDK 0.1.19)
+
+`player.serverClock`, oyunun sunucu anına göre kendi saatini hizalamasını sağlar: dünyayı süren her şey (ışıklar, trafik, geri sayımlar) ham `Date.now()` yerine `now()` ile okunur. Saat `GET /v1/time` ucundan (`{"server_time_ms": <epoch ms>}`; oturum ve ortam başlığı gerekmez) gidiş-dönüş düzeltmeli örnekler alır; son 5 örnekten en kısa gidiş-dönüşlünün ofsetini kullanır ve çıktı **asla geri gitmez**. İstek yalnız `Accept` başlığı taşıyan oturumsuz bir GET'tir (`credentials: "omit"`; çapraz kökende ön kontrol gerektirmez), `player.dispose()` saati durdurur.
+
+```ts
+const clock = player.serverClock;          // tembel kurulur; start() çağrılana dek hiçbir şey istenmez
+clock.onTerminal = (reason) => {           // "not_found" (404), "upgrade_required" (426) ya da "refused" (art arda 3 × 400)
+  console.warn("server clock stopped", reason);   // uç yok ya da sürüm uyuşmuyor: sayfayı yenileyin ya da yerel saate dönün
+};
+await clock.start();                       // ilk örnek denemesini bekler; asla reddedilmez
+const serverNow = clock.now();             // number | null — ilk eşitlemeye dek null, sonra sunucunun epoch milisaniyesi
+```
+
+- **Durumlar:** `clock.state` `"idle"` (başlamadı) → `"syncing"` (ilk örnek bekleniyor) → `"synced"`; ilk eşitlemeden önce başarısız örnek `"unavailable"`; `stop()` ve terminal durma `"stopped"`. Durduktan sonra da son eşleme `now()`'da yerel tabana göre ilerler.
+- **Kadans:** ilk başarıdan sonra 1 sn arayla 2 ek örnek, sonra 60 sn; ilk eşitlemeye dek 5 sn'de bir yeniden dener. `resample()` hemen bir örnek alır (uçuştaki örneği paylaşır). Sayfa görünür olunca (`visibilitychange`) ve bağlantı geri gelince (`online`) saat kendiliğinden yeniden örnekler; bu dinleyiciler saatin içindedir, `stop()` kaldırır.
+- **Doğruluk:** küçük düzeltmeler saniyede 50 ms kademeyle kapanır (karede sıçrama yok); 2 000 ms'den büyük ileri fark (uyku/askı sonrası) anında uygulanır. Ölçüm, tarayıcı kendi isteğinin ağ zamanlamasını (`PerformanceResourceTiming`) veriyorsa onunla, vermiyorsa JS aralığıyla yapılır; sunucu `Timing-Allow-Origin: *` gönderir. Terminal olmayan hatalar (ağ, zaman aşımı, 5xx, 429, bozuk gövde) yeniden denemeyi sürdürür.
+- **Sınırlar:** uç istemci IP'si başına 120 istek / 60 sn ile sınırlıdır; tek bir sayfa saatin kadansıyla bunun çok altında kalır.
+
+**Değişiklik notu (SDK):** `PlayerClient`'a `serverClock` üyesi eklendi (yeni, geriye uyumlu); arayüzü kendi sahtelerinde uygulayanlar bu üyeyi eklemelidir. Alt yol dışa aktarımı eklenmedi: `ServerClock` ve tipleri kök girişten (`@ferdiunal/open-play-ts`) çıkar, `./player` girişi `createPlayerClient` üzerinden ona ulaşır.
+
+## Günlük giriş ödülü (SPEC-0249 K5, SDK 0.1.19)
+
+Operatörün panelden "Giriş ödülü" sayfasında yazdığı takvimi (gün gün tutarlar, döngü sonu, seri kuralı) oyuncu `player.loginReward.status()` ile okur ve kendi oturumuyla `player.loginReward.claim()` ile alır. Kimlik yalnız oyuncu oturumundan (çerez ya da jeton kipi) gelir; istek gövdesinde oyuncu kimliği ya da tutar yoktur, seriyi ve tutarı sunucu hesaplar. Tutarlar en küçük birimdedir ve **her zaman `bigint`**'tir (float yok); gösterim için oyunun kendi bölme kuralını uygulayın. Çözücüler sıkıdır: bilinmeyen/eksik alan, ondalık ya da sınır dışı sayı ve bilinmeyen ödül türü `CrxError` (`Contract`) atar.
+
+```ts
+const status = await player.loginReward.status();
+// { configured, claimedToday, periodDate, currentStreak, streakAlive, nextStreakDay, nextRewards: [{ type: "currency", key, amount: 1100n }], configVersion }
+if (status.configured && !status.claimedToday) {
+  const claim = await player.loginReward.claim();
+  // { periodDate, streakDay, rewards: [{ type: "currency", key, amount }], replayed, eventId, txId }
+  if (!claim.replayed) showToast(claim.rewards);          // aynı gün ikinci talep hata değildir
+}
+```
+
+- **Durum:** `configured: false` ise ortamda takvim kurulu değildir (404 değil; diğer alanlar boş/sıfır). `currentStreak` seri koptuysa 0'dır; `streakAlive` bugün/dün alındıysa ya da seri kuralı `freeze` ise `true`'dur. `nextStreakDay` ve `nextRewards` bir sonraki talebindir (bugün alınmadıysa bugünkü, alındıysa yarınki; VIP çarpanı uygulanmış tutarlarla).
+- **Talep:** aynı gün ikinci talep 200 ile aynı makbuzu `replayed: true` döndürür ve ikinci ödeme yapmaz (ağ kopmasından sonra güvenle yeniden denenebilir). Başka bir sistemden taşınan seri makbuzu `rewards: []` taşıyabilir. Takvim kurulu değilse `claim()` `CrxError(Http, 404)` atar; oturum yoksa `Auth` (401), CSRF/Origin reddi `Auth` (403).
+- **Döngü:** takvimin döngü sonu `wrap` (başa döner) ya da `hold_last` (son günün ödülünde kalır) olabilir; ikisi de `nextRewards`'a yansır.
+
+**Değişiklik notu (SDK):** `PlayerClient`'a `loginReward` üyesi eklendi (yeni, geriye uyumlu); arayüzü kendi sahtelerinde uygulayanlar bu üyeyi eklemelidir.
+
 ## Yeniden üretim ve kalite kapıları
 
 Repo kökünde:

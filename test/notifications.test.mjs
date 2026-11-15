@@ -385,5 +385,5 @@ test('no_new_runtime_dependency', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.deepEqual(manifest.dependencies, { 'lossless-json': '4.3.1' });
   assert.deepEqual(manifest.bundledDependencies, ['lossless-json']);
-  assert.equal(manifest.version, '0.1.18', 'this release carries SDK 0.1.18');
+  assert.equal(manifest.version, '0.1.19', 'this release carries SDK 0.1.19');
 });

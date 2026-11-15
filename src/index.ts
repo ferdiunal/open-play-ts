@@ -89,6 +89,23 @@ export type {
   PlayerDataValue,
   PlayerDataWritten,
 } from "./player-data.js";
+export type {
+  LoginRewardAmount,
+  LoginRewardClaim,
+  LoginRewardRequestOptions,
+  LoginRewardStatus,
+  PlayerLoginReward,
+} from "./login-reward.js";
+export { ServerClock, ServerClockTerminalReason } from "./server-clock.js";
+export type {
+  ServerClockDocument,
+  ServerClockEventTarget,
+  ServerClockObserver,
+  ServerClockObserverConstructor,
+  ServerClockOptions,
+  ServerClockState,
+  ServerClockTimingEntry,
+} from "./server-clock.js";
 export { StoreBuyErrorCode, storeBuyErrorCode } from "./store.js";
 export type {
   PlayerStore,

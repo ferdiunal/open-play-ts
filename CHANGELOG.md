@@ -1,5 +1,18 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.19] — 2026-11-15
+
+**Change ID:** CHG-0381 (Open Play CHG-1114 / CHG-1115, SPEC-0249: sunucu saati ve günlük giriş ödülü)
+**Spec:** `docs/specs/SPEC-0381-sdk-0.1.19-clock-login-reward.md`
+**Commit:** <CODE>
+
+0.1.19, Open Play `sdks/typescript` kopyasının SPEC-0249 değişimini (Open Play #222, `c2a363a56`) taşır. Sunucu Open Play canlı dağıtımından sonra yayımlanır.
+
+- **Sunucu saati.** `player.serverClock` (`ServerClock`): `GET /v1/time` örnekleri, 5 örneklik pencerede en kısa gidiş-dönüş, 2000 ms üstü ileri farkta sıçrama, küçük farkta 50 ms/sn kayma, tekdüze `now()`, `visibilitychange`/`online` ile yeniden örnekleme, terminal durumlar (`not_found`, `upgrade_required`, `refused`); `player.dispose()` saati durdurur.
+- **Günlük giriş ödülü.** `player.loginReward.status()` / `claim()`: tutarlar `bigint`, sıkı çözücüler (`CrxError` `Contract`), aynı gün ikinci talep `replayed: true`.
+- Birleştirme: `server-clock.ts`, `login-reward.ts` ve testleri olduğu gibi; `player.ts` ve `index.ts` üyeleri/dışa aktarımları elle; README'ye iki bölüm (paket adı `@ferdiunal/open-play-ts`, kimlik "çerez ya da jeton kipi"); `rename` ve `perfReport` korundu; `src/generated/pin.json` alınmadı.
+- Kapılar (Node 22.23.5): typecheck, build PASS; `npm test` 614/614; `check:bundle` PASS (player.js 45,012 B gzip, realtime.js 15,443 B gzip); `npm pack --dry-run` 172 dosya, ürün adı taraması 0 (tek eşleşme README'deki yayımlı API başvuru adresi). Node 26'da iki OAuth `sessionStorage` testi düşer (Node 25+ `sessionStorage`'ı küresel açar; 0.1.18 kodu da aynı). Koşmayan: `test:browser` (Chromium yok).
+
 ## [0.1.18] — 2026-11-14
 
 **Change ID:** CHG-0380 (Open Play CHG-1098 / SPEC-0248 S3: sayfa FPS raporu)
