@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPlayerClient } from '../dist/player.js';
 import { createPluginBinding } from '../dist/plugin.js';
-import { MAX_REALTIME_BUFFER_BYTES, RealtimeClient, RealtimeAckStatus } from '../dist/realtime.js';
+import { MAX_REALTIME_BUFFER_BYTES, RealtimeClient, RealtimeAckStatus, RealtimeClientErrorCode } from '../dist/realtime.js';
 import { CrxError, ErrorKind } from '../dist/error.js';
 import { createBrowserAdapter } from '../dist/browser.js';
 import { fakeSessionStorage, withSessionStorage } from './fake-session-storage.mjs';
@@ -1360,6 +1360,181 @@ test('a live subscription stays writable while another multiplexed subscription 
   const signalFrame = socket.sent.at(-1);
   assert.equal(signalFrame.type, 'Input');
   assert.equal(signalFrame.subscriptionId, subscription);
+  await realtime.close();
+});
+
+/** TD-2095: bağlantı durumu yüzünden reddedilen işlemin sabit biçimi (`Realtime` + `connection_not_ready` + işlem etiketi). */
+function connectionNotReady(operation) {
+  return (error) => error instanceof CrxError
+    && error.kind === ErrorKind.Realtime
+    && error.code === RealtimeClientErrorCode.ConnectionNotReady
+    && error.operation === operation;
+}
+
+const guestScene = '77777777-7777-4777-8777-777777777777';
+
+function snapshotFrame(subscriptionId, value = '1') {
+  return { type: 'Snapshot', subscriptionId, resourceId: player, messageType: 'arena.drive.state', schemaVersion: 1, streamEpoch: '1', revision: '1', payload: { value } };
+}
+
+test('TD-2095: the connection_not_ready code is a stable enum value', () => {
+  assert.equal(RealtimeClientErrorCode.ConnectionNotReady, 'connection_not_ready');
+});
+
+test('TD-2095: two sequential joins to two state scenes succeed before either scene has received its first snapshot', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+
+  const hostJoin = realtime.join(binding.modules.drive, { sceneId: scene });
+  const hostFrame = socket.sent.at(-1);
+  assert.equal(hostFrame.type, 'Join');
+  socket.receive({ type: 'Joined', requestId: hostFrame.requestId, subscriptionId: subscription, target: { kind: 'Scene', sceneId: scene } });
+  const host = await hostJoin;
+  // Aboneliğin ilk anlık görüntüsü gelmedi: bağlantı `recovering`'dir (TD-2095'in tetikleyicisi) ama soket sağlıklıdır.
+  assert.equal(host.state, 'recovering');
+  assert.equal(realtime.state.status, 'recovering');
+
+  const guestJoin = realtime.join(binding.modules.drive, { sceneId: guestScene });
+  const guestFrame = socket.sent.at(-1);
+  assert.equal(guestFrame.type, 'Join');
+  assert.deepEqual(guestFrame.target, { kind: 'Scene', sceneId: guestScene });
+  assert.notEqual(guestFrame.requestId, hostFrame.requestId);
+  socket.receive({ type: 'Joined', requestId: guestFrame.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: guestScene } });
+  const guest = await guestJoin;
+  assert.equal(guest.state, 'recovering');
+  assert.equal(realtime.state.status, 'recovering');
+
+  socket.receive(snapshotFrame(subscription, '1'));
+  await Promise.resolve();
+  assert.equal(host.state, 'live');
+  assert.equal(realtime.state.status, 'recovering', 'the other scene still waits for its first snapshot');
+  socket.receive(snapshotFrame(subscription2, '2'));
+  await Promise.resolve();
+  assert.equal(guest.state, 'live');
+  assert.equal(realtime.state.status, 'live');
+  assert.equal(socket.sent.filter((frame) => frame.type === 'Join').length, 2);
+  await realtime.close();
+});
+
+test('TD-2095: a join while the socket is gone rejects with connection_not_ready and puts nothing on the wire', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const first = await joinRealtime(realtime, binding, socket);
+  socket.receive(snapshotFrame(subscription));
+  await Promise.resolve();
+  assert.equal(first.state, 'live');
+
+  socket.close(1006, 'network lost');
+  assert.equal(realtime.state.status, 'recovering', 'a real drop also reports recovering; only the missing socket tells it apart');
+  const joinsBefore = socket.sent.filter((frame) => frame.type === 'Join').length;
+  await assert.rejects(realtime.join(binding.modules.drive, { sceneId: guestScene }), connectionNotReady('join'));
+  assert.equal(socket.sent.filter((frame) => frame.type === 'Join').length, joinsBefore);
+  await realtime.close();
+});
+
+test('TD-2095: a join during backoff rejects with connection_not_ready, and joins work again once the reconnect has recovered', async () => {
+  FakeWebSocket.instances.length = 0;
+  const clock = new FakeClock();
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), clock, random: () => 0, maxReconnectAttempts: 1 });
+  const socket = await openRealtime(realtime);
+  const first = await joinRealtime(realtime, binding, socket);
+  socket.receive(snapshotFrame(subscription));
+  await Promise.resolve();
+  assert.equal(first.state, 'live');
+
+  const { reconnected, joinFrame } = await beginAutomaticRecovery(realtime, socket, clock);
+  // Yeni soket kimliği doğrulandı ama abonelik kurtarma uçuşu sürüyor: bu gerçek bir yeniden bağlanmadır.
+  assert.equal(realtime.state.status, 'recovering');
+  assert.equal(first.state, 'recovering');
+  await assert.rejects(realtime.join(binding.modules.drive, { sceneId: guestScene }), connectionNotReady('join'));
+  assert.equal(reconnected.sent.filter((frame) => frame.type === 'Join').length, 1, 'only the recovery join of the existing subscription');
+
+  reconnected.receive({ type: 'Joined', requestId: joinFrame.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: scene } });
+  await tick();
+  await assert.rejects(realtime.join(binding.modules.drive, { sceneId: guestScene }), connectionNotReady('join'), 'recovery still waits for its snapshot');
+  reconnected.receive(snapshotFrame(subscription2, '2'));
+  await tick();
+  assert.equal(first.state, 'live');
+  assert.equal(realtime.state.status, 'live');
+
+  const secondJoin = realtime.join(binding.modules.drive, { sceneId: guestScene });
+  const secondFrame = reconnected.sent.at(-1);
+  assert.equal(secondFrame.type, 'Join');
+  reconnected.receive({ type: 'Joined', requestId: secondFrame.requestId, subscriptionId: subscription3, target: { kind: 'Scene', sceneId: guestScene } });
+  assert.equal((await secondJoin).state, 'recovering');
+  await realtime.close();
+});
+
+test('TD-2095: a join before the connection is established rejects with connection_not_ready', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  await assert.rejects(realtime.join(binding.modules.drive, { sceneId: scene }), connectionNotReady('join'));
+  assert.equal(FakeWebSocket.instances.length, 0);
+  await realtime.close();
+});
+
+test('TD-2095: leave sends the Leave frame while another multiplexed subscription awaits its first snapshot', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const first = await joinRealtime(realtime, binding, socket);
+  socket.receive(snapshotFrame(subscription));
+  await Promise.resolve();
+  const secondJoin = realtime.join(binding.modules.drive, { sceneId: guestScene });
+  const secondFrame = socket.sent.at(-1);
+  socket.receive({ type: 'Joined', requestId: secondFrame.requestId, subscriptionId: subscription2, target: { kind: 'Scene', sceneId: guestScene } });
+  const second = await secondJoin;
+  assert.equal(realtime.state.status, 'recovering');
+
+  const leaving = first.leave();
+  const leaveFrame = socket.sent.at(-1);
+  assert.equal(leaveFrame.type, 'Leave', 'the server still holds the subscription, so it must hear about the leave');
+  assert.equal(leaveFrame.subscriptionId, subscription);
+  socket.receive({ type: 'Left', requestId: leaveFrame.requestId, subscriptionId: subscription });
+  await leaving;
+  assert.equal(first.state, 'stale');
+  assert.equal(second.state, 'recovering');
+  assert.equal(realtime.state.status, 'recovering');
+  socket.receive(snapshotFrame(subscription2, '2'));
+  await Promise.resolve();
+  assert.equal(realtime.state.status, 'live');
+  await realtime.close();
+});
+
+test('TD-2095: leave while the socket is gone stays local and sends no Leave frame', async () => {
+  FakeWebSocket.instances.length = 0;
+  const current = { value: { environmentId: env, playerId: player, generation: 1n } };
+  const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
+  const binding = createPluginBinding(artifact());
+  const realtime = new RealtimeClient({ ...realtimeOptions(current, fetch), autoReconnect: false });
+  const socket = await openRealtime(realtime);
+  const first = await joinRealtime(realtime, binding, socket);
+  socket.receive(snapshotFrame(subscription));
+  await Promise.resolve();
+  socket.close(1006, 'network lost');
+  assert.equal(realtime.state.status, 'recovering');
+  const framesBefore = socket.sent.length;
+
+  await first.leave();
+  assert.equal(first.state, 'stale');
+  assert.equal(socket.sent.length, framesBefore, 'the server dropped the subscription with the socket');
   await realtime.close();
 });
 

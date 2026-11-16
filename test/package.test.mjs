@@ -40,7 +40,7 @@ test('packed SDK installs offline, resolves every export and stays SSR-safe', as
       "const names=['@ferdiunal/open-play-ts','@ferdiunal/open-play-ts/player','@ferdiunal/open-play-ts/realtime','@ferdiunal/open-play-ts/game','@ferdiunal/open-play-ts/browser','@ferdiunal/open-play-ts/codegen'];",
       'for (const name of names) { const module = await import(name); if (!module) throw new Error(name); }',
       "const root = await import('@ferdiunal/open-play-ts');",
-      "for (const name of ['RealtimeClient','RealtimeAckStatus','RealtimeErrorCode','REALTIME_PROTOCOL_VERSION','MAX_REALTIME_BUFFER_BYTES']) { if (!(name in root)) throw new Error(`missing root realtime export: ${name}`); }",
+      "for (const name of ['RealtimeClient','RealtimeAckStatus','RealtimeErrorCode','RealtimeClientErrorCode','REALTIME_PROTOCOL_VERSION','MAX_REALTIME_BUFFER_BYTES']) { if (!(name in root)) throw new Error(`missing root realtime export: ${name}`); }",
       "const { createPlayerClient } = await import('@ferdiunal/open-play-ts/player');",
       "if ('window' in globalThis) throw new Error('SSR window leaked');",
       "const client = createPlayerClient({ baseUrl: 'https://api.example.test', environmentId: '00000000-0000-0000-0000-000000000001', fetch: async () => new Response(null, { status: 204 }) });",

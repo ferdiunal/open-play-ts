@@ -1,5 +1,10 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0382 / SPEC-0382 (2026-11-16):** 0.1.20 = Open Play SPEC-0253 S4 (CHG-1135, TD-2095): `join()` accepts `recovering` when the socket is open,
+  `sessionEpoch` is set and no recovery flight runs (a fresh subscription waiting for its first snapshot no longer blocks the next join); during a real
+  reconnect it rejects with `RealtimeClientErrorCode.ConnectionNotReady` (`connection_not_ready`); `leave()` sends `Leave` on an open socket.
+  Published locally 2026-11-16 on the user's overnight go-ahead. → CHG-0382
+
 - **CHG-0381 / SPEC-0381 (2026-11-15):** 0.1.19 = Open Play `c2a363a56` (CHG-1114/1115, SPEC-0249) `player.serverClock` (`GET /v1/time`) and
   `player.loginReward` (`status`/`claim`, bigint amounts); on `feat/spec0381-sdk-0.1.19-clock-login-reward`. Publish is local, after the Open Play deploy.
   Gates need Node 22 (Node 26 breaks two OAuth sessionStorage tests). → CHG-0381
