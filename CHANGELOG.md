@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0382 (Open Play CHG-1135 / SPEC-0253 S4, TD-2095: sıralı katılım)
 **Spec:** `docs/specs/SPEC-0382-sdk-0.1.20-sequential-join.md`
-**Commit:** PENDING
+**Commit:** `de4554f`
 
 0.1.20, Open Play `sdks/typescript` kopyasının SPEC-0253 S4 değişimini taşır. Kullanıcı (2026-11-16): "…pr'ını merge'ini yap, dağıtmıını da yap"; yayım yerelden.
 
