@@ -162,6 +162,25 @@ export enum RealtimeErrorCode {
 }
 
 /**
+ * İstemcinin kendi ürettiği realtime hata kodları (`CrxError.code`).
+ *
+ * **Neden yazıldı:** `join()` bağlantı hazır değilken kodsuz bir `Realtime` hatasıyla düşüyordu; çağıran "sonra yeniden dene"
+ * ile "kalıcı ret"i ayıramıyordu (TD-2095). Bu kodlar telden gelmez, host'un `RealtimeErrorCode` kümesine karışmaz ve
+ * `parseErrorCode` onları tanımaz. Karşılaştırma `error.code === RealtimeClientErrorCode.ConnectionNotReady` biçiminde
+ * yapılır; metin yalnız enum'un serileştirilmiş temsilidir.
+ *
+ * # Varyantlar
+ * - `ConnectionNotReady` — bağlantı bu işlemi şu an kabul edemez: soket yok ya da henüz kimliği doğrulanmadı (ilk bağlanma,
+ *   `backoff`, `reauthRequired`, `idleClosed`), ya da yeniden bağlanma sonrası abonelik kurtarma uçuşu sürüyor. Yalnız yeni
+ *   bir aboneliğin ilk anlık görüntüyü beklemesi bu kodu **üretmez**. `ErrorKind.Realtime`, `status === null`, ağ/çerçeve
+ *   gönderilmedi; bağlantı `ready`/`live` olunca aynı çağrı yeniden denenebilir.
+ */
+export enum RealtimeClientErrorCode {
+  /** Bağlantı henüz bu işlemi kabul edecek durumda değil. */
+  ConnectionNotReady = "connection_not_ready",
+}
+
+/**
  * Sunucunun bilet yanıtında (`x-crx-realtime-features`, virgülle ayrılmış liste) duyurduğu isteğe bağlı protokol özellikleri.
  *
  * **Neden yazıldı:** Eski sunucu tanımadığı istemci çerçevesinde soketi kapatır; yeni çerçeve türü yalnız sunucu özelliği
@@ -716,8 +735,11 @@ const SUBSCRIPTION_TOMBSTONE_TTL_MS = 30_000;
 
 function configuration(): CrxError { return new CrxError(ErrorKind.Configuration); }
 function contract(): CrxError { return new CrxError(ErrorKind.Contract); }
-function realtimeError(status: number | null = null, operation?: string): CrxError {
-  return new CrxError(ErrorKind.Realtime, status, 0, operation === undefined ? {} : { operation });
+function realtimeError(status: number | null = null, operation?: string, code?: RealtimeClientErrorCode): CrxError {
+  return new CrxError(ErrorKind.Realtime, status, 0, {
+    ...(operation === undefined ? {} : { operation }),
+    ...(code === undefined ? {} : { code }),
+  });
 }
 /** Kapanış sebebini kontrol karakterlerinden arındırıp 120 karaktere kırpar; boşsa null. */
 function safeCloseReason(reason: unknown): string | null {
@@ -1201,7 +1223,7 @@ export class RealtimeClient implements RealtimeConnection {
     this.#assertAlive();
     if (!module || typeof module !== "object" || typeof module.pluginId !== "string" || typeof module.moduleId !== "string") return Promise.reject(contract());
     if (this.#subscriptions.size >= this.#maxSubscriptions) return Promise.reject(backpressure("join"));
-    if (this.#state.status !== "ready" && this.#state.status !== "live") return Promise.reject(realtimeError(null, "join"));
+    if (!this.#canJoin()) return Promise.reject(realtimeError(null, "join", RealtimeClientErrorCode.ConnectionNotReady));
     const requestId = newRequestId();
     const wireTarget = normalizeTarget(target);
     const frame = this.#joinFrame(requestId, module, wireTarget);
@@ -2073,7 +2095,9 @@ export class RealtimeClient implements RealtimeConnection {
       }
     }
     if (!this.#subscriptions.has(subscription) || subscription.state === "stale") return;
-    if (!this.#socket || this.#state.status !== "ready" && this.#state.status !== "live") {
+    // Soket açıkken sunucu aboneliği hâlâ tutar: bağlantı düzeyindeki `recovering` başka bir aboneliğin ilk anlık görüntüyü
+    // beklemesinden de gelebilir (TD-2095), bu yüzden yalnız soket yokken ya da henüz doğrulanmamışken yerelde bırakılır.
+    if (!this.#controlChannelOpen()) {
       this.#subscriptions.delete(subscription);
       subscription.markStale();
       this.#updateConnectionStatus();
@@ -2379,6 +2403,39 @@ export class RealtimeClient implements RealtimeConnection {
   #assertAlive(): void { if (this.#disposed || this.#state.status === "closed") throw disposed(); }
 
   #setState(state: RealtimeState): void { this.#state = Object.freeze({ ...state }); }
+
+  /**
+   * Kimliği doğrulanmış açık soket üzerinde kontrol çerçevesi (`Join`/`Leave`) gönderilebilir mi?
+   *
+   * **Neden yazıldı:** Bağlantı düzeyindeki `recovering` iki ayrı nedenle ortaya çıkar: gerçek bir yeniden bağlanma ya da
+   * herhangi bir aboneliğin ilk anlık görüntüsünü beklemesi (`#updateConnectionStatus`). İkincisinde soket sağlıklıdır; durumu
+   * tek başına bir kapı yapmak çoklanmış bir bağlantıda sıralı ikinci `join()`'i yanlış reddediyordu (TD-2095). Girdi,
+   * sinyal ve komut yolu da aynı kuralı kullanır: soket açık, oturum dönemi (`sessionEpoch`) kurulmuş ve faz hazır.
+   * **Kullanım:** `#canJoin` ve `#leaveOnce` çağırır; I/O yapmaz.
+   *
+   * # Dönüş
+   * - `bool` — soket var, oturum dönemi kurulmuş ve faz `ready`, `recovering` ya da `live` ise `true`
+   */
+  #controlChannelOpen(): boolean {
+    return this.#socket !== undefined && this.#sessionEpoch !== undefined
+      && (this.#state.status === "ready" || this.#state.status === "recovering" || this.#state.status === "live");
+  }
+
+  /**
+   * Yeni bir `join()` şu an kabul edilebilir mi?
+   *
+   * **Neden yazıldı:** Katılım, kontrol kanalı açıkken kabul edilir; yalnız gerçek yeniden bağlanma kurtarması sürerken
+   * (`#recoverSubscriptions` uçuşları) reddedilir, çünkü o sırada yeni sokette abonelikler imleçleriyle yeniden kuruluyordur.
+   * Yeni katılınan bir sahnenin ilk anlık görüntüyü beklemesi uçuş sayılmaz (uçuşlar yalnız `#joinAgain` içindir).
+   * **Kullanım:** `join()` ret kararını bununla verir; `false` ise `connection_not_ready` kodlu hata döner.
+   *
+   * # Dönüş
+   * - `bool` — `ready`/`live` ise `true`; `recovering` ise kontrol kanalı açık ve kurtarma uçuşu yoksa `true`; diğer fazlarda `false`
+   */
+  #canJoin(): boolean {
+    if (!this.#controlChannelOpen()) return false;
+    return this.#state.status !== "recovering" || this.#joinFlights.size === 0;
+  }
 
   #updateConnectionStatus(): void {
     if (this.#disposed || this.#state.status === "closed" || this.#state.status === "reauthRequired" || this.#state.status === "upgradeRequired" || this.#state.status === "idleClosed") return;

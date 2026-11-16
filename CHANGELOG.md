@@ -1,5 +1,19 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.1.20] — 2026-11-16
+
+**Change ID:** CHG-0382 (Open Play CHG-1135 / SPEC-0253 S4, TD-2095: sıralı katılım)
+**Spec:** `docs/specs/SPEC-0382-sdk-0.1.20-sequential-join.md`
+**Commit:** PENDING
+
+0.1.20, Open Play `sdks/typescript` kopyasının SPEC-0253 S4 değişimini taşır. Kullanıcı (2026-11-16): "…pr'ını merge'ini yap, dağıtmıını da yap"; yayım yerelden.
+
+- **Sıralı `join()`.** Durum bildiren bir modüle katılınca bağlantı, ilk anlık görüntü gelene kadar `recovering` olur; 0.1.19 ve öncesi bu yüzden soket sağlıklıyken ikinci `join()`'i kodsuz `Realtime` hatasıyla reddederdi. Artık `join()` soket açık ve oturum dönemi kurulmuşken `ready`, `live` ve yalnız ilk görüntüyü beklemekten doğan `recovering` fazında kabul edilir.
+- **Ayırt edici hata.** Gerçek yeniden bağlanmada (soket yok, ilk bağlanma, `backoff`, kurtarma uçuşu sürüyor) `join()` `CrxError(Realtime)` ile reddedilir ve `error.code === RealtimeClientErrorCode.ConnectionNotReady` (`connection_not_ready`) taşır; çerçeve gönderilmez, bağlantı hazır olunca aynı çağrı yeniden denenebilir. `RealtimeClientErrorCode` yeni dışa aktarımdır; ana host `RealtimeErrorCode` kümesi ve `ErrorKind` değişmedi.
+- **`leave()` aynı kök neden.** Başka bir abonelik ilk görüntüsünü beklerken `leave()` `Leave` çerçevesini göndermeyip aboneliği yalnız yerelde kapatıyordu (sunucu aboneliği soket kapanana kadar tutardı); artık soket açıkken çerçeve gider, yalnız soket yokken yerelde kapanır.
+- Birleştirme: `src/realtime.ts`, `test/player-realtime.test.mjs`, `test/types.ts` yama olarak; `test/package.test.mjs`, `package.json`, `package-lock.json` ve README elle (paket adı `@ferdiunal/open-play-ts`); `src/generated/pin.json` alınmadı.
+- Kapılar (Node 22.23.5): typecheck, build PASS; `npm test` 621/621; `check:bundle` PASS (player.js 45,095 B gzip, realtime.js 15,546 B gzip); `npm pack --dry-run` 172 dosya, ürün adı taraması 0 (tek eşleşme README'deki yayımlı API başvuru adresi). Koşmayan: `test:browser`. Yayım öncesi kapılar gerçek depoda yeniden koşuldu (aynı sonuçlar; `~/claude-diag/spec0253/sdk-gates-0.1.20.log`).
+
 ## [0.1.19] — 2026-11-15
 
 **Change ID:** CHG-0381 (Open Play CHG-1114 / CHG-1115, SPEC-0249: sunucu saati ve günlük giriş ödülü)

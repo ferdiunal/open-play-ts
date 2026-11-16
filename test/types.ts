@@ -23,6 +23,7 @@ import type { PlayerCatalogEntry, ServerCatalogEntry, GroupValue } from '../src/
 import {
   RealtimeAckStatus,
   RealtimeClient,
+  RealtimeClientErrorCode,
   RealtimeErrorCode,
   REALTIME_PROTOCOL_VERSION,
   type RealtimeConnection,
@@ -195,6 +196,7 @@ void pin;
 void RealtimeClient;
 void RealtimeAckStatus.Applied;
 void RealtimeErrorCode.Unavailable;
+void RealtimeClientErrorCode.ConnectionNotReady;
 void REALTIME_PROTOCOL_VERSION;
 declare const realtimeOptions: RealtimeClientOptions;
 declare const realtimeConnection: RealtimeConnection;
