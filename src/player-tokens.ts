@@ -59,12 +59,13 @@ export interface PlayerTokenSet {
  * # Parametreler
  * - `root: string` — doğrulanmış, sonda `/` olmayan API kökü.
  * - `environmentId: string` — ortam kimliği (UUID dizgesi).
+ * - `profile: string | undefined` — verilirse aynı makinedeki ikinci kopyayı ayıran ek; verilmezse anahtar değişmez.
  *
  * # Dönüş
- * - `string` — `crx-player-tokens:v1:<kök>:<ortam>` biçiminde depo anahtarı.
+ * - `string` — `crx-player-tokens:v1:<kök>:<ortam>[:<profil>]` biçiminde depo anahtarı.
  */
-export function playerTokenStorageKey(root: string, environmentId: string): string {
-  return `${STORAGE_KEY_PREFIX}${root}:${environmentId.toLowerCase()}`;
+export function playerTokenStorageKey(root: string, environmentId: string, profile?: string): string {
+  return `${STORAGE_KEY_PREFIX}${root}:${environmentId.toLowerCase()}${profile === undefined ? "" : `:${profile}`}`;
 }
 
 /** Bir nesnenin üç depo metodunu da işlev olarak taşıyıp taşımadığını denetler. */

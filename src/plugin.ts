@@ -3,7 +3,7 @@
  *
  * **Neden var:** Rust plugin manifesti, command/query/input/event/state
  * sözleşmesinin tek kaynağıdır. SDK bu artifact'ı exact plugin/schema/codec pin'i
- * ile tüketir; belirli bir oyunun DTO'sunu core'a elle eklemez.
+ * ile tüketir; herhangi bir oyunun DTO'sunu core'a elle eklemez.
  * **Kapsam:** JSON Schema'nın denetimli alt kümesi, `plugin-v1-decimal-int64`
  * ve mevcut `rest-v0-lossless-number` profilleri, immutable command handle,
  * send-before-persist journal policy ve read single-flight.
@@ -621,14 +621,15 @@ export class CommandHandle<Input, Output> {
       throw commandError(ErrorKind.UnknownOutcome, this.#definition.name, "uncertain", this.#journalReference());
     }
     if (this.#payload === null) throw commandError(ErrorKind.UnknownOutcome, this.#definition.name, "uncertain", this.#journalReference());
+    const before = this.#state;
     this.#state = "sending";
     try {
       await this.#updateJournal("sending");
     } catch (error: unknown) {
       // The prepared record is the send gate. If its state cannot be advanced,
-      // no network request is allowed to leave this client.
-      this.#state = "prepared";
-      throw normalizeError(error, this.#definition.name, "prepared");
+      // no network request is allowed to leave this client. An earlier uncertain send stays uncertain.
+      this.#state = before;
+      throw normalizeError(error, this.#definition.name, before);
     }
     const requestId = newRequestId();
     const generation = ++this.#requestGeneration;

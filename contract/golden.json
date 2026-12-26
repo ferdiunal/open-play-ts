@@ -112,6 +112,16 @@
       "wire": "{\"type\":\"remove_modifier\",\"source_kind\":\"buff\",\"source_id\":\"rule\"}"
     },
     {
+      "model": "RuleAction",
+      "label": "action-5",
+      "wire": "{\"type\":\"grant_reward\",\"what\":{\"type\":\"currency\",\"key\":\"coin\",\"amount\":9223372036854775807}}"
+    },
+    {
+      "model": "RuleAction",
+      "label": "action-6",
+      "wire": "{\"type\":\"grant_reward\",\"what\":{\"type\":\"table\",\"key\":\"sandik\"}}"
+    },
+    {
       "model": "CreateCharacterRequest",
       "label": "u64-max",
       "wire": "{\"definition\":\"hero\",\"seed\":18446744073709551615,\"custom\":{\"large\":9007199254740993,\"null\":null,\"quote\":\"\\\"\\\\\\n🦊\"}}"

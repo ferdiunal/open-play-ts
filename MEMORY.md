@@ -1,5 +1,9 @@
 # Open Play TypeScript SDK memory
 
+- **CHG-0383 / SPEC-0383 (2026-12-26):** 0.2.0 = Open Play SPEC-0262 (`main` after PR 247 + CHG-1262): `/multiplayer`, `/server`, `player.inventory|items|
+  merchants|characters`, `profile`, `diagnostics`, `RealtimeClient.link`; source files are now byte-equal to Open Play except the package name, generated headers and
+  `src/generated/pin.json`. Gates need Node 22. → CHG-0383
+
 - **CHG-0382 / SPEC-0382 (2026-11-16):** 0.1.20 = Open Play SPEC-0253 S4 (CHG-1135, TD-2095): `join()` accepts `recovering` when the socket is open,
   `sessionEpoch` is set and no recovery flight runs (a fresh subscription waiting for its first snapshot no longer blocks the next join); during a real
   reconnect it rejects with `RealtimeClientErrorCode.ConnectionNotReady` (`connection_not_ready`); `leave()` sends `Leave` on an open socket.
