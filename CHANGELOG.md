@@ -9,7 +9,7 @@
 - **`@ferdiunal/open-play-ts/multiplayer`.** `createMatchClient` (parti, kuyruk, maç kabulü, bilet, geçmiş, puan, rapor), `createRoomClient` (süzülebilen liste, `create`/`join`/`quickJoin`/`quickJoinOrCreate`, nabız ve koltuk takibi), `createRelayRoom` (sunucusuz odanın iki kanalı), `createNetClock` ve `createSmoothing` (düzensiz gelen durumları düzgün çizmek için), `createSimulatedLink` (testte kötü hat).
 - **`@ferdiunal/open-play-ts/server`.** Node üzerinde maç sunucusu: `createMatchServer` kayıt, nabız, atama ve biletin önce yerelde sonra sunucuda doğrulanması. Sunucu anahtarı taşır; tarayıcı paketine girmesini `check:bundle` engeller.
 - **Oyuncu komutları.** `player.inventory`, `player.items`, `player.merchants`, `player.characters`.
-- **Bağlantı.** `RealtimeClient.link` (gidiş-dönüş, oynaklık, trafik, kalite), `join()` için seçenekler, `RealtimeInputSender.trySend`; bozuk çerçevede bağlantı yeniden kurulur.
+- **Bağlantı.** `RealtimeClient.link` (gidiş-dönüş, oynaklık, trafik, kalite), `join()` için seçenekler, `RealtimeInputSender.trySend`; bozuk bir çerçeve okunur ya da reddedilir, istemciyi düşürmez.
 - **Seçenekler.** `profile` aynı makinedeki ikinci kopyayı ayrı oyuncu yapar; `diagnostics` istek, yeniden deneme ve bağlantı olaylarını jeton, gövde ve kimlik taşımadan bildirir.
 - **Uyumluluk.** 0.1.20'nin dışa aktardığı hiçbir ad ya da üye kaybolmadı; `session.rename({ displayName })` aynı; `profile` verilmediğinde saklama anahtarları aynı. Oda etiketleri ve hızlı katılım sunucuda `match` 1.2.0 ister.
 - **Üçüncü taraf.** Ağ saati, yumuşatma ve hat ölçeri Mirror'dan (MIT) uyarlandı; `THIRD-PARTY-NOTICES.md` paketin içindedir.
