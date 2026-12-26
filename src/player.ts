@@ -98,6 +98,7 @@ export { DIAGNOSTIC_KINDS } from "./diagnostics.js";
 export type { DiagnosticEvent, DiagnosticKind, DiagnosticListener } from "./diagnostics.js";
 export { LINK_QUALITIES } from "./link-meter.js";
 export type { LinkQuality, LinkStatus, LinkTraffic } from "./link-meter.js";
+export { MAX_REALTIME_PENDING_INPUTS } from "./realtime.js";
 export { SDK_VERSION } from "./platform.js";
 export { OAUTH_PENDING_STORAGE_KEY, OAUTH_PENDING_TTL_MS, OAuthBindingCode, OAuthIntent } from "./oauth-binding.js";
 export { OAuthPopupCode } from "./oauth-popup.js";

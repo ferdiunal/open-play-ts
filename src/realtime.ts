@@ -421,7 +421,8 @@ export interface RealtimeClientOptions {
   /**
    * Subscription başına ACK beklemeden uçuşta tutulabilecek strict input sayısı (pipelining penceresi).
    *
-   * Tamsayı 1..8, varsayılan 4 (150 ms RTT'de 20 Hz için en az 3, jitter payıyla 4).
+   * Tamsayı 1..32 (`MAX_REALTIME_PENDING_INPUTS`), varsayılan 4 (150 ms RTT'de 20 Hz için en az 3, jitter payıyla 4). Geniş
+   * pencere kısa bağlantı kesintisinde de girdi göndermeyi sürdürür: 20 Hz'de 24 girdi 1,2 sn'dir.
    * Etkin derinlik `min(maxPendingInputs, descriptor.burst ?? maxPendingInputs)`'tur. Pencere doluysa
    * `input.send` sıra numarası harcamadan `Backpressure` ile reddeder; soket tamponu dolu `Backpressure`,
    * frame boyutu `Contract` ve soket gönderim hatası da sırayı ve bucket token'ını geri verir. `1`, eski
@@ -472,7 +473,7 @@ export interface RealtimeJoinOptions<State = unknown> {
    * without it, only a refusal that cannot go away does.
    */
   readonly onLost?: (error: CrxError) => void;
-  /** How many inputs of this subscription may wait for their acknowledgement, 1 to 8. Default: the setting of the client. */
+  /** How many inputs of this subscription may wait for their acknowledgement, 1 to 32. Default: the setting of the client. */
   readonly maxPendingInputs?: number;
 }
 
@@ -780,8 +781,11 @@ const MAX_I64 = (1n << 63n) - 1n;
  * yüksek RTT'de input hızını `1/RTT`'ye düşürüyordu.
  */
 const DEFAULT_REALTIME_PENDING_INPUTS = 4;
-/** `maxPendingInputs` için kabul edilen üst sınır. */
-const MAX_REALTIME_PENDING_INPUTS = 8;
+/**
+ * The largest accepted `maxPendingInputs`. 32 inputs are 1.6 s at 20 inputs a second, so a player's inputs keep flowing through a
+ * short network break; the server still applies its own rate limit and the `burst` of the module.
+ */
+export const MAX_REALTIME_PENDING_INPUTS = 32;
 /** Geç sonuç correlation'larının bellekte kalabileceği bounded kapasite. */
 const MAX_COMMAND_TOMBSTONES = 256;
 /** Abort/disconnect sonrası geç CommandResult'ı güvenle yutma penceresi. */
