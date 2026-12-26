@@ -10,7 +10,7 @@
 - **`@ferdiunal/open-play-ts/server`.** Node üzerinde maç sunucusu: `createMatchServer` kayıt, nabız, atama ve biletin önce yerelde sonra sunucuda doğrulanması. Sunucu anahtarı taşır; tarayıcı paketine girmesini `check:bundle` engeller.
 - **Oyuncu komutları.** `player.inventory`, `player.items`, `player.merchants`, `player.characters`.
 - **Bağlantı.** `RealtimeClient.link` (gidiş-dönüş, oynaklık, trafik, kalite), `join()` için seçenekler, `RealtimeInputSender.trySend`; bozuk bir çerçeve okunur ya da reddedilir, istemciyi düşürmez.
-- **Girdi penceresi (CHG-0384, `docs/specs/SPEC-0384-input-window-32.md`, commit `pending`).** `maxPendingInputs` 32'ye kadar değer alır (önce 8; varsayılan 4 aynı) ve sınır `MAX_REALTIME_PENDING_INPUTS` olarak dışa açıktır: 20 Hz gönderen bir oyun kısa kesintide girdi göndermeyi sürdürebilir.
+- **Girdi penceresi (CHG-0384, `docs/specs/SPEC-0384-input-window-32.md`, commit `cfe1b96`).** `maxPendingInputs` 32'ye kadar değer alır (önce 8; varsayılan 4 aynı) ve sınır `MAX_REALTIME_PENDING_INPUTS` olarak dışa açıktır: 20 Hz gönderen bir oyun kısa kesintide girdi göndermeyi sürdürebilir.
 - **Seçenekler.** `profile` aynı makinedeki ikinci kopyayı ayrı oyuncu yapar; `diagnostics` istek, yeniden deneme ve bağlantı olaylarını jeton, gövde ve kimlik taşımadan bildirir.
 - **Uyumluluk.** 0.1.20'nin dışa aktardığı hiçbir ad ya da üye kaybolmadı; `session.rename({ displayName })` aynı; `profile` verilmediğinde saklama anahtarları aynı. Oda etiketleri ve hızlı katılım sunucuda `match` 1.2.0 ister.
 - **Üçüncü taraf.** Ağ saati, yumuşatma ve hat ölçeri Mirror'dan (MIT) uyarlandı; `THIRD-PARTY-NOTICES.md` paketin içindedir.
