@@ -201,6 +201,26 @@ test('send-before-persist journal hatası network gönderimini kesinlikle başla
   assert.equal(sends, 0);
 });
 
+test('a journal that fails before a repeat keeps the command uncertain', async () => {
+  let sends = 0;
+  let broken = false;
+  const journal = {
+    put: async () => {}, get: async () => null, list: async () => [], remove: async () => {},
+    update: async () => { if (broken) throw new CrxError(ErrorKind.Storage); },
+  };
+  const binding = commandBinding();
+  const bound = createBoundPlugin(binding, { request: async () => { sends++; throw new CrxError(ErrorKind.Network); } }, { scope: { ...scope, schemaHash: binding.schemaSha256 }, journal });
+  const handle = await bound.commands.setState.prepare({ value: true }, { idempotencyKey: 'journal-key' });
+  await assert.rejects(handle.send(), error => error instanceof CrxError && error.deliveryState === 'uncertain');
+  assert.equal(handle.state, 'uncertain');
+
+  // The first send may have been applied; a repeat that never left this client says nothing about it.
+  broken = true;
+  await assert.rejects(handle.resume(), error => error instanceof CrxError && error.kind === ErrorKind.Storage && error.deliveryState === 'uncertain');
+  assert.equal(sends, 1);
+  assert.equal(handle.state, 'uncertain');
+});
+
 test('common logical executor native execute yolunu seçer ve legacy request fallback attempt kimliğini korur', async () => {
   const binding = commandBinding();
   let legacyCalls = 0;

@@ -1,0 +1,415 @@
+{
+  "format": "open-play match entry ticket vectors",
+  "format_version": 1,
+  "generator": "sdks/godot/tests/tools/gen_ticket_vectors.py",
+  "ticket": {
+    "layout": "opmt1.<payload>.<mac>",
+    "payload": "base64url without padding of the canonical JSON",
+    "mac": "base64url without padding of HMAC-SHA256(match_secret, \"opmt1.\" + payload_text)",
+    "canonical_json": {
+      "encoding": "UTF-8",
+      "key_order": [
+        "v",
+        "e",
+        "m",
+        "p",
+        "s",
+        "t",
+        "n",
+        "x"
+      ],
+      "separators": "none: no spaces after ',' or ':'",
+      "values": "all strings"
+    },
+    "fields": {
+      "v": "version, \"1\"",
+      "e": "environment id",
+      "m": "match session id",
+      "p": "player id",
+      "s": "game server id",
+      "t": "team",
+      "n": "nonce: 16 random bytes as base64url",
+      "x": "expiry in Unix milliseconds, canonical decimal text"
+    }
+  },
+  "derivation": {
+    "match_secret": "HMAC-SHA256(master_key, \"match-secret/v1/\" + environment_id + \"/\" + session_id)"
+  },
+  "check_order": [
+    "shape",
+    "mac",
+    "payload form",
+    "version",
+    "environment",
+    "server",
+    "session",
+    "expiry",
+    "replay"
+  ],
+  "expiry_rule": "a ticket is valid while now_ms < x",
+  "master_key_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "context": {
+    "environment_id": "0192a3b4-0000-7000-8000-000000000001",
+    "session_id": "0192a3b4-0000-7000-8000-0000000000a1",
+    "server_id": "0192a3b4-0000-7000-8000-0000000000b1",
+    "now_ms": "1793700930000",
+    "match_secret_hex": "2154788d005514abf1a8c8055764f9a11f1022ee8aabc55eb60b88e9d55b693a",
+    "match_secret_base64url": "IVR4jQBVFKvxqMgFV2T5oR8QIu6Kq8VetguI6dVbaTo"
+  },
+  "cases": [
+    {
+      "name": "valid",
+      "description": "a well-formed ticket for the assigned match",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJIbnZLN2VvMzNoSTQ5aEFHaVNNMlN3IiwieCI6IjE3OTM3MDA5OTAwMDAifQ.MU8nvKLH5Eh63Jv9hiFKXJB4UbDlB9e3FED6gRTtRsc",
+      "expect": {
+        "ok": true,
+        "player_id": "0192a3b4-0000-7000-8000-0000000000c1",
+        "team": "0",
+        "nonce": "HnvK7eo33hI49hAGiSM2Sw",
+        "expires_at_ms": "1793700990000"
+      }
+    },
+    {
+      "name": "valid_team_1_other_player",
+      "description": "another player on the other team",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMiIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMSIsIm4iOiJTMWc1SFVrbUpIUzVQTkY0cUJyS2NBIiwieCI6IjE3OTM3MDA5OTAwMDAifQ.b_Y57Sf6k8Ay1MMlXzHcrTjIg8cPmI0Cgl1j2npg3w4",
+      "expect": {
+        "ok": true,
+        "player_id": "0192a3b4-0000-7000-8000-0000000000c2",
+        "team": "1",
+        "nonce": "S1g5HUkmJHS5PNF4qBrKcA",
+        "expires_at_ms": "1793700990000"
+      }
+    },
+    {
+      "name": "valid_last_millisecond",
+      "description": "valid while now is below the expiry: one millisecond left",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJ6dFU0ME9lXzlCTks3VkFhNFpEYWlBIiwieCI6IjE3OTM3MDA5MzAwMDEifQ.q57XuYunbv3r027f-kQbgZcPjM8KOdeXKhbS4LxMwfc",
+      "expect": {
+        "ok": true,
+        "player_id": "0192a3b4-0000-7000-8000-0000000000c1",
+        "team": "0",
+        "nonce": "ztU40Oe_9BNK7VAa4ZDaiA",
+        "expires_at_ms": "1793700930001"
+      }
+    },
+    {
+      "name": "bad_mac_flipped_character",
+      "description": "the first character of the mac was changed",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiIyaTBFd2NRYmIzZGE2N25qMmF5YklnIiwieCI6IjE3OTM3MDA5OTAwMDAifQ.AuRKKZGu7rC_79mDpgd-isyFy06B6AcOSa_NdovzihM",
+      "expect": {
+        "ok": false,
+        "failure": "bad_mac"
+      }
+    },
+    {
+      "name": "bad_mac_flipped_middle_byte",
+      "description": "one bit of byte 16 of the mac was changed",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiIyaTBFd2NRYmIzZGE2N25qMmF5YklnIiwieCI6IjE3OTM3MDA5OTAwMDAifQ.IuRKKZGu7rC_79mDpgd-is2Fy06B6AcOSa_NdovzihM",
+      "expect": {
+        "ok": false,
+        "failure": "bad_mac"
+      }
+    },
+    {
+      "name": "bad_mac_flipped_last_byte",
+      "description": "one bit of byte 31 of the mac was changed",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiIyaTBFd2NRYmIzZGE2N25qMmF5YklnIiwieCI6IjE3OTM3MDA5OTAwMDAifQ.IuRKKZGu7rC_79mDpgd-isyFy06B6AcOSa_NdovzihI",
+      "expect": {
+        "ok": false,
+        "failure": "bad_mac"
+      }
+    },
+    {
+      "name": "bad_mac_other_secret",
+      "description": "signed with the secret of another match",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJjTUJ4MU00STAyeEZ4QXBnSUJoUFV3IiwieCI6IjE3OTM3MDA5OTAwMDAifQ.arvk1pMZviQJbsWtKYq88TmOlZtrKkJYBJGW2GlmxGY",
+      "expect": {
+        "ok": false,
+        "failure": "bad_mac"
+      }
+    },
+    {
+      "name": "bad_mac_swapped_payload",
+      "description": "the payload of one ticket with the mac of another",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMiIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJhd1RCV01lc1lHUjlNRktnZnNVOUV3IiwieCI6IjE3OTM3MDA5OTAwMDAifQ.IuRKKZGu7rC_79mDpgd-isyFy06B6AcOSa_NdovzihM",
+      "expect": {
+        "ok": false,
+        "failure": "bad_mac"
+      }
+    },
+    {
+      "name": "wrong_server",
+      "description": "names another game server",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjIiLCJ0IjoiMCIsIm4iOiJXVE1xOWJJVGJOOEFYd2c5QmhZNENnIiwieCI6IjE3OTM3MDA5OTAwMDAifQ.fd8s8wzx-AuE2Nrhw_siMLxtW-oGWpOb96bcXuEd5bQ",
+      "expect": {
+        "ok": false,
+        "failure": "wrong_server"
+      }
+    },
+    {
+      "name": "wrong_session",
+      "description": "signed for this match's secret but names another match",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGEyIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJaYkh2VU1rWnpPTnM0UklUVEZRYkl3IiwieCI6IjE3OTM3MDA5OTAwMDAifQ.VsqzAxq35AjcDjibyDElhMOFFWxtQQ64xMztHr0AbAo",
+      "expect": {
+        "ok": false,
+        "failure": "wrong_session"
+      }
+    },
+    {
+      "name": "wrong_environment",
+      "description": "issued for another environment",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDIiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJPemhhVDNzdHplTVhvVUVUYlU0Wm5nIiwieCI6IjE3OTM3MDA5OTAwMDAifQ.0U66ye1Q7NP0kwWW_m3k1mHHAZOGWGcMPe-WpsjekFA",
+      "expect": {
+        "ok": false,
+        "failure": "wrong_environment"
+      }
+    },
+    {
+      "name": "bad_version",
+      "description": "payload version 2 is not supported",
+      "ticket": "opmt1.eyJ2IjoiMiIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJzMUFtQVp2em1xQ0stZFNwdk9OUnh3IiwieCI6IjE3OTM3MDA5OTAwMDAifQ.s3GKRO-E6_-Jstb1ylLP013i0aTokqGkKh0GEkbxQDc",
+      "expect": {
+        "ok": false,
+        "failure": "bad_version"
+      }
+    },
+    {
+      "name": "expired_one_second_ago",
+      "description": "expired a second ago",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJmNzNkQlh1RzRxNGlUUFBUaDZ2RFF3IiwieCI6IjE3OTM3MDA5MjkwMDAifQ.nFF638c9c3WCObXMtSHny_l9ovzCLOMS39JjEKnfRWY",
+      "expect": {
+        "ok": false,
+        "failure": "expired"
+      }
+    },
+    {
+      "name": "expired_exactly_now",
+      "description": "the expiry equals now: valid only while now is strictly below it",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJTbldXQmNvWF80TlhPcjFjTl9tQ3JRIiwieCI6IjE3OTM3MDA5MzAwMDAifQ.V_t_kawuiP1GomX16BxQiOPd42x0K69LeeB9s93GYUo",
+      "expect": {
+        "ok": false,
+        "failure": "expired"
+      }
+    },
+    {
+      "name": "malformed_payload_not_json",
+      "description": "signed bytes that are not JSON",
+      "ticket": "opmt1.bm90IGpzb24gYXQgYWxs.8cDTxWIpbQ7GMUm-Pc-C4GWL3XyMWjxrBb6-3igtHgs",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_payload_invalid_utf8",
+      "description": "signed bytes that are not UTF-8",
+      "ticket": "opmt1.__79.7z2ajALIHRs9rrNbh8_CZf37F6ldLdsqInAzwKmdOQw",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_payload_array",
+      "description": "signed JSON array instead of an object",
+      "ticket": "opmt1.W10.Qv3G6qe8ME_kknhcuRga6WeUjoWZg1CXdR7IzVb_aLQ",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_value_not_string",
+      "description": "the expiry is a JSON number instead of a string",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiIxcVd6NzV5SmJUSnZjMFF5bDVzdEVRIiwieCI6MTc5MzcwMDk5MDAwMH0.svL8LP0K7PYSIBJDmJ3mmDj44Pd-DdE5F39vPfzY5oM",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_missing_key",
+      "description": "the team key is missing",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJuIjoiVmJWVldEN0c4UmNkamJGU2ZKVF9ZZyIsIngiOiIxNzkzNzAwOTkwMDAwIn0.RdAXOJsSGLAqgbj_ZPSdqyXpkJzuz9N16rCUn0ivrHk",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_extra_key",
+      "description": "an unknown key is present",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJhRkRNdzZ2cVMtdGVxTUVwUE1kQmRBIiwieCI6IjE3OTM3MDA5OTAwMDAiLCJ6IjoiMSJ9.z3jItN4FTRyb5U16ZFLioe5M_VgT4FUAnkDqMiYLS2Q",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_expiry_not_canonical",
+      "description": "the expiry has a leading zero",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiItWGdHVEFtREFkM0VWc1ZFMkRVdUhRIiwieCI6IjAxNzkzNzAwOTkwMDAwIn0.xUIgGhGQC3PKn3Pg7Q4pLmKyfn82g61KL0xGLwm9HXQ",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_nonce_length",
+      "description": "the nonce decodes to 8 bytes instead of 16",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJBUUVCQVFFQkFRRSIsIngiOiIxNzkzNzAwOTkwMDAwIn0.4HbMIzjkwcwrN0lVo83N5f00_0njChseiLK_Cg2PrUw",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_player_not_uuid",
+      "description": "the player id is not a UUID",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6InBsYXllci1vbmUiLCJzIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGIxIiwidCI6IjAiLCJuIjoibjVSNE5uRjlrZ1dIWkVzeFFlVHhlUSIsIngiOiIxNzkzNzAwOTkwMDAwIn0.GCMtUcTMjiOHWjmpLpy075MMh5wVM8nj3tV80IMjzyY",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_empty",
+      "description": "an empty string",
+      "ticket": "",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_no_dots",
+      "description": "no separators",
+      "ticket": "garbage",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_wrong_prefix",
+      "description": "another prefix",
+      "ticket": "opmt2.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJObU1IaVVrUU5Rdk1ROEpzU3l6aUdBIiwieCI6IjE3OTM3MDA5OTAwMDAifQ.wiN8chZyhzXkfY5MmzeuQAEslHn8YAzO1h9AQhtqWXg",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_two_parts",
+      "description": "the mac is missing",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJObU1IaVVrUU5Rdk1ROEpzU3l6aUdBIiwieCI6IjE3OTM3MDA5OTAwMDAifQ",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_four_parts",
+      "description": "an extra part",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJObU1IaVVrUU5Rdk1ROEpzU3l6aUdBIiwieCI6IjE3OTM3MDA5OTAwMDAifQ.wiN8chZyhzXkfY5MmzeuQAEslHn8YAzO1h9AQhtqWXg.extra",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_empty_mac",
+      "description": "an empty mac",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJObU1IaVVrUU5Rdk1ROEpzU3l6aUdBIiwieCI6IjE3OTM3MDA5OTAwMDAifQ.",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_payload_base64",
+      "description": "characters outside the base64url alphabet in the payload",
+      "ticket": "opmt1.***.wiN8chZyhzXkfY5MmzeuQAEslHn8YAzO1h9AQhtqWXg",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_payload_padded",
+      "description": "padding in the payload",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJObU1IaVVrUU5Rdk1ROEpzU3l6aUdBIiwieCI6IjE3OTM3MDA5OTAwMDAifQ==.wiN8chZyhzXkfY5MmzeuQAEslHn8YAzO1h9AQhtqWXg",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_payload_standard_alphabet",
+      "description": "a standard-alphabet character in the payload",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJObU1IaVVrUU5Rdk1ROEpzU3l6aUdBIiwieCI6IjE3OTM3MDA5OTAwMDAif+.wiN8chZyhzXkfY5MmzeuQAEslHn8YAzO1h9AQhtqWXg",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_mac_base64",
+      "description": "characters outside the base64url alphabet in the mac",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJObU1IaVVrUU5Rdk1ROEpzU3l6aUdBIiwieCI6IjE3OTM3MDA5OTAwMDAifQ.***",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    },
+    {
+      "name": "malformed_mac_short",
+      "description": "the mac is 16 bytes instead of 32",
+      "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJObU1IaVVrUU5Rdk1ROEpzU3l6aUdBIiwieCI6IjE3OTM3MDA5OTAwMDAifQ.MDEyMzQ1Njc4OWFiY2RlZg",
+      "expect": {
+        "ok": false,
+        "failure": "malformed"
+      }
+    }
+  ],
+  "sequences": [
+    {
+      "name": "replay_same_ticket",
+      "description": "the same ticket shown twice to one server: the second time is a replay",
+      "steps": [
+        {
+          "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJIbnZLN2VvMzNoSTQ5aEFHaVNNMlN3IiwieCI6IjE3OTM3MDA5OTAwMDAifQ.MU8nvKLH5Eh63Jv9hiFKXJB4UbDlB9e3FED6gRTtRsc",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJIbnZLN2VvMzNoSTQ5aEFHaVNNMlN3IiwieCI6IjE3OTM3MDA5OTAwMDAifQ.MU8nvKLH5Eh63Jv9hiFKXJB4UbDlB9e3FED6gRTtRsc",
+          "expect": {
+            "ok": false,
+            "failure": "replayed"
+          }
+        }
+      ]
+    },
+    {
+      "name": "different_nonces_both_accepted",
+      "description": "two tickets of the same player with different nonces are both accepted",
+      "steps": [
+        {
+          "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJ5Z3d0alEtSHYtdmtVSzdoUGxlTlV3IiwieCI6IjE3OTM3MDA5OTAwMDAifQ.EiFM2ZGpB9EQQ7H8pMgsdVfD6EEoNs4jbVzRPMd0pq0",
+          "expect": {
+            "ok": true
+          }
+        },
+        {
+          "ticket": "opmt1.eyJ2IjoiMSIsImUiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwMDEiLCJtIjoiMDE5MmEzYjQtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMGExIiwicCI6IjAxOTJhM2I0LTAwMDAtNzAwMC04MDAwLTAwMDAwMDAwMDBjMSIsInMiOiIwMTkyYTNiNC0wMDAwLTcwMDAtODAwMC0wMDAwMDAwMDAwYjEiLCJ0IjoiMCIsIm4iOiJLVDlFVFFwMDM1blBSNlFhLTRnRmdnIiwieCI6IjE3OTM3MDA5OTAwMDAifQ.fqmb7ElFt0rkDw1Ofj9jdoMY5z7ZStEfTZ-SIi1yuzM",
+          "expect": {
+            "ok": true
+          }
+        }
+      ]
+    }
+  ]
+}

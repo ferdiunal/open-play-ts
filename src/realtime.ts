@@ -11,7 +11,10 @@
  */
 
 import { canonicalJson, dataRecord, parseJson, stringifyJson, type JsonValue } from "./json.js";
+import { Diagnostics, type DiagnosticListener, type RequestTrace } from "./diagnostics.js";
 import { CrxError, ErrorKind, readErrorEnvelope } from "./error.js";
+import { createLinkMeter, type LinkMeter, type LinkStatus } from "./link-meter.js";
+import { identify } from "./platform.js";
 import { FrameRateMeter, type FrameRateWindow } from "./perf.js";
 import {
   asInputSeq,
@@ -45,6 +48,11 @@ import type {
   TypedPluginModule,
 } from "./plugin.js";
 import type { RequestOptions } from "./transport.js";
+
+export { DIAGNOSTIC_KINDS } from "./diagnostics.js";
+export type { DiagnosticEvent, DiagnosticKind, DiagnosticListener } from "./diagnostics.js";
+export { LINK_QUALITIES } from "./link-meter.js";
+export type { LinkQuality, LinkStatus, LinkTraffic } from "./link-meter.js";
 
 /** Host realtime protocol major; backend contract ile aynı sabit. */
 export const REALTIME_PROTOCOL_VERSION = 1;
@@ -109,7 +117,7 @@ export const REALTIME_IDLE_CLOSE_CODE = 4100;
 export const REALTIME_IDLE_CLOSE_REASON = "idle_timeout";
 
 /**
- * Soket kapanışının sunucunun AFK kesmesi olup olmadığını söyler (SPEC-0181 K9).
+ * Soket kapanışının sunucunun AFK kesmesi olup olmadığını söyler.
  *
  * **Neden yazıldı:** Oyun istemcisi ("Devam et" katmanı) `lastClose`'u sınıflayabilsin; kod ve neden birlikte aranır ki
  * gelecekte 4100 aralığında başka bir neden eklenirse yanlışlıkla AFK sayılmasın. Yerel kapanış (`local: true`, istemcinin kendi
@@ -165,7 +173,7 @@ export enum RealtimeErrorCode {
  * İstemcinin kendi ürettiği realtime hata kodları (`CrxError.code`).
  *
  * **Neden yazıldı:** `join()` bağlantı hazır değilken kodsuz bir `Realtime` hatasıyla düşüyordu; çağıran "sonra yeniden dene"
- * ile "kalıcı ret"i ayıramıyordu (TD-2095). Bu kodlar telden gelmez, host'un `RealtimeErrorCode` kümesine karışmaz ve
+ * ile "kalıcı ret"i ayıramıyordu. Bu kodlar telden gelmez, host'un `RealtimeErrorCode` kümesine karışmaz ve
  * `parseErrorCode` onları tanımaz. Karşılaştırma `error.code === RealtimeClientErrorCode.ConnectionNotReady` biçiminde
  * yapılır; metin yalnız enum'un serileştirilmiş temsilidir.
  *
@@ -193,6 +201,13 @@ export enum RealtimeFeature {
 
 /** Bilet yanıtının özellik başlığı; sunucu CORS `Access-Control-Expose-Headers` listesine ekler. */
 const REALTIME_FEATURES_HEADER = "x-crx-realtime-features";
+const TICKET_PATH = "/v1/realtime/tickets";
+/** How long the server may stay silent after a ping before the connection counts as dead. */
+const PONG_TIMEOUT_MS = 10_000;
+/** Why a connection without an answer to a ping was closed (`lastClose.reason`). */
+const HEARTBEAT_TIMEOUT_REASON = "heartbeat_timeout";
+/** The frames of the server, for the names in diagnostic events. */
+const INCOMING_FRAMES = ["Ready", "Joined", "Left", "CommandResult", "Ack", "Snapshot", "Event", "DurableRecovery", "DurableEvent", "Pong", "Error"] as const;
 
 /**
  * `x-crx-realtime-features` başlık değerini enum kümesine çevirir.
@@ -413,6 +428,8 @@ export interface RealtimeClientOptions {
    * "ACK gelmeden ikinci input yok" davranışıdır. Aralık dışı veya tamsayı olmayan değer `Configuration` hatasıdır.
    */
   readonly maxPendingInputs?: number;
+  /** Receives an event for every ticket request, state change, frame and closed connection. */
+  readonly diagnostics?: DiagnosticListener;
 }
 
 /** Host target'ının typed, Redis/topic bağımsız biçimi. */
@@ -436,6 +453,27 @@ export interface SnapshotMeta {
   readonly revision: Revision;
   /** Resume cursor P0 protocol'ünde yoksa null kalır. */
   readonly cursor: Cursor | null;
+}
+
+/** Optional settings of one `join()`. */
+export interface RealtimeJoinOptions<State = unknown> {
+  /**
+   * Whether the subscription waits for its first state before it is `live`. Default `true`. A module whose server sends
+   * no state for an empty scene needs `false`: inputs can then be sent as soon as the server confirmed the join.
+   */
+  readonly awaitSnapshot?: boolean;
+  /**
+   * Called for every state at once and in order. A listener added with `on()` only gets the newest state of each
+   * resource when several arrive together.
+   */
+  readonly onState?: RealtimeMessageListener<State>;
+  /**
+   * Called once when the subscription ended without `leave()`. With it, any refusal of a rejoin ends the subscription;
+   * without it, only a refusal that cannot go away does.
+   */
+  readonly onLost?: (error: CrxError) => void;
+  /** How many inputs of this subscription may wait for their acknowledgement, 1 to 8. Default: the setting of the client. */
+  readonly maxPendingInputs?: number;
 }
 
 /** Subscription live/recovery fazı. */
@@ -562,6 +600,7 @@ type ModuleInputDescriptor<Module extends TypedPluginModule> = Module["input"] e
   ? Module["input"]
   : undefined;
 type ModuleInputPayload<Module extends TypedPluginModule> = DescriptorPayload<ModuleInputDescriptor<Module>>;
+type ModuleStatePayload<Module extends TypedPluginModule> = DescriptorPayload<NonNullable<Module["state"]>>;
 type ModuleListenerDescriptor<Module extends TypedPluginModule> =
   NonNullable<Module["state"]> | Module["events"][keyof Module["events"]] | Module["signals"][keyof Module["signals"]];
 type ModuleSignalDescriptor<Module extends TypedPluginModule> = Module["signals"][keyof Module["signals"]];
@@ -575,6 +614,11 @@ export interface RealtimeInputSender<
   send(descriptor: NonNullable<Descriptor> & PluginMessageDescriptor<Payload>, payload: Payload): Promise<RealtimeInputResult>;
   /** Module'ın tek input descriptor'ı varsa descriptor'sız kısa yol. */
   send(payload: Payload): Promise<RealtimeInputResult>;
+  /**
+   * Sends an input whose acknowledgement does not matter, such as a state that is replaced a moment later. Returns null
+   * when it was sent, else the reason why it was not.
+   */
+  trySend(payload: Payload): CrxError | null;
 }
 
 /** Typed best-effort signal façade'ı. */
@@ -617,7 +661,7 @@ export interface RealtimeConnection {
   /** Client state machine state'i. */
   readonly state: RealtimeState;
   /** Authorized module target'ına join olur. */
-  join<Module extends TypedPluginModule>(module: Module, target: RealtimeJoinTarget): Promise<RealtimeSubscription<Module>>;
+  join<Module extends TypedPluginModule>(module: Module, target: RealtimeJoinTarget, options?: RealtimeJoinOptions<ModuleStatePayload<Module>>): Promise<RealtimeSubscription<Module>>;
   /** Generated durable command'ı websocket üzerinden aynı key sözleşmesiyle hazırlar. */
   command<Input, Output>(
     definition: PluginCommandDefinition<Input, Output>,
@@ -639,6 +683,8 @@ interface PendingJoin {
   readonly target: RealtimeJoinTarget;
   readonly existing?: RealtimeSubscriptionImpl;
   readonly fullResync?: boolean;
+  /** Settings of a first join; a rejoin keeps those of its subscription. */
+  readonly options?: RealtimeJoinOptions;
   readonly resolve: (subscription: RealtimeSubscriptionImpl) => void;
   readonly reject: (error: unknown) => void;
 }
@@ -659,6 +705,8 @@ interface PendingInput {
   readonly inputEpoch: number;
   readonly fingerprint: string;
   readonly frame: string;
+  /** When the input was sent, on the clock of the link meter. */
+  readonly sentAt: number;
   readonly resolve: (result: RealtimeInputResult) => void;
   readonly reject: (error: unknown) => void;
 }
@@ -672,6 +720,11 @@ interface PendingCommand {
   readonly cleanup: () => void;
 }
 
+/** An input that is on its way, or the reason why it was not sent. */
+type SubmittedInput =
+  | { readonly error: null; readonly result: Promise<RealtimeInputResult> }
+  | { readonly error: CrxError; readonly result: null };
+
 interface RealtimeSubscriptionOwner {
   readonly isDisposed: () => boolean;
   readonly subscriptionBecameReady: () => void;
@@ -681,6 +734,11 @@ interface RealtimeSubscriptionOwner {
     descriptor: PluginMessageDescriptor<Payload>,
     payload: Payload,
   ) => Promise<RealtimeInputResult>;
+  readonly submitInput: <Payload>(
+    subscription: RealtimeSubscriptionImpl,
+    descriptor: PluginMessageDescriptor<Payload>,
+    payload: Payload,
+  ) => SubmittedInput;
   readonly sendSignal: <Payload>(
     subscription: RealtimeSubscriptionImpl,
     descriptor: PluginMessageDescriptor<Payload>,
@@ -758,6 +816,7 @@ function backpressure(operation?: string): CrxError {
 }
 function scopeChanged(): CrxError { return new CrxError(ErrorKind.ScopeChanged); }
 function disposed(): CrxError { return new CrxError(ErrorKind.Disposed); }
+function notSent(error: CrxError): SubmittedInput { return { error, result: null }; }
 
 function normalizeRoot(raw: string): string {
   try {
@@ -1106,6 +1165,8 @@ export class RealtimeClient implements RealtimeConnection {
   readonly #maxFrameBytes: number;
   readonly #maxSubscriptions: number;
   readonly #maxPendingInputs: number;
+  readonly #diagnostics: Diagnostics;
+  readonly #link: LinkMeter;
   readonly #subscriptionOwner: RealtimeSubscriptionOwner;
   readonly #subscriptions = new Set<RealtimeSubscriptionImpl>();
   readonly #pendingJoins = new Map<string, PendingJoin>();
@@ -1126,6 +1187,10 @@ export class RealtimeClient implements RealtimeConnection {
   #authReject: ((error: unknown) => void) | undefined;
   #authTimer: TimerState | undefined;
   #heartbeatTimer: TimerState | undefined;
+  /** Runs from an unanswered ping until any frame arrives. */
+  #silenceTimer: TimerState | undefined;
+  /** The latest ping that has no pong yet. */
+  #ping: { readonly nonce: string; readonly sentAt: number } | undefined;
   #perfMeter: FrameRateMeter | undefined;
   /** `visibilitychange` dinleyicisi (`document` varsa); ölçümle birlikte kurulur ve kalkar. */
   #perfVisibility: (() => void) | undefined;
@@ -1148,6 +1213,11 @@ export class RealtimeClient implements RealtimeConnection {
         descriptor: PluginMessageDescriptor<Payload>,
         payload: Payload,
       ) => this.#sendInput(subscription, descriptor, payload),
+      submitInput: <Payload>(
+        subscription: RealtimeSubscriptionImpl,
+        descriptor: PluginMessageDescriptor<Payload>,
+        payload: Payload,
+      ) => this.#submitInput(subscription, descriptor, payload),
       sendSignal: <Payload>(
         subscription: RealtimeSubscriptionImpl,
         descriptor: PluginMessageDescriptor<Payload>,
@@ -1193,6 +1263,8 @@ export class RealtimeClient implements RealtimeConnection {
     this.#perfNow = options.clock === undefined && typeof performance !== "undefined" && typeof performance.now === "function"
       ? () => performance.now()
       : () => this.#clock.now();
+    this.#link = createLinkMeter({ now: this.#perfNow });
+    this.#diagnostics = new Diagnostics(options.diagnostics);
     this.#authTimeoutMs = bounded(options.authTimeoutMs, 5_000, 1, 5_000);
     this.#commandTimeoutMs = bounded(options.commandTimeoutMs, 15_000, 1, 120_000);
     this.#maxFrameBytes = bounded(options.maxFrameBytes, MAX_REALTIME_FRAME_BYTES, 1, MAX_REALTIME_FRAME_BYTES);
@@ -1205,6 +1277,8 @@ export class RealtimeClient implements RealtimeConnection {
   get state(): RealtimeState { return { ...this.#state }; }
   /** Son soket kapanışının güvenli özeti; hiç kapanmadıysa null. */
   get lastClose(): RealtimeCloseInfo | null { return this.#lastClose; }
+  /** Round trip, quality and traffic of the connection. The round trips start over with every new connection. */
+  get link(): LinkStatus { return this.#link; }
 
   /** Socket hazırsa aynı promise'i paylaşarak authenticated connection döndürür. */
   connect(): Promise<RealtimeConnection> {
@@ -1219,9 +1293,12 @@ export class RealtimeClient implements RealtimeConnection {
   }
 
   /** Authorized module target'ına Join frame'i yollar; socket/auth olmadan game frame üretmez. */
-  join<Module extends TypedPluginModule>(module: Module, target: RealtimeJoinTarget): Promise<RealtimeSubscription<Module>> {
+  join<Module extends TypedPluginModule>(module: Module, target: RealtimeJoinTarget, options?: RealtimeJoinOptions<ModuleStatePayload<Module>>): Promise<RealtimeSubscription<Module>> {
     this.#assertAlive();
     if (!module || typeof module !== "object" || typeof module.pluginId !== "string" || typeof module.moduleId !== "string") return Promise.reject(contract());
+    if (options?.maxPendingInputs !== undefined) {
+      try { bounded(options.maxPendingInputs, 1, 1, MAX_REALTIME_PENDING_INPUTS); } catch (error: unknown) { return Promise.reject(error); }
+    }
     if (this.#subscriptions.size >= this.#maxSubscriptions) return Promise.reject(backpressure("join"));
     if (!this.#canJoin()) return Promise.reject(realtimeError(null, "join", RealtimeClientErrorCode.ConnectionNotReady));
     const requestId = newRequestId();
@@ -1232,6 +1309,7 @@ export class RealtimeClient implements RealtimeConnection {
         requestId,
         module,
         target,
+        ...(options === undefined ? {} : { options: options as RealtimeJoinOptions }),
         resolve: (subscription) => resolve(subscription as unknown as RealtimeSubscription<Module>),
         reject,
       };
@@ -1300,7 +1378,7 @@ export class RealtimeClient implements RealtimeConnection {
     this.#authReject = undefined;
     this.#rejectPending(scopeChanged());
     this.#closeSocket(4001, "scope changed");
-    for (const subscription of this.#subscriptions) subscription.markStale();
+    for (const subscription of this.#subscriptions) subscription.markStale(scopeChanged());
     this.#subscriptions.clear();
     this.#sessionEpoch = undefined;
     this.#ownerGeneration = undefined;
@@ -1330,14 +1408,22 @@ export class RealtimeClient implements RealtimeConnection {
   #requestFullResync(subscription: RealtimeSubscriptionImpl): void {
     if (this.#disposed || !this.#subscriptions.has(subscription) || subscription.state === "stale" || subscription.isLeaving()) return;
     if (!subscription.beginFullResync()) {
-      subscription.failRecovery(realtimeError(null, "resync"));
+      this.#giveUp(subscription, new CrxError(ErrorKind.Realtime, null, 0, { operation: "resync", reason: "resync_exhausted" }));
       return;
     }
     subscription.markRecovering(false);
     void this.#joinAgain(subscription, true).catch((error: unknown) => {
       const safe = safeHttpError(error);
-      if (isTerminalRecoveryError(safe)) subscription.failRecovery(safe);
+      if (isTerminalRecoveryError(safe)) this.#giveUp(subscription, safe);
     });
+  }
+
+  /** Ends a subscription that cannot be kept; frames that still arrive for it are dropped. */
+  #giveUp(subscription: RealtimeSubscriptionImpl, error: CrxError): void {
+    if (!this.#subscriptions.delete(subscription)) return;
+    this.#rememberSubscriptionTombstone(subscription.id);
+    subscription.markStale(error);
+    this.#updateConnectionStatus();
   }
 
   async #connectOnce(session: RealtimeSession): Promise<RealtimeConnection> {
@@ -1365,6 +1451,7 @@ export class RealtimeClient implements RealtimeConnection {
       if (!this.#socket || !this.#isCurrent(socketGeneration, generation)) throw realtimeError(null, "socket");
       this.#connectedOnce = true;
       this.#reconnectAttempt = 0;
+      this.#link.reset();
       this.#setState({ status: this.#subscriptions.size > 0 ? "recovering" : "ready", attempt: 0, error: null });
       this.#startHeartbeat(socketGeneration);
       this.#startPerfReporting(socketGeneration, features);
@@ -1415,24 +1502,36 @@ export class RealtimeClient implements RealtimeConnection {
   async #issueTicket(session: RealtimeSession): Promise<IssuedTicket> {
     let controller: AbortController | undefined;
     let timer: unknown;
+    let trace: RequestTrace | undefined;
+    let attempt = 0;
     try {
       controller = new AbortController();
       const signal = controller.signal;
       timer = this.#clock.setTimeout(() => controller?.abort(), this.#authTimeoutMs);
       const send = async (csrf: string | undefined): Promise<Response> => {
         if (signal.aborted) throw new CrxError(ErrorKind.Timeout);
-        const headers = new Headers({ Accept: "application/json", "x-crx-env": String(session.environmentId) });
+        const headers = identify(new Headers({ Accept: "application/json", "x-crx-env": String(session.environmentId) }));
         if (csrf !== undefined) headers.set("x-csrf-token", asWireText(csrf, 512));
-        return abortable(this.#fetch(new URL(this.#root + "/v1/realtime/tickets").href, {
-          method: "POST",
-          headers,
-          body: stringifyJson({} as JsonValue),
-          credentials: "include",
-          redirect: "error",
-          cache: "no-store",
-          referrerPolicy: "no-referrer",
-          signal,
-        }), signal);
+        trace = this.#diagnostics.request("POST", TICKET_PATH, ++attempt);
+        try {
+          const answer = await abortable(this.#fetch(new URL(this.#root + TICKET_PATH).href, {
+            method: "POST",
+            headers,
+            body: stringifyJson({} as JsonValue),
+            credentials: "include",
+            redirect: "error",
+            cache: "no-store",
+            referrerPolicy: "no-referrer",
+            signal,
+          }), signal);
+          trace.answered(answer);
+          // The lane may send the request again: an attempt that was refused is over here.
+          if (answer.status === 401 || answer.status === 403) trace.end(new CrxError(ErrorKind.Auth, answer.status));
+          return answer;
+        } catch (error: unknown) {
+          trace.end(new CrxError(signal.aborted ? ErrorKind.Timeout : ErrorKind.Network));
+          throw error;
+        }
       };
       let response: Response;
       if (this.#csrfExchange !== undefined) {
@@ -1459,9 +1558,11 @@ export class RealtimeClient implements RealtimeConnection {
       }
       const body = parseJson(await abortable(readBody(response, MAX_REALTIME_AUTH_FRAME_BYTES, signal), signal));
       const record = dataRecord(body);
-      const ticket = record.ticket;
-      return { ticket: asWireText(ticket, 4096), features: parseRealtimeFeatures(response.headers.get(REALTIME_FEATURES_HEADER)) };
+      const ticket = asWireText(record.ticket, 4096);
+      trace?.end(null);
+      return { ticket, features: parseRealtimeFeatures(response.headers.get(REALTIME_FEATURES_HEADER)) };
     } catch (error: unknown) {
+      trace?.end(error);
       if (error instanceof CrxError) throw error;
       if (controller?.signal.aborted) throw new CrxError(ErrorKind.Timeout);
       throw new CrxError(ErrorKind.Network);
@@ -1496,10 +1597,16 @@ export class RealtimeClient implements RealtimeConnection {
 
   #onSocketMessage(socketGeneration: bigint, ownerGeneration: bigint, event: unknown): void {
     if (!this.#isCurrent(socketGeneration, ownerGeneration)) return;
+    // Any frame shows that the line is alive, a broken one too.
+    this.#clearSilenceTimer();
     try {
       const data = event && typeof event === "object" && "data" in event ? (event as { readonly data: unknown }).data : event;
-      if (typeof data !== "string" || new TextEncoder().encode(data).byteLength > MAX_REALTIME_SNAPSHOT_BYTES) throw contract();
-      const frame = dataRecord(parseJson(data, MAX_REALTIME_SNAPSHOT_BYTES));
+      const bytes = typeof data === "string" ? frameBytes(data) : 0;
+      if (typeof data !== "string" || bytes > MAX_REALTIME_SNAPSHOT_BYTES) throw contract();
+      this.#link.countReceived(bytes);
+      let frame: Record<string, unknown> | null = null;
+      try { frame = dataRecord(parseJson(data, MAX_REALTIME_SNAPSHOT_BYTES)); }
+      finally { this.#diagnostics.frameReceived(INCOMING_FRAMES.find((type) => type === frame?.type) ?? "invalid", bytes); }
       this.#handleFrame(frame);
     } catch (error: unknown) {
       this.#protocolFailure(safeHttpError(error));
@@ -1532,6 +1639,7 @@ export class RealtimeClient implements RealtimeConnection {
   #onSocketClose(socketGeneration: bigint, ownerGeneration: bigint, event: unknown): void {
     if (socketGeneration !== this.#socketGeneration) return;
     this.#lastClose = closeInfo(event);
+    this.#diagnostics.realtimeClosed(this.#lastClose.code, this.#lastClose.reason);
     this.#clearHeartbeat();
     this.#stopPerfMeter();
     this.#socket = undefined;
@@ -1606,9 +1714,10 @@ export class RealtimeClient implements RealtimeConnection {
     const target = record.target as RealtimeJoinTarget;
     normalizeTarget(target);
     if (!sameTarget(target, pending.target)) throw contract();
-    this.#pendingJoins.delete(requestId);
     const id = asSubscriptionId(asSafeUuid(record.subscriptionId));
-    const subscription = pending.existing ?? new RealtimeSubscriptionImpl(this.#subscriptionOwner, pending.module, id, pending.target);
+    // Only a frame that is right ends the wait: a damaged one fails it together with the connection.
+    this.#pendingJoins.delete(requestId);
+    const subscription = pending.existing ?? new RealtimeSubscriptionImpl(this.#subscriptionOwner, pending.module, id, pending.target, pending.options);
     if (pending.existing) {
       if (subscription.id !== id) this.#rememberSubscriptionTombstone(subscription.id);
       subscription.replaceId(id);
@@ -1624,9 +1733,9 @@ export class RealtimeClient implements RealtimeConnection {
     const requestId = asRequestId(asSafeUuid(record.requestId));
     const pending = this.#pendingLeaves.get(requestId);
     if (!pending) throw contract();
-    this.#pendingLeaves.delete(requestId);
     const id = asSubscriptionId(asSafeUuid(record.subscriptionId));
     if (id !== pending.subscription.id) throw contract();
+    this.#pendingLeaves.delete(requestId);
     pending.subscription.markStale();
     this.#subscriptions.delete(pending.subscription);
     this.#rememberSubscriptionTombstone(id);
@@ -1669,6 +1778,8 @@ export class RealtimeClient implements RealtimeConnection {
     const optionalRevision = asOptionalWireCounter(record.revision, "revision");
     const revision = optionalRevision === null ? null : asRevision(optionalRevision);
     this.#pendingInputs.delete(requestId);
+    this.#link.sample(this.#perfNow() - pending.sentAt);
+    if (status === RealtimeAckStatus.Applied) pending.subscription.confirmProgress();
     pending.resolve({ status, inputSeq: sequence, revision });
     // SPEC-0146 D3: aynı sıra boşluğunun pipeline'daki diğer ResyncRequired ACK'leri, resync başlatıldıktan
     // (epoch arttıktan) sonra gelir; yalnız sonucu kapatılır, ikinci resync aboneliği stale yapardı.
@@ -1727,7 +1838,15 @@ export class RealtimeClient implements RealtimeConnection {
     this.#releaseCompletedJoinFlight(subscription);
   }
 
-  #handlePong(record: Record<string, unknown>): void { exactKeys(record, ["type"], ["nonce"]); if (record.nonce !== undefined && record.nonce !== null) asWireText(record.nonce, 128); }
+  #handlePong(record: Record<string, unknown>): void {
+    exactKeys(record, ["type"], ["nonce"]);
+    if (record.nonce === undefined || record.nonce === null) return;
+    const nonce = asWireText(record.nonce, 128);
+    const ping = this.#ping;
+    if (ping === undefined || ping.nonce !== nonce) return;
+    this.#ping = undefined;
+    this.#link.sample(this.#perfNow() - ping.sentAt);
+  }
 
   #handleErrorFrame(record: Record<string, unknown>): void {
     exactKeys(record, ["type", "code", "retryable"], ["requestId"]);
@@ -1745,7 +1864,7 @@ export class RealtimeClient implements RealtimeConnection {
         if (code === RealtimeErrorCode.ResyncRequired && join.existing && !join.fullResync) {
           this.#pendingJoins.delete(requestId);
           if (!join.existing.beginFullResync()) {
-            join.existing.failRecovery(error);
+            this.#giveUp(join.existing, error);
             join.reject(error);
             exhaustedResync.add(join.existing);
           } else {
@@ -1758,19 +1877,19 @@ export class RealtimeClient implements RealtimeConnection {
               retriedJoins.add(join.existing);
             } catch {
               this.#pendingJoins.delete(retryRequestId);
-              join.existing.failRecovery(error);
+              this.#giveUp(join.existing, error);
               join.reject(error);
               exhaustedResync.add(join.existing);
             }
           }
         } else if (code === RealtimeErrorCode.ResyncRequired && join.existing && join.fullResync) {
           this.#pendingJoins.delete(requestId);
-          join.existing.failRecovery(error);
+          this.#giveUp(join.existing, error);
           join.reject(error);
           exhaustedResync.add(join.existing);
         } else {
           this.#pendingJoins.delete(requestId);
-          if (join.existing && code === RealtimeErrorCode.PermissionDenied) join.existing.failRecovery(error);
+          if (join.existing && (code === RealtimeErrorCode.PermissionDenied || join.existing.endsWhenRefused)) this.#giveUp(join.existing, error);
           join.reject(error);
         }
       }
@@ -1841,6 +1960,8 @@ export class RealtimeClient implements RealtimeConnection {
       throw backpressure(kind);
     }
     try { socket.send(encoded); } catch { throw realtimeError(null, "send"); }
+    this.#link.countSent(bytes);
+    this.#diagnostics.frameSent(frame.type, bytes);
   }
 
   /** One durable command attempt'ini correlated pending map'e koyarak yollar. */
@@ -1962,8 +2083,14 @@ export class RealtimeClient implements RealtimeConnection {
   }
 
   #sendInput<Payload>(subscription: RealtimeSubscriptionImpl, descriptor: PluginMessageDescriptor<Payload>, payload: Payload): Promise<RealtimeInputResult> {
-    if (this.#disposed) return Promise.reject(disposed());
-    if (subscription.state === "stale" || subscription.isLeaving()) return Promise.reject(disposed());
+    const submitted = this.#submitInput(subscription, descriptor, payload);
+    return submitted.error === null ? submitted.result : Promise.reject(submitted.error);
+  }
+
+  /** Sends an input, or says at once why it was not sent; a refused input uses no sequence number. */
+  #submitInput<Payload>(subscription: RealtimeSubscriptionImpl, descriptor: PluginMessageDescriptor<Payload>, payload: Payload): SubmittedInput {
+    if (this.#disposed) return notSent(disposed());
+    if (subscription.state === "stale" || subscription.isLeaving()) return notSent(disposed());
     validateDescriptor(subscription.module, descriptor, "strict_input");
     // Connection-level `recovering` can be caused by another multiplexed subscription.
     // A live target subscription with a confirmed session epoch remains writable.
@@ -1971,20 +2098,20 @@ export class RealtimeClient implements RealtimeConnection {
       subscription.state !== "live"
       || this.#state.status !== "ready" && this.#state.status !== "recovering" && this.#state.status !== "live"
       || this.#sessionEpoch === undefined
-    ) return Promise.reject(realtimeError(null, "input"));
+    ) return notSent(new CrxError(ErrorKind.Realtime, null, 0, { operation: "input", reason: this.#controlChannelOpen() ? "subscription_recovering" : "connection_not_ready" }));
     const { ratePerSecond, burst } = descriptor;
     if (ratePerSecond !== undefined && (!Number.isSafeInteger(ratePerSecond) || ratePerSecond < 1) ||
-        burst !== undefined && (!Number.isSafeInteger(burst) || burst < 1)) return Promise.reject(contract());
+        burst !== undefined && (!Number.isSafeInteger(burst) || burst < 1)) return notSent(contract());
     // SPEC-0146 D1/D2: pencere ve istemci hız sınırı sıra numarası harcanmadan uygulanır; reddedilen
     // gönderim sunucu tarafında sıra boşluğu (ResyncRequired) üretmez.
     let pendingCount = 0;
     for (const pending of this.#pendingInputs.values()) {
       if (pending.subscription === subscription) pendingCount++;
     }
-    if (pendingCount >= Math.min(this.#maxPendingInputs, burst ?? this.#maxPendingInputs)) return Promise.reject(backpressure("input"));
+    if (pendingCount >= Math.min(subscription.maxPendingInputs ?? this.#maxPendingInputs, burst ?? MAX_REALTIME_PENDING_INPUTS)) return notSent(new CrxError(ErrorKind.Backpressure, null, 0, { operation: "input", reason: "input_window_full" }));
     const limited = ratePerSecond !== undefined && burst !== undefined;
     if (limited && !subscription.takeInputToken(ratePerSecond, burst, this.#clock.now())) {
-      return Promise.reject(backpressure("input"));
+      return notSent(new CrxError(ErrorKind.Backpressure, null, 0, { operation: "input", reason: "input_rate_limited" }));
     }
     // Open Play TD-84: kapıdan sonra, frame sokete verilmeden oluşan yerel hata token'ı ve sırayı geri verir;
     // sunucu hiç görmediği bir sırayı beklemez, sonraki input boşluk (ResyncRequired → full resync) açmaz.
@@ -1992,12 +2119,12 @@ export class RealtimeClient implements RealtimeConnection {
     let encoded: JsonValue;
     try { encoded = codec.encode(descriptor.schema, payload); } catch {
       if (limited) subscription.refundInputToken();
-      return Promise.reject(contract());
+      return notSent(contract());
     }
     const fingerprint = canonicalJson(encoded);
     const requestId = newRequestId();
     const sessionEpoch = this.#sessionEpoch;
-    if (sessionEpoch === undefined) return Promise.reject(realtimeError(null, "input"));
+    if (sessionEpoch === undefined) return notSent(realtimeError(null, "input"));
     const inputSeq = subscription.nextInputSequence();
     const frame: InternalFrame = {
       type: "Input",
@@ -2016,10 +2143,11 @@ export class RealtimeClient implements RealtimeConnection {
     if (frameBytes(wire) > Math.min(MAX_REALTIME_INPUT_BYTES, descriptor.maxBytes ?? MAX_REALTIME_INPUT_BYTES)) {
       subscription.rewindInputSequence(inputSeq);
       if (limited) subscription.refundInputToken();
-      return Promise.reject(contract());
+      return notSent(new CrxError(ErrorKind.Contract, null, 0, { operation: "input", reason: "input_too_large" }));
     }
-    return new Promise<RealtimeInputResult>((resolve, reject) => {
-      const pending: PendingInput = { requestId, subscription, inputSeq, sessionEpoch, inputEpoch: subscription.inputEpoch, fingerprint, frame: wire, resolve, reject };
+    let failure: CrxError | null = null;
+    const result = new Promise<RealtimeInputResult>((resolve, reject) => {
+      const pending: PendingInput = { requestId, subscription, inputSeq, sessionEpoch, inputEpoch: subscription.inputEpoch, fingerprint, frame: wire, sentAt: this.#perfNow(), resolve, reject };
       this.#pendingInputs.set(requestId, pending);
       // `#sendFrame` fırlattıysa `socket.send` ya hiç çağrılmadı (kapalı soket, tampon `Backpressure`) ya da
       // kendisi fırlattı; frame sunucuya ulaşmadı.
@@ -2027,9 +2155,13 @@ export class RealtimeClient implements RealtimeConnection {
         this.#pendingInputs.delete(requestId);
         subscription.rewindInputSequence(inputSeq);
         if (limited) subscription.refundInputToken();
-        reject(error);
+        failure = safeHttpError(error);
+        reject(failure);
       }
     });
+    if (failure === null) return { error: null, result };
+    void result.catch(() => undefined);
+    return notSent(failure);
   }
 
   #sendSignal<Payload>(subscription: RealtimeSubscriptionImpl, descriptor: PluginMessageDescriptor<Payload>, payload: Payload): Promise<RealtimeSignalResult> {
@@ -2165,7 +2297,8 @@ export class RealtimeClient implements RealtimeConnection {
       if (subscription.state === "stale" || subscription.isLeaving()) continue;
       void this.#joinAgain(subscription).catch((error: unknown) => {
         const safe = safeHttpError(error);
-        if (isTerminalRecoveryError(safe)) subscription.failRecovery(safe);
+        if (subscription.state === "stale") return;
+        if (isTerminalRecoveryError(safe)) this.#giveUp(subscription, safe);
         else subscription.markRecovering(true);
       });
     }
@@ -2175,8 +2308,15 @@ export class RealtimeClient implements RealtimeConnection {
     this.#clearHeartbeat();
     const tick = (): void => {
       if (this.#disposed || socketGeneration !== this.#socketGeneration || !this.#socket || this.#state.status === "closed") return;
-      try { this.#sendFrame({ type: "Ping", protocolVersion: REALTIME_PROTOCOL_VERSION, nonce: newRequestId() }, "control"); }
+      const nonce = newRequestId();
+      try { this.#sendFrame({ type: "Ping", protocolVersion: REALTIME_PROTOCOL_VERSION, nonce }, "control"); }
       catch { this.#transportFailure(realtimeError(null, "heartbeat"), 4011, "heartbeat"); return; }
+      this.#ping = { nonce, sentAt: this.#perfNow() };
+      this.#silenceTimer ??= { handle: this.#clock.setTimeout(() => {
+        this.#silenceTimer = undefined;
+        if (this.#disposed || socketGeneration !== this.#socketGeneration || !this.#socket) return;
+        this.#transportFailure(realtimeError(null, "heartbeat"), 4011, HEARTBEAT_TIMEOUT_REASON);
+      }, PONG_TIMEOUT_MS) };
       this.#heartbeatTimer = { handle: this.#clock.setTimeout(tick, this.#heartbeatMs) };
     };
     this.#heartbeatTimer = { handle: this.#clock.setTimeout(tick, this.#heartbeatMs) };
@@ -2402,7 +2542,11 @@ export class RealtimeClient implements RealtimeConnection {
   #assertOwner(generation: bigint): void { if (this.#disposed) throw disposed(); const session = this.#requireSession(); if (session.generation !== generation) throw scopeChanged(); }
   #assertAlive(): void { if (this.#disposed || this.#state.status === "closed") throw disposed(); }
 
-  #setState(state: RealtimeState): void { this.#state = Object.freeze({ ...state }); }
+  #setState(state: RealtimeState): void {
+    const from = this.#state.status;
+    this.#state = Object.freeze({ ...state });
+    if (from !== state.status) this.#diagnostics.realtimeState(from, state.status, state.error === null ? null : state.error.reason ?? state.error.operation ?? state.error.kind);
+  }
 
   /**
    * Kimliği doğrulanmış açık soket üzerinde kontrol çerçevesi (`Join`/`Leave`) gönderilebilir mi?
@@ -2444,7 +2588,12 @@ export class RealtimeClient implements RealtimeConnection {
   }
 
   #clearAuthTimer(): void { if (this.#authTimer) { this.#clock.clearTimeout(this.#authTimer.handle); this.#authTimer = undefined; } }
-  #clearHeartbeat(): void { if (this.#heartbeatTimer) { this.#clock.clearTimeout(this.#heartbeatTimer.handle); this.#heartbeatTimer = undefined; } }
+  #clearHeartbeat(): void {
+    if (this.#heartbeatTimer) { this.#clock.clearTimeout(this.#heartbeatTimer.handle); this.#heartbeatTimer = undefined; }
+    this.#clearSilenceTimer();
+    this.#ping = undefined;
+  }
+  #clearSilenceTimer(): void { if (this.#silenceTimer) { this.#clock.clearTimeout(this.#silenceTimer.handle); this.#silenceTimer = undefined; } }
   #clearTimers(): void { this.#clearAuthTimer(); this.#clearHeartbeat(); this.#stopPerfMeter(); if (this.#reconnectTimer) { this.#clock.clearTimeout(this.#reconnectTimer.handle); this.#reconnectTimer = undefined; } }
 
   /**
@@ -2467,7 +2616,7 @@ export class RealtimeClient implements RealtimeConnection {
     this.#clearHeartbeat();
     this.#stopPerfMeter();
     this.#clearAuthTimer();
-    if (socket) { socket.onopen = null; socket.onmessage = null; socket.onerror = null; socket.onclose = null; try { socket.close(wireCode, reason); } catch { /* late native close is bounded cleanup */ } }
+    if (socket) { socket.onopen = null; socket.onmessage = null; socket.onerror = null; socket.onclose = null; try { socket.close(wireCode, reason); } catch { /* late native close is bounded cleanup */ } this.#diagnostics.realtimeClosed(wireCode, reason); }
   }
 
 }
@@ -2504,11 +2653,21 @@ class RealtimeSubscriptionImpl {
   #recoveryFlight: Promise<void> | undefined;
   #recoveryResolve: (() => void) | undefined;
   #recoveryReject: ((error: unknown) => void) | undefined;
+  readonly #options: RealtimeJoinOptions;
 
   /** Host ack sonrası internal subscription oluşturur. */
-  constructor(owner: RealtimeSubscriptionOwner, module: TypedPluginModule, id: SubscriptionId, target: RealtimeJoinTarget) {
-    this.#owner = owner; this.#module = module; this.#id = id; this.#target = target; this.#state = module.state ? "recovering" : "live";
+  constructor(owner: RealtimeSubscriptionOwner, module: TypedPluginModule, id: SubscriptionId, target: RealtimeJoinTarget, options: RealtimeJoinOptions = {}) {
+    this.#owner = owner; this.#module = module; this.#id = id; this.#target = target; this.#options = options;
+    this.#state = this.#needsSnapshot() ? "recovering" : "live";
   }
+  /** Whether a joined scene is only usable after its first state. */
+  #needsSnapshot(): boolean { return Boolean(this.#module.state) && this.#options.awaitSnapshot !== false; }
+  /** The window of this subscription, when the join asked for its own. */
+  get maxPendingInputs(): number | undefined { return this.#options.maxPendingInputs; }
+  /** Whether any refusal of a rejoin ends the subscription. */
+  get endsWhenRefused(): boolean { return this.#options.onLost !== undefined; }
+  /** An input or a state got through: the next resync request may be answered again. */
+  confirmProgress(): void { this.#fullResyncAttempted = false; }
   /** Host-issued id; reconnect'te replace edilir ama caller referansı sabit kalır. */
   get id(): SubscriptionId { return this.#id; }
   /** Join target; reconnect'te aynı hedefi yeni grant ile kullanır. */
@@ -2541,6 +2700,14 @@ class RealtimeSubscriptionImpl {
       if (!descriptor || descriptor !== this.#module.input) return Promise.reject(contract());
       return this.#owner.sendInput(this, descriptor as PluginMessageDescriptor<unknown>, payload);
     }) as RealtimeInputSender["send"],
+    trySend: (payload: unknown): CrxError | null => {
+      const descriptor = this.#module.input;
+      if (!descriptor) return contract();
+      const submitted = this.#owner.submitInput(this, descriptor, payload);
+      if (submitted.error !== null) return submitted.error;
+      void submitted.result.catch(() => undefined);
+      return null;
+    },
   };
   /** Best-effort sender. */
   readonly signal: RealtimeSignalSender = {
@@ -2694,14 +2861,18 @@ class RealtimeSubscriptionImpl {
       this.#seenEventIds.clear();
       this.#coveredEventIds.clear();
     }
-    this.#state = this.#module.state || this.#awaitingDurableRecovery ? "recovering" : "live";
+    this.#state = this.#needsSnapshot() || this.#awaitingDurableRecovery ? "recovering" : "live";
     if (this.#state === "live") {
-      this.#fullResyncAttempted = false;
+      // Without a first state only an input or a later state shows that the resync helped.
+      if (!fullResync || !this.#module.state) this.#fullResyncAttempted = false;
       this.#settleRecovery();
     }
   }
   /** Leave/dispose. */
   markStale(error: CrxError = disposed()): void {
+    const onLost = this.#leaving || this.#state === "stale" ? undefined : this.#options.onLost;
+    // Later, so that the callback sees a settled client and may join or leave at once.
+    if (onLost !== undefined) queueMicrotask(() => { try { onLost(error); } catch { /* a callback never affects the connection */ } });
     this.#leaving = false;
     this.#fullResyncAttempted = false;
     this.#state = "stale";
@@ -2719,9 +2890,6 @@ class RealtimeSubscriptionImpl {
     this.#listeners.clear();
     this.#latest.clear();
   }
-  /** Rejoin başarısızsa subscription açıkça stale olur. */
-  failRecovery(error: CrxError): void { this.markStale(error); }
-
   #settleRecovery(error?: CrxError): void {
     const resolve = this.#recoveryResolve;
     const reject = this.#recoveryReject;
@@ -2746,7 +2914,8 @@ class RealtimeSubscriptionImpl {
     const codec = descriptor.codec as PluginCodec;
     const payload = codec.decodeValue(descriptor.schema, record.payload as JsonValue);
     const previous = this.#snapshotsByResource.get(resourceId);
-    if (previous && previous.streamEpoch === streamEpoch && revision < previous.revision) return;
+    // Another sender state from before the newest one: it was overtaken on the way.
+    if (previous && (streamEpoch < previous.streamEpoch || (streamEpoch === previous.streamEpoch && revision < previous.revision))) return;
     const fingerprint = canonicalJson(record.payload as JsonValue);
     if (previous && previous.streamEpoch === streamEpoch && revision === previous.revision) {
       if (this.#snapshotFingerprintsByResource.get(resourceId) === fingerprint) return;
@@ -2762,7 +2931,9 @@ class RealtimeSubscriptionImpl {
       this.#owner.subscriptionBecameReady();
     }
     const meta: RealtimeMessageMeta = { messageType, schemaVersion, snapshot: this.#snapshot, recovery: null, event: null };
-    this.#emit(messageType, payload, meta, true);
+    try { this.#options.onState?.(payload, meta); } catch { /* a slow or broken listener never closes the socket */ }
+    // The callback may have ended the subscription.
+    if (this.state !== "stale") this.#emit(messageType, payload, meta, true);
   }
 
   /** Ephemeral event/signal payload'ını descriptor ile doğrular ve bildirir. */
@@ -2914,16 +3085,30 @@ function parseErrorCode(value: unknown): RealtimeErrorCode {
   throw contract();
 }
 
+/** The reason an error of the server is reported with. */
+const SERVER_ERROR_REASONS: Readonly<Record<RealtimeErrorCode, string>> = {
+  [RealtimeErrorCode.UnexpectedFrame]: "unexpected_frame",
+  [RealtimeErrorCode.UnsupportedProtocol]: "unsupported_protocol",
+  [RealtimeErrorCode.InvalidPayload]: "invalid_payload",
+  [RealtimeErrorCode.AuthenticationFailed]: "authentication_failed",
+  [RealtimeErrorCode.PermissionDenied]: "permission_denied",
+  [RealtimeErrorCode.PayloadTooLarge]: "payload_too_large",
+  [RealtimeErrorCode.CapacityExceeded]: "capacity_exceeded",
+  [RealtimeErrorCode.Unavailable]: "unavailable",
+  [RealtimeErrorCode.ResyncRequired]: "resync_required",
+};
+
 function errorForCode(code: RealtimeErrorCode, operation?: string): CrxError {
+  const options = { reason: SERVER_ERROR_REASONS[code], ...(operation === undefined ? {} : { operation }) };
   switch (code) {
-    case RealtimeErrorCode.AuthenticationFailed: return new CrxError(ErrorKind.Auth, null, 0, operation === undefined ? {} : { operation });
-    case RealtimeErrorCode.UnsupportedProtocol: return new CrxError(ErrorKind.UpgradeRequired, null, 0, operation === undefined ? {} : { operation });
-    case RealtimeErrorCode.PayloadTooLarge: return new CrxError(ErrorKind.Contract, null, 0, operation === undefined ? {} : { operation });
-    case RealtimeErrorCode.CapacityExceeded: return new CrxError(ErrorKind.Backpressure, null, 0, operation === undefined ? {} : { operation });
-    case RealtimeErrorCode.PermissionDenied: return new CrxError(ErrorKind.Auth, null, 0, operation === undefined ? {} : { operation });
+    case RealtimeErrorCode.AuthenticationFailed:
+    case RealtimeErrorCode.PermissionDenied: return new CrxError(ErrorKind.Auth, null, 0, options);
+    case RealtimeErrorCode.UnsupportedProtocol: return new CrxError(ErrorKind.UpgradeRequired, null, 0, options);
+    case RealtimeErrorCode.PayloadTooLarge: return new CrxError(ErrorKind.Contract, null, 0, options);
+    case RealtimeErrorCode.CapacityExceeded: return new CrxError(ErrorKind.Backpressure, null, 0, options);
     case RealtimeErrorCode.UnexpectedFrame:
     case RealtimeErrorCode.InvalidPayload:
-    case RealtimeErrorCode.Unavailable: return new CrxError(ErrorKind.Realtime, null, 0, operation === undefined ? {} : { operation });
-    case RealtimeErrorCode.ResyncRequired: return new CrxError(ErrorKind.Realtime, null, 0, operation === undefined ? {} : { operation });
+    case RealtimeErrorCode.Unavailable:
+    case RealtimeErrorCode.ResyncRequired: return new CrxError(ErrorKind.Realtime, null, 0, options);
   }
 }

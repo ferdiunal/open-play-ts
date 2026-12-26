@@ -4,7 +4,7 @@
 
 ## Gereksinimler ve yerel geliştirme
 
-Node **22+**, ESM, Fetch/AbortController/BigInt destekli modern tarayıcı. Browser/oyun girişleri `@ferdiunal/open-play-ts`, `/player`, `/game`, `/realtime` ve `/browser`; Node-only codegen/CLI `/codegen` altındadır. Pin'ler: lossless-json **4.3.1**, TypeScript **5.9.3**, Node tipleri **22.20.1**, esbuild **0.28.2**. İlk kurulum/lockfile üretimi ortamın owner onayına tabidir; kapılar paket indirmez, eksik bağımlılığı skip etmez.
+Node **22+**, ESM, Fetch/AbortController/BigInt destekli modern tarayıcı. Browser/oyun girişleri `@ferdiunal/open-play-ts`, `/player`, `/game`, `/realtime`, `/multiplayer` ve `/browser`; Node-only maç sunucusu `/server`, Node-only codegen/CLI `/codegen` altındadır. Pin'ler: lossless-json **4.3.1**, TypeScript **5.9.3**, Node tipleri **22.20.1**, esbuild **0.28.2**. İlk kurulum/lockfile üretimi ortamın owner onayına tabidir; kapılar paket indirmez, eksik bağımlılığı skip etmez.
 
 ```bash
 # Bu dizinde, kurulum onayından sonra:
@@ -316,7 +316,7 @@ await client.session.restore(); // saklı jeton varsa Bearer ile doğrular; yoks
 **Açılır pencere ile giriş ve bağlama.**
 
 ```ts
-import { CrxError, OAuthPopupCode } from '@open-play/sdk';
+import { CrxError, OAuthPopupCode } from '@ferdiunal/open-play-ts';
 
 signInButton.addEventListener('click', async () => {
   try {
@@ -653,6 +653,70 @@ if (status.configured && !status.claimedToday) {
 - **Döngü:** takvimin döngü sonu `wrap` (başa döner) ya da `hold_last` (son günün ödülünde kalır) olabilir; ikisi de `nextRewards`'a yansır.
 
 **Değişiklik notu (SDK):** `PlayerClient`'a `loginReward` üyesi eklendi (yeni, geriye uyumlu); arayüzü kendi sahtelerinde uygulayanlar bu üyeyi eklemelidir.
+
+## Real-time matches: `/multiplayer` and `/server` (SDK 0.2.0)
+
+`@ferdiunal/open-play-ts/multiplayer` holds everything a game needs for matches: matchmaking, rooms, the relay for matches without a server, and tools that keep movement smooth on a bad line. `@ferdiunal/open-play-ts/server` is for match servers on Node; it holds the server key and must never be part of a web page. Both need the `match` plugin on the server (1.1.0 or newer), rooms without a server need `relay` as well. Fields and enum values that a newer server adds do not break the client: an unknown value reads as `"unknown"`, and 64-bit numbers are `bigint`.
+
+```ts
+import { createPlayerClient } from '@ferdiunal/open-play-ts/player';
+import { createNetClock, createRelayRoom, createRoomClient } from '@ferdiunal/open-play-ts/multiplayer';
+
+const player = createPlayerClient({ baseUrl, environmentId });
+const me = await player.session.signInGuest();
+await player.session.rename({ displayName: 'Ayşe' }); // returns { displayName } as the server stored it
+
+const rooms = createRoomClient({ player });
+const relay = createRelayRoom({ player });
+const clock = createNetClock({ intervalMs: 50 }); // the host publishes 20 times a second
+
+// Take a seat in any room that fits, or open a new one.
+const room = await rooms.quickJoinOrCreate({ name: 'Friday night', map: 'harbour', mode: 'five_v_five', build: '1.4.0' });
+relay.subscribe((event) => {
+  if (event.type === 'host_state') clock.observe(JSON.parse(event.body).at, performance.now());
+  if (event.type === 'guest_input') applyInput(event.playerId, event.body);
+  // A player whose seat the host does not know yet: ask for the seats now instead of at the next heartbeat.
+  if (event.type === 'unseated_input') void rooms.heartbeatNow().catch(() => undefined);
+});
+
+if (room.created) {
+  await relay.join({ ...room, hostPlayerId: me.playerId });
+  rooms.startHeartbeat(room.roomId, { phase: () => (started ? 'live' : 'lobby'), relay });
+  relay.publishState(JSON.stringify({ at: performance.now(), players }));
+} else {
+  await relay.join(room);
+  rooms.startSeatWatch(room.roomId); // reports `seat_lost` and `room_lost`
+  relay.publishInput(JSON.stringify({ move: 1 }));
+}
+```
+
+| Part | What it does |
+| --- | --- |
+| `createMatchClient` | Parties, the queue, accepting a match, tickets, history, ratings, reports. It asks the server for the player's state every 2 seconds while something is going on and reports `state_changed`, `match_found`, `match_ready` and `queue_stopped`. |
+| `createRoomClient` | List with filters, `create`, `join`, `quickJoin`, `leave`, `kick`, `finish`, `close`; the heartbeat of the host and the seat watch of a guest. |
+| `createRelayRoom` | The two channels of a room. A body is a text of at most 3072 bytes; `publishState` and `publishInput` return `false` when it was not sent, and `lastError` says why. |
+| `createNetClock`, `createSmoothing` | Which moment of the sender's time to draw, so that states that arrive unevenly still move evenly. |
+| `player.realtime.link` | Round trip, jitter, traffic and a quality from `excellent` to `poor`. |
+| `createSimulatedLink` | A bad line for tests: pass it as `realtime.webSocket`. It throws unless `allowSimulatedLink: true` is set, so leave that out of a release. |
+
+Calls that were not answered are repeated with the same key. A command whose answer never came fails with the kind `unknown_outcome`: it may have worked, so read the state before you send it again.
+
+A match server reads its settings from `CRX_API_URL`, `CRX_ENVIRONMENT_ID`, `CRX_SERVER_KEY`, `CRX_REGION`, `CRX_BUILD` and `CRX_ENDPOINT_ENET`:
+
+```ts
+import { createMatchServer, matchServerConfigFromEnvironment } from '@ferdiunal/open-play-ts/server';
+
+const server = createMatchServer({ config: matchServerConfigFromEnvironment() });
+server.subscribe((event) => {
+  if (event.type === 'assignment_received') void loadMap(event.assignment.map).then(() => server.ready());
+});
+await server.register(); // sends a heartbeat every 5 seconds from now on
+const { playerId, team } = await server.consumeTicket(ticket); // checked here first, then by Open Play
+```
+
+`createPlayerClient` also takes `profile` (`[a-z0-9_-]`, at most 32 characters), which keeps a second copy of the game on the same machine a different player, and `diagnostics`, a function that receives an event for every request, retry, deprecated call, frame and connection change. The events never hold a token, a body, an id or a query string.
+
+The net clock, the smoothing and the link meter are adapted from [Mirror](https://github.com/MirrorNetworking/Mirror) (MIT); see `THIRD-PARTY-NOTICES.md`.
 
 ## Yeniden üretim ve kalite kapıları
 

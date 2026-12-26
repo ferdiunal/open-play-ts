@@ -4,14 +4,14 @@
  * **Neden var:** Misafir kimliği, istemcinin ürettiği 32 baytlık bootstrap sırrının sunucuda
  * SHA-256 özetiyle eşlenmesine dayanır. Sır her `signInGuest` çağrısında yeniden üretilirse
  * kaybedilen oturum (çerez silindi, süre doldu) her seferinde yeni bir oyuncu doğurur. Sır
- * saklanıp yeniden sunulursa dönen misafir aynı oyuncuya ulaşır (SPEC-0372, Open Play SPEC-0159 K8g).
+ * saklanıp yeniden sunulursa dönen misafir aynı oyuncuya ulaşır.
  * **Kapsam:** Saklama arayüzü (`GuestBootstrapStore`), bellek ve tarayıcı (`localStorage`)
  * uygulamaları ve `PlayerClient`'ın kullandığı hata-yutan `GuestBootstrapVault`. Oturum açma
  * mantığı (`signInGuest`, temizlik kancaları) `player.ts`'tedir; bu modül ona bağlı değildir.
  * **Sahip olduğu tipler:** `GuestBootstrapScope`, `GuestBootstrapStore`, `GuestBootstrapVault`.
  *
  * Ham sır yalnız bu modülün özel alanlarında ve saklama arka ucunda yaşar; `SessionState`,
- * `CrxError`, JSON ve `util.inspect` çıktısına hiçbir yoldan girmez (SPEC-0372, Open Play SPEC-0159 Invariant 15).
+ * `CrxError`, JSON ve `util.inspect` çıktısına hiçbir yoldan girmez.
  * Asenkron bir depo hiç yanıt vermese de oturum açma kilitlenmez: her depo işlemi `STORE_TIMEOUT_MS` ile
  * yarıştırılır, aşımda sahip o istemci için belleğe düşer.
  */
@@ -46,6 +46,8 @@ export interface GuestBootstrapScope {
   readonly origin: string;
   /** Ortam (tenant) kimliği; UUID dizgesi. */
   readonly environmentId: string;
+  /** The profile of the client, only when the game set one. A custom store must keep profiles apart. */
+  readonly profile?: string;
 }
 
 /**
@@ -98,7 +100,7 @@ export interface GuestBootstrapStorageLike {
 
 /** Ölçekten depo anahtarı üretir; ayraç `\n` origin/ortam kimliğinde bulunamaz. */
 function scopeKey(scope: GuestBootstrapScope): string {
-  return `${scope.origin}\n${scope.environmentId}`;
+  return `${scope.origin}\n${scope.environmentId}${scope.profile === undefined ? "" : `\n${scope.profile}`}`;
 }
 
 /** Süreç-yerel, `Map` tabanlı depo; SSR/Node varsayılanı ve tarayıcı deposu erişilemezken yedektir. */
@@ -134,7 +136,8 @@ class StorageGuestBootstrapStore implements GuestBootstrapStore {
 
 /** Tarayıcı deposundaki anahtar: sürümlü önek + origin + ortam kimliği. */
 function storageKey(scope: GuestBootstrapScope): string {
-  return `${STORAGE_KEY_PREFIX}${scope.origin}:${scope.environmentId}`;
+  const key = `${STORAGE_KEY_PREFIX}${scope.origin}:${scope.environmentId}`;
+  return scope.profile === undefined ? key : `${key}:${scope.profile}`;
 }
 
 /**
@@ -226,7 +229,7 @@ export interface AcquiredGuestBootstrap {
  *
  * **Neden yazıldı:** `PlayerClient` depo hatalarında oturum açmayı kesmemeli; asenkron özel
  * depolarda `clear` ile hemen ardından gelen `get` birbirini geçmemeli; `guestBootstrap: false`
- * hiç saklamamalıdır. Bu üç davranış tek yerde, `player.ts`'ten bağımsız durur (SPEC-0372, K8g).
+ * hiç saklamamalıdır. Bu üç davranış tek yerde, `player.ts`'ten bağımsız durur (K8g).
  * **Davranış:** Tüm işlemler tek bir söz zincirinde sıralanır. Depo herhangi bir işlemde
  * fırlatırsa ya da `STORE_TIMEOUT_MS` içinde yanıt vermezse sahip o istemcinin ömrü boyunca belleğe
  * düşer (bayatlamış sırrı depodan yeniden okumamak için `clear` hatası da düşürür). `enabled === false`
@@ -256,7 +259,7 @@ export class GuestBootstrapVault {
    * - `CrxError(Configuration)` — `option` bool/`undefined` değil ve üç metodu da işlev değilse.
    */
   constructor(option: false | GuestBootstrapStore | undefined, scope: GuestBootstrapScope, storeTimeoutMs: number = STORE_TIMEOUT_MS) {
-    this.#scope = { origin: scope.origin, environmentId: scope.environmentId.toLowerCase() };
+    this.#scope = { origin: scope.origin, environmentId: scope.environmentId.toLowerCase(), ...(scope.profile === undefined ? {} : { profile: scope.profile }) };
     this.#storeTimeoutMs = storeTimeoutMs;
     if (option === false) {
       this.#enabled = false;

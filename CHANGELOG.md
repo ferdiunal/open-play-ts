@@ -1,5 +1,20 @@
 # Changelog — Open Play TypeScript SDK
 
+## [0.2.0] — 2026-12-26
+
+**Change ID:** CHG-0383 (Open Play SPEC-0262 / CHG-1262: maçlar, odalar, maç sunucusu ve ağ araçları)
+**Spec:** `docs/specs/SPEC-0383-sdk-0.2.0-matches-server.md`
+**Commit:** `459c5ce`
+
+- **`@ferdiunal/open-play-ts/multiplayer`.** `createMatchClient` (parti, kuyruk, maç kabulü, bilet, geçmiş, puan, rapor), `createRoomClient` (süzülebilen liste, `create`/`join`/`quickJoin`/`quickJoinOrCreate`, nabız ve koltuk takibi), `createRelayRoom` (sunucusuz odanın iki kanalı), `createNetClock` ve `createSmoothing` (düzensiz gelen durumları düzgün çizmek için), `createSimulatedLink` (testte kötü hat).
+- **`@ferdiunal/open-play-ts/server`.** Node üzerinde maç sunucusu: `createMatchServer` kayıt, nabız, atama ve biletin önce yerelde sonra sunucuda doğrulanması. Sunucu anahtarı taşır; tarayıcı paketine girmesini `check:bundle` engeller.
+- **Oyuncu komutları.** `player.inventory`, `player.items`, `player.merchants`, `player.characters`.
+- **Bağlantı.** `RealtimeClient.link` (gidiş-dönüş, oynaklık, trafik, kalite), `join()` için seçenekler, `RealtimeInputSender.trySend`; bozuk bir çerçeve okunur ya da reddedilir, istemciyi düşürmez.
+- **Seçenekler.** `profile` aynı makinedeki ikinci kopyayı ayrı oyuncu yapar; `diagnostics` istek, yeniden deneme ve bağlantı olaylarını jeton, gövde ve kimlik taşımadan bildirir.
+- **Uyumluluk.** 0.1.20'nin dışa aktardığı hiçbir ad ya da üye kaybolmadı; `session.rename({ displayName })` aynı; `profile` verilmediğinde saklama anahtarları aynı. Oda etiketleri ve hızlı katılım sunucuda `match` 1.2.0 ister.
+- **Üçüncü taraf.** Ağ saati, yumuşatma ve hat ölçeri Mirror'dan (MIT) uyarlandı; `THIRD-PARTY-NOTICES.md` paketin içindedir.
+- Kapılar (Node 22.24.0): typecheck, build PASS; `npm test` 735/735; `npm run test:browser` 35 gerçek Chromium denetimi PASS; `check:bundle` PASS (player.js 48,771 B, realtime.js 17,931 B, multiplayer.js 18,147 B gzip); `npm pack` 224 dosya, ürün adı taraması 0 (tek eşleşme README'deki yayımlı API başvuru adresi).
+
 ## [0.1.20] — 2026-11-16
 
 **Change ID:** CHG-0382 (Open Play CHG-1135 / SPEC-0253 S4, TD-2095: sıralı katılım)

@@ -1,8 +1,10 @@
 /** REST: private API key, redirect yasağı, toplam deadline ve güvenli retry. */
 import { operations, type OperationId, type OperationInputs, type OperationOutputs } from "./generated/operations.js";
 import { schemas } from "./generated/schemas.js";
+import { Diagnostics, type DiagnosticListener, type RequestTrace } from "./diagnostics.js";
 import { CrxError, ErrorKind, contractError, readErrorEnvelope } from "./error.js";
 import { dataRecord, parseJson, stringifyJson } from "./json.js";
+import { identify } from "./platform.js";
 import { transform } from "./runtime.js";
 /** Oyuncu session/access JWT ile developer API key karışmasın. */
 export interface ClientOptions {
@@ -12,6 +14,7 @@ export interface ClientOptions {
   /** Bütün denemeler/bekleme/gövde dahil 1..120000 ms. */ readonly timeoutMs?: number;
   /** İlk istekten sonra 0..5 deneme; varsayılan 2. */ readonly maxRetries?: number;
   /** Yanıt sınırı; 2 MiB varsayılan, en çok 16 MiB. */ readonly maxResponseBytes?: number;
+  /** Receives an event for every request and retry; never a key, a body, a query string or an id. */ readonly diagnostics?: DiagnosticListener;
 }
 /** Tek mantıksal istek seçenekleri; iptal nedeni hata metnine kopyalanmaz. */
 export interface RequestOptions {
@@ -24,7 +27,8 @@ function bounded(value: number | undefined, fallback: number, minimum: number, m
   if (!Number.isSafeInteger(chosen) || chosen < minimum || chosen > maximum) throw new CrxError(ErrorKind.Configuration);
   return chosen;
 }
-function rootUrl(raw: string): string {
+/** The API root without a trailing slash: HTTPS, or HTTP on this machine. */
+export function rootUrl(raw: string): string {
   try {
     if (typeof raw !== "string" || raw.trim() !== raw || /[\u0000-\u001f\u007f\\]/.test(raw)) throw new Error();
     const url = new URL(raw);
@@ -48,7 +52,8 @@ function headerValue(name: string, value: unknown): string {
   }
   return value;
 }
-function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+/** Waits for a promise, or fails as soon as the signal is aborted. */
+export function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const abort = () => reject(new CrxError(ErrorKind.Cancelled));
     if (signal.aborted) { void promise.catch(() => undefined); abort(); return; }
@@ -68,7 +73,8 @@ function retryDelay(value: string | null, attempt: number): number {
   // Toplam deadline önce iptal eder; aşırı Retry-After erken retry'ye dönüşmez.
   return Number.isFinite(ms) && ms >= 0 ? Math.min(ms, 120001) : fallback;
 }
-async function readBody(response: Response, maximum: number, signal: AbortSignal): Promise<string> {
+/** Reads an answer as text, up to a limit. */
+export async function readBody(response: Response, maximum: number, signal: AbortSignal): Promise<string> {
   if (!response.body) throw contractError();
   const declared = response.headers.get("content-length");
   if (declared !== null && (!/^\d+$/.test(declared) || Number(declared) > maximum)) {
@@ -93,7 +99,7 @@ async function readBody(response: Response, maximum: number, signal: AbortSignal
 /** Generated API ile HTTP davranışını ayırır; #private alanlar inspect/JSON'a girmez. */
 export class Transport {
   #root: string; #key: string; #fetch: typeof globalThis.fetch;
-  #timeout: number; #retries: number; #maximum: number;
+  #timeout: number; #retries: number; #maximum: number; #diagnostics: Diagnostics;
   /** Ayar doğrular; ağ/DB bağlantısı veya key logging yapmaz. */
   constructor(options: ClientOptions) {
     try {
@@ -106,6 +112,7 @@ export class Transport {
       this.#timeout = bounded(options.timeoutMs, 15000, 1, 120000);
       this.#retries = bounded(options.maxRetries, 2, 0, 5);
       this.#maximum = bounded(options.maxResponseBytes, 2_097_152, 1, 16_777_216);
+      this.#diagnostics = new Diagnostics(options.diagnostics);
     } catch { throw new CrxError(ErrorKind.Configuration); }
   }
   /**
@@ -121,6 +128,7 @@ export class Transport {
     let external: AbortSignal | undefined;
     const controller = new AbortController();
     let interruption = ErrorKind.Cancelled;
+    let trace: RequestTrace | undefined;
     const cancel = () => { if (!controller.signal.aborted) { interruption = ErrorKind.Cancelled; controller.abort(); } };
     try {
       const timeout = bounded(options.timeoutMs, this.#timeout, 1, 120000);
@@ -141,7 +149,7 @@ export class Transport {
         if (typeof value !== "string" && typeof value !== "number" && typeof value !== "bigint" && typeof value !== "boolean") throw contractError();
         url.searchParams.set(key, String(value));
       }
-      const headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${this.#key}` });
+      const headers = identify(new Headers({ Accept: "application/json", Authorization: `Bearer ${this.#key}` }));
       for (const [name, value] of Object.entries(customHeaders)) {
         if (name !== "Idempotency-Key" && name !== "If-Match" && name !== "If-None-Match") throw contractError();
         headers.set(name, headerValue(name, value));
@@ -155,6 +163,7 @@ export class Transport {
       while (true) {
         if (controller.signal.aborted) throw new CrxError(interruption);
         attempts++;
+        trace = this.#diagnostics.request(operation.method, operation.path, attempts);
         let response: Response;
         try {
           response = await abortable(this.#fetch(url.href, {
@@ -163,9 +172,10 @@ export class Transport {
           }), controller.signal);
         } catch {
           if (controller.signal.aborted) throw new CrxError(interruption, null, attempts);
-          if (retryable && attempts <= retries) { await delay(retryDelay(null, attempts), controller.signal); continue; }
+          if (retryable && attempts <= retries) { trace.end(new CrxError(ErrorKind.Network)); await delay(retryDelay(null, attempts), controller.signal); continue; }
           throw new CrxError(ErrorKind.Network, null, attempts);
         }
+        trace.answered(response);
         if (response.redirected || response.status === 0) {
           void response.body?.cancel().catch(() => undefined);
           throw new CrxError(ErrorKind.Contract, response.status || null, attempts);
@@ -173,6 +183,7 @@ export class Transport {
         if (response.status !== operation.success) {
           if (retryable && attempts <= retries && [408, 429, 500, 502, 503, 504].includes(response.status)) {
             void response.body?.cancel().catch(() => undefined);
+            trace.end(new CrxError(ErrorKind.Http, response.status));
             await delay(retryDelay(response.headers.get("retry-after"), attempts), controller.signal); continue;
           }
           throw new CrxError(ErrorKind.Http, response.status, attempts, await readErrorEnvelope(response, controller.signal));
@@ -193,10 +204,13 @@ export class Transport {
         }
       }
     } catch (error: unknown) {
-      if (controller.signal.aborted) throw new CrxError(interruption, null, attempts);
-      if (error instanceof CrxError) throw new CrxError(error.kind, error.status, attempts, { code: error.code, reason: error.reason });
-      throw new CrxError(ErrorKind.Contract, null, attempts);
+      const failure = controller.signal.aborted ? new CrxError(interruption, null, attempts)
+        : error instanceof CrxError ? new CrxError(error.kind, error.status, attempts, { code: error.code, reason: error.reason })
+        : new CrxError(ErrorKind.Contract, null, attempts);
+      trace?.end(failure);
+      throw failure;
     } finally {
+      trace?.end(null);
       if (timer !== undefined) clearTimeout(timer);
       external?.removeEventListener("abort", cancel);
     }
@@ -218,6 +232,7 @@ export class Transport {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
     let interruption = ErrorKind.Cancelled;
+    let trace: RequestTrace | undefined;
     const external = options.signal;
     const cancel = () => { if (!controller.signal.aborted) { interruption = ErrorKind.Cancelled; controller.abort(); } };
     try {
@@ -229,7 +244,7 @@ export class Transport {
       timer = setTimeout(() => { if (!controller.signal.aborted) { interruption = ErrorKind.Timeout; controller.abort(); } }, timeout);
       if (controller.signal.aborted) throw new CrxError(interruption);
       const url = new URL(this.resolve(path));
-      const headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${this.#key}` });
+      const headers = identify(new Headers({ Accept: "application/json", Authorization: `Bearer ${this.#key}` }));
       if (options.idempotencyKey !== undefined) headers.set("Idempotency-Key", headerValue("Idempotency-Key", options.idempotencyKey));
       const payload = options.body === undefined ? undefined : stringifyJson(options.body);
       if (payload !== undefined) {
@@ -240,6 +255,7 @@ export class Transport {
       while (true) {
         if (controller.signal.aborted) throw new CrxError(interruption);
         attempts++;
+        trace = this.#diagnostics.request(method, path, attempts);
         let response: Response;
         try {
           response = await abortable(this.#fetch(url.href, {
@@ -248,9 +264,10 @@ export class Transport {
           }), controller.signal);
         } catch {
           if (controller.signal.aborted) throw new CrxError(interruption, null, attempts);
-          if (retryable && attempts <= retries) { await delay(retryDelay(null, attempts), controller.signal); continue; }
+          if (retryable && attempts <= retries) { trace.end(new CrxError(ErrorKind.Network)); await delay(retryDelay(null, attempts), controller.signal); continue; }
           throw new CrxError(ErrorKind.Network, null, attempts);
         }
+        trace.answered(response);
         if (response.redirected || response.status === 0) {
           void response.body?.cancel().catch(() => undefined);
           throw new CrxError(ErrorKind.Contract, response.status || null, attempts);
@@ -258,6 +275,7 @@ export class Transport {
         if (response.status !== success) {
           if (retryable && attempts <= retries && [408, 429, 500, 502, 503, 504].includes(response.status)) {
             void response.body?.cancel().catch(() => undefined);
+            trace.end(new CrxError(ErrorKind.Http, response.status));
             await delay(retryDelay(response.headers.get("retry-after"), attempts), controller.signal); continue;
           }
           throw new CrxError(ErrorKind.Http, response.status, attempts, await readErrorEnvelope(response, controller.signal));
@@ -272,10 +290,13 @@ export class Transport {
         }
       }
     } catch (error: unknown) {
-      if (controller.signal.aborted) throw new CrxError(interruption, null, attempts);
-      if (error instanceof CrxError) throw new CrxError(error.kind, error.status, attempts, { code: error.code, reason: error.reason });
-      throw new CrxError(ErrorKind.Contract, null, attempts);
+      const failure = controller.signal.aborted ? new CrxError(interruption, null, attempts)
+        : error instanceof CrxError ? new CrxError(error.kind, error.status, attempts, { code: error.code, reason: error.reason })
+        : new CrxError(ErrorKind.Contract, null, attempts);
+      trace?.end(failure);
+      throw failure;
     } finally {
+      trace?.end(null);
       if (timer !== undefined) clearTimeout(timer);
       external?.removeEventListener("abort", cancel);
     }
@@ -298,6 +319,7 @@ export class Transport {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
     let interruption = ErrorKind.Cancelled;
+    let trace: RequestTrace | undefined;
     const external = options.signal;
     const cancel = () => { if (!controller.signal.aborted) { interruption = ErrorKind.Cancelled; controller.abort(); } };
     try {
@@ -308,8 +330,9 @@ export class Transport {
       timer = setTimeout(() => { if (!controller.signal.aborted) { interruption = ErrorKind.Timeout; controller.abort(); } }, timeout);
       if (controller.signal.aborted) throw new CrxError(interruption);
       const url = new URL(this.resolve(path));
-      const headers = new Headers({ Accept: "application/json", Authorization: `Bearer ${this.#key}` });
+      const headers = identify(new Headers({ Accept: "application/json", Authorization: `Bearer ${this.#key}` }));
       if (options.ifNoneMatch !== undefined) headers.set("If-None-Match", headerValue("If-None-Match", options.ifNoneMatch));
+      trace = this.#diagnostics.request("GET", path);
       let response: Response;
       try {
         response = await abortable(this.#fetch(url.href, {
@@ -319,6 +342,7 @@ export class Transport {
         if (controller.signal.aborted) throw new CrxError(interruption, null, 1);
         throw new CrxError(ErrorKind.Network, null, 1);
       }
+      trace.answered(response);
       if (response.redirected || response.status === 0) {
         void response.body?.cancel().catch(() => undefined);
         throw new CrxError(ErrorKind.Contract, response.status || null, 1);
@@ -339,10 +363,13 @@ export class Transport {
         throw new CrxError(ErrorKind.Contract, response.status, 1);
       }
     } catch (error: unknown) {
-      if (controller.signal.aborted) throw new CrxError(interruption, null, 1);
-      if (error instanceof CrxError) throw new CrxError(error.kind, error.status, error.attempts || 1, { code: error.code, reason: error.reason });
-      throw new CrxError(ErrorKind.Contract, null, 1);
+      const failure = controller.signal.aborted ? new CrxError(interruption, null, 1)
+        : error instanceof CrxError ? new CrxError(error.kind, error.status, error.attempts || 1, { code: error.code, reason: error.reason })
+        : new CrxError(ErrorKind.Contract, null, 1);
+      trace?.end(failure);
+      throw failure;
     } finally {
+      trace?.end(null);
       if (timer !== undefined) clearTimeout(timer);
       external?.removeEventListener("abort", cancel);
     }

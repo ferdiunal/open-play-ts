@@ -25,6 +25,7 @@ import {
   type PlayerId,
   type SessionId,
 } from "./ids.js";
+import { Diagnostics, type AttemptOptions, type DiagnosticListener } from "./diagnostics.js";
 import { ACCOUNT_BANNED_CODE, CrxError, ErrorKind, readErrorEnvelope } from "./error.js";
 import { GuestBootstrapVault, type AcquiredGuestBootstrap, type GuestBootstrapStore } from "./guest-bootstrap.js";
 import {
@@ -61,6 +62,7 @@ import {
   pause,
   type OAuthPopupOptions,
 } from "./oauth-popup.js";
+import { identify } from "./platform.js";
 import { PlayerTokenVault, playerTokenStorageKey, type PlayerTokenSet, type PlayerTokenStorage } from "./player-tokens.js";
 import {
   MemoryJournalStore,
@@ -77,6 +79,7 @@ import {
   type PlayerLeaderboardOptions,
   type PlayerLeaderboardView,
 } from "./leaderboard.js";
+import { createPlayerActions, type PlayerCharacterActions, type PlayerInventoryActions, type PlayerItemActions, type PlayerMerchantActions } from "./player-actions.js";
 import { createPlayerStore, type PlayerStore } from "./store.js";
 import { ServerClock } from "./server-clock.js";
 import { createPlayerLoginReward, type PlayerLoginReward } from "./login-reward.js";
@@ -91,6 +94,11 @@ import {
 
 export { createPluginBinding, PluginCodec } from "./plugin.js";
 export { ACCOUNT_BANNED_CODE } from "./error.js";
+export { DIAGNOSTIC_KINDS } from "./diagnostics.js";
+export type { DiagnosticEvent, DiagnosticKind, DiagnosticListener } from "./diagnostics.js";
+export { LINK_QUALITIES } from "./link-meter.js";
+export type { LinkQuality, LinkStatus, LinkTraffic } from "./link-meter.js";
+export { SDK_VERSION } from "./platform.js";
 export { OAUTH_PENDING_STORAGE_KEY, OAUTH_PENDING_TTL_MS, OAuthBindingCode, OAuthIntent } from "./oauth-binding.js";
 export { OAuthPopupCode } from "./oauth-popup.js";
 export type { OAuthPopupOptions } from "./oauth-popup.js";
@@ -204,7 +212,18 @@ export interface PlayerClientOptions {
    * Realtime transport settings; the WebSocket factory and clock exist for testing only. The ticket's CSRF
    * lane (`csrfExchange`) and the auth hooks belong to the player client and cannot be supplied.
    */
-  readonly realtime?: Omit<RealtimeClientOptions, "baseUrl" | "environmentId" | "fetch" | "getSession" | "getCsrfToken" | "refreshCsrfToken" | "onCsrfToken" | "csrfExchange" | "onAuthFailure">;
+  readonly realtime?: Omit<RealtimeClientOptions, "baseUrl" | "environmentId" | "fetch" | "getSession" | "getCsrfToken" | "refreshCsrfToken" | "onCsrfToken" | "csrfExchange" | "onAuthFailure" | "diagnostics">;
+  /**
+   * Keeps the stored identity of this client apart from others on the same machine: two copies of a game with two profiles
+   * are two players. 1 to 32 characters of `a-z`, `0-9`, `_` and `-`. Without it the stored identity is the usual one.
+   * In cookie mode the session cookie is still shared by the whole browser: use token mode to tell two copies in it apart.
+   */
+  readonly profile?: string;
+  /**
+   * Receives an event for every request, retry, realtime state change and realtime frame, for a log or an overlay. The
+   * events never carry a token, a body, a password, a query string or the id of a player, a room or a scene.
+   */
+  readonly diagnostics?: DiagnosticListener;
 }
 
 /** Verified public authentication state; carries no secret or token. */
@@ -282,6 +301,17 @@ export interface UpgradeGuestInput {
   readonly displayName: string;
 }
 
+/** Request to change the session owner's password. */
+export interface ChangePasswordInput {
+  /** The current password; verified by the server. Never written to logs, state, errors or the journal. */
+  readonly currentPassword: string;
+  /** The new password; the policy (8..128 characters) is enforced by the server. Never written to logs, state, errors or the journal. */
+  readonly newPassword: string;
+}
+
+/** The confirmation value for account deletion, as it appears on the wire. */
+export type AccountDeleteConfirmation = "delete_my_account";
+
 /** Request to change the session owner's display name. */
 export interface RenameInput {
   /**
@@ -296,17 +326,6 @@ export interface RenameResult {
   /** The normalized name the server stored; the UI should show only this. */
   readonly displayName: string;
 }
-
-/** Request to change the session owner's password. */
-export interface ChangePasswordInput {
-  /** The current password; verified by the server. Never written to logs, state, errors or the journal. */
-  readonly currentPassword: string;
-  /** The new password; the policy (8..128 characters) is enforced by the server. Never written to logs, state, errors or the journal. */
-  readonly newPassword: string;
-}
-
-/** The confirmation value for account deletion, as it appears on the wire. */
-export type AccountDeleteConfirmation = "delete_my_account";
 
 /** Request to delete the session owner's own account (`deleteAccount`). */
 export interface DeleteAccountInput {
@@ -404,8 +423,6 @@ export interface PlayerSession {
    * rejections (400/409/422/429) do not end the session.
    */
   upgradeGuest(input: UpgradeGuestInput, options?: SessionOperationOptions): Promise<AuthenticatedSession>;
-  /** Changes the session owner's display name; the server's name is written to the state's `displayName`, scope and generation do not change. */
-  rename(input: RenameInput, options?: SessionOperationOptions): Promise<RenameResult>;
   /** Changes the password (`POST /v1/auth/change-password`); the server ends all sessions and the state becomes `signedOut`. */
   changePassword(input: ChangePasswordInput, options?: SessionOperationOptions): Promise<SessionState>;
   /**
@@ -416,6 +433,13 @@ export interface PlayerSession {
    * again and repeat the call. A guest account is deleted directly.
    */
   deleteAccount(input: DeleteAccountInput, options?: SessionOperationOptions): Promise<SessionState>;
+  /**
+   * Changes the player's own display name; the result and `state.displayName` carry the name as the server stored it (`POST /v1/auth/session/display-name`).
+   * Guests can change theirs too. The server trims the name and makes every run of spaces one space; 2 to 24 characters
+   * without control or invisible ones are allowed, and 10 changes an hour. A name that was refused changes nothing, and
+   * repeating the call after a lost answer is safe. Names are not unique: tell players apart by their player id.
+   */
+  rename(input: RenameInput, options?: SessionOperationOptions): Promise<RenameResult>;
   /**
    * Requests a password reset link (`POST /v1/auth/forgot-password`). The server does not reveal whether the
    * account exists and always answers 200. No session is needed and the session state does not change.
@@ -564,6 +588,17 @@ export interface PlayerClient {
    */
   readonly data: PlayerData;
   /**
+   * Own inventory: `move`, `stack`, `equip` and `unequip` act only on the signed-in player's own items. The owner comes from the session; an item that is not
+   * yours answers `404` and nothing changes. Calls carry an `Idempotency-Key` (generated when omitted) and, on a cookie session, the CSRF lane.
+   */
+  readonly inventory: PlayerInventoryActions;
+  /** Own items: `consume` uses up quantity from one of the signed-in player's items. */
+  readonly items: PlayerItemActions;
+  /** Merchant trading with the player's own wallet and inventory: `buy` and `sell`. Player-to-player trades stay on the game server. */
+  readonly merchants: PlayerMerchantActions;
+  /** Character creation for the signed-in player: `create` (at most five active characters per player). */
+  readonly characters: PlayerCharacterActions;
+  /**
    * The server clock: monotonic server time aligned from `GET /v1/time` samples (round-trip corrected, slewed, never going backwards).
    * Created on first access (nothing is requested until `start()`), anonymous (`credentials: "omit"`, no session needed), and stopped by `dispose()`.
    * `await clock.start()` waits for the first sample attempt; `clock.now()` is `null` until a sample is accepted, then the server's epoch milliseconds.
@@ -594,10 +629,6 @@ const LOOKUP_ACCEPTED_STATUSES = [202, 404, 409, 410, 422] as const;
 /** E-postayla gelen tek kullanımlık token'ın (gerçek biçim 64 küçük hex) yerelde kabul edilen kümesi; URL-güvenli. */
 const EMAIL_LINK_TOKEN = /^[A-Za-z0-9_-]{1,512}$/;
 
-/** Oturum sahibinin görünen adını değiştiren Open Play ucu (SPEC-0130 B). */
-const RENAME_PATH = "/v1/auth/session/display-name";
-/** `rename` hatalarının güvenli operasyon etiketi. */
-const RENAME_OPERATION = "rename";
 /** Oturum sahibinin parolasını değiştiren ve tüm oturumları düşüren Open Play ucu. */
 const CHANGE_PASSWORD_PATH = "/v1/auth/change-password";
 /** Oturum sahibinin kendi hesabını silen Open Play ucu. */
@@ -641,6 +672,10 @@ const NO_REFRESH_RETRY_PREFIXES = [
 const SIGN_UP_EMAIL_OPERATION = "sign_up_email";
 const SIGN_IN_EMAIL_OPERATION = "sign_in_email";
 const UPGRADE_GUEST_OPERATION = "upgrade_guest";
+const RENAME_OPERATION = "rename";
+const RENAME_PATH = "/v1/auth/session/display-name";
+/** The shortest display name the server takes; it checks the longest one itself. */
+const PROFILE = /^[a-z0-9_-]{1,32}$/;
 const CHANGE_PASSWORD_OPERATION = "change_password";
 const DELETE_ACCOUNT_OPERATION = "delete_account";
 const FORGOT_PASSWORD_OPERATION = "forgot_password";
@@ -899,9 +934,9 @@ interface SessionControllerPort {
   signUpEmail(input: SignUpEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
   signInEmail(input: SignInEmailInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
   upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions): Promise<AuthenticatedSession>;
-  rename(input: RenameInput, options: SessionOperationOptions): Promise<RenameResult>;
   changePassword(input: ChangePasswordInput, options: SessionOperationOptions): Promise<SessionState>;
   deleteAccount(input: DeleteAccountInput, options: SessionOperationOptions): Promise<SessionState>;
+  rename(input: RenameInput, options: SessionOperationOptions): Promise<RenameResult>;
   requestPasswordReset(input: PasswordResetRequestInput, options: SessionOperationOptions): Promise<void>;
   resetPassword(input: ResetPasswordInput, options: SessionOperationOptions): Promise<void>;
   startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions): Promise<OAuthStartResult>;
@@ -928,9 +963,9 @@ class SessionFacade implements PlayerSession {
   signUpEmail(input: SignUpEmailInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.signUpEmail(input, options); }
   signInEmail(input: SignInEmailInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.signInEmail(input, options); }
   upgradeGuest(input: UpgradeGuestInput, options: SessionOperationOptions = {}): Promise<AuthenticatedSession> { return this.#port.upgradeGuest(input, options); }
-  rename(input: RenameInput, options: SessionOperationOptions = {}): Promise<RenameResult> { return this.#port.rename(input, options); }
   changePassword(input: ChangePasswordInput, options: SessionOperationOptions = {}): Promise<SessionState> { return this.#port.changePassword(input, options); }
   deleteAccount(input: DeleteAccountInput, options: SessionOperationOptions = {}): Promise<SessionState> { return this.#port.deleteAccount(input, options); }
+  rename(input: RenameInput, options: SessionOperationOptions = {}): Promise<RenameResult> { return this.#port.rename(input, options); }
   requestPasswordReset(input: PasswordResetRequestInput, options: SessionOperationOptions = {}): Promise<void> { return this.#port.requestPasswordReset(input, options); }
   resetPassword(input: ResetPasswordInput, options: SessionOperationOptions = {}): Promise<void> { return this.#port.resetPassword(input, options); }
   startOAuth(provider: string, callbackUrl: string, options: SessionOperationOptions = {}): Promise<OAuthStartResult> { return this.#port.startOAuth(provider, callbackUrl, options); }
@@ -965,6 +1000,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   readonly #publicPlugins = new Set<{ dispose(): void }>();
   readonly #realtimeClient: RealtimeClient;
   readonly #guestBootstrap: GuestBootstrapVault;
+  readonly #diagnostics: Diagnostics;
   #serverClock: ServerClock | undefined;
   /** Jeton kipinde oturum/yenileme jetonlarının sahibi; çerez kipinde `undefined`. */
   readonly #tokens: PlayerTokenVault | undefined;
@@ -986,13 +1022,18 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     this.#environmentId = asEnvironmentId(options.environmentId);
     const auth = options.auth;
     if (auth !== undefined && (auth === null || typeof auth !== "object" || (auth.mode !== "cookie" && auth.mode !== "token"))) throw configuration();
-    this.#tokens = auth?.mode === "token" ? new PlayerTokenVault(auth.storage, playerTokenStorageKey(this.#root, this.#environmentId as string)) : undefined;
+    const profile = options.profile;
+    if (profile !== undefined && (typeof profile !== "string" || !PROFILE.test(profile))) throw configuration();
+    this.#diagnostics = new Diagnostics(options.diagnostics);
+    this.#tokens = auth?.mode === "token" ? new PlayerTokenVault(auth.storage, playerTokenStorageKey(this.#root, this.#environmentId as string, profile)) : undefined;
     const fetcher = options.fetch ?? globalThis.fetch;
     if (typeof fetcher !== "function") throw configuration();
     this.#fetch = fetcher.bind(globalThis);
     this.#timeoutMs = bounded(options.timeoutMs, 15_000, 1, 120_000);
     this.#maxResponseBytes = bounded(options.maxResponseBytes, MAX_DEFAULT_RESPONSE, 1, 16_777_216);
-    this.#guestBootstrap = new GuestBootstrapVault(options.guestBootstrap, { origin: this.#origin, environmentId: this.#environmentId as string });
+    this.#guestBootstrap = new GuestBootstrapVault(options.guestBootstrap, {
+      origin: this.#origin, environmentId: this.#environmentId as string, ...(profile === undefined ? {} : { profile }),
+    });
     if (options.browser) {
       this.#browser = options.browser;
       this.#ownsBrowser = false;
@@ -1019,6 +1060,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
         context: RealtimeCsrfExchangeContext,
       ): Promise<R> => this.#csrfExchange(send, context),
       onAuthFailure: (): void => { if (!this.#disposed) this.#setState({ status: "reauthRequired" }); },
+      ...(options.diagnostics === undefined ? {} : { diagnostics: options.diagnostics }),
     };
     this.#realtimeClient = new RealtimeClient(realtimeOptions);
     this.session = new SessionFacade(this);
@@ -1103,6 +1145,21 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       }
     },
   });
+
+  /** Oyuncunun kendi eşya/ticaret/karakter işlemleri; hepsi CSRF şeridi (`#mutation`) üzerinden gider ve `Idempotency-Key` taşır. */
+  readonly #actions = createPlayerActions({
+    post: async (path, body, headers, options) => {
+      try {
+        return (await this.#mutation(path, body, options, headers)).body;
+      } catch (error: unknown) {
+        throw normalizePlayerError(error);
+      }
+    },
+  });
+  readonly inventory: PlayerInventoryActions = this.#actions.inventory;
+  readonly items: PlayerItemActions = this.#actions.items;
+  readonly merchants: PlayerMerchantActions = this.#actions.merchants;
+  readonly characters: PlayerCharacterActions = this.#actions.characters;
 
   /** Günlük giriş ödülü yüzeyi; okuma çerez oturumuyla `#request`, talep CSRF şeridi (`#mutation`) üzerinden gider. */
   readonly loginReward: PlayerLoginReward = createPlayerLoginReward({
@@ -1449,50 +1506,6 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
   }
 
   /**
-   * Oturum sahibinin görünen adını Open Play'de değiştirir ve sunucunun kaydettiği adı döndürür.
-   *
-   * **Neden yazıldı:** Consumer'lar `POST /v1/auth/session/display-name` ucunu SDK'nın origin
-   * lock'u, CSRF token'ı ve tek retry politikası dışında ham `fetch` ile çağırıyordu; bu, SDK'nın
-   * elindeki strict CSRF token'ını habersizce eskitiyordu (SPEC-0367).
-   * **Kullanım:** Yalnız `authenticated` state'te çağrılır. Başarıda sunucunun döndürdüğü ad, aynı
-   * oyuncunun güncel `AuthenticatedSession`'ına `displayName` olarak yazılır ve dinleyiciler bir kez
-   * bildirilir (ad değişmediyse yeni state yayınlanmaz; SPEC-0370). Scope (oyuncu, session),
-   * generation, plugin binding'leri ve realtime bağlantısı değişmez; SDK adı normalize etmez — arayüz
-   * dönen veya state'teki `displayName`'i göstermelidir. Aynı ad sunucuda no-op'tur, aynı çağrı güvenle tekrarlanır.
-   * Rotated CSRF token'ı taşıyan 403 (CSRF katmanı isteği kabul etmiş, ret handler'dan) yeniden
-   * denenmez; yalnız token'sız 403 tek bir taze grant ile bir kez yeniden denenir.
-   *
-   * # Parametreler
-   * - `input: RenameInput` — ham görünen ad (1..256 UTF-16 birimi, C0/DEL yok); asıl kural sunucudadır.
-   * - `options: SessionOperationOptions` — her HTTP isteği için ayrı deadline (`timeoutMs`) ve caller
-   *   iptali; lock bekleyişi ve CSRF grant isteği caller sinyaliyle kesilmez (bekleyişte gelen iptal,
-   *   lock alınınca istek gönderilmeden `Cancelled` olur).
-   *
-   * # Dönüş
-   * - `RenameResult` — sunucunun döndürdüğü normalize görünen ad.
-   *
-   * # Hatalar
-   * Her hata `operation: "rename"` taşır; ham sunucu metni ve girdi taşınmaz.
-   * - `CrxError(Contract)` — girdi taşıma sınırı dışındaysa (istek yok), 200 gövdesi bozuksa veya
-   *   yanıt 200 dışında bir 2xx ise (`status` ile).
-   * - `CrxError(Cancelled)` — sinyal çağrıdan önce ya da origin lock beklenirken iptal edilmişse (istek yok).
-   * - `CrxError(Auth)` — state `authenticated` değilse (`status: null`), 401 (isteği gönderen session hâlâ
-   *   güncelse state `reauthRequired`) veya 403.
-   * - `CrxError(ScopeChanged)` — istek öncesinde oturum başka oyuncuya geçmişse (istek yok) ya da yanıt
-   *   geldiğinde state artık aynı oyuncu için `authenticated` değilse (başka oyuncu ya da aynı oyuncunun
-   *   uçuştaki `refresh`/`restore`'u); ikinci durumda ad sunucuda kaydedilmiş olabilir, aynı adla tekrar no-op'tur.
-   * - `CrxError(Http)` — 400 (ad kuralı), 422, 429 (saatlik sınır), 5xx ve diğer HTTP retleri.
-   * - `CrxError(UnknownOutcome)` — POST gönderildikten sonra yanıt kaybı/timeout/iptal;
-   *   `deliveryState: "uncertain"`.
-   * - POST gönderilmeden CSRF grant isteği başarısız olursa o isteğin hatası (`Network`/`Timeout`/`Http`)
-   *   olduğu gibi döner; ad gönderilmemiştir, state değişmez.
-   * - `CrxError(Disposed)` — client kapalıysa veya uçuşta kapatıldıysa.
-   */
-  async rename(input: RenameInput, options: SessionOperationOptions = {}): Promise<RenameResult> {
-    return this.#labelled(RENAME_OPERATION, () => this.#rename(input, options));
-  }
-
-  /**
    * Parolayı değiştirir; başarıda sunucunun tüm oturumları düşürdüğünü yansıtıp `signedOut` döner.
    *
    * **Neden yazıldı:** `POST /v1/auth/change-password` başarısında Open Play çağıranınki dahil oyuncunun tüm session
@@ -1565,6 +1578,50 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
    */
   async deleteAccount(input: DeleteAccountInput, options: SessionOperationOptions = {}): Promise<SessionState> {
     return this.#labelled(DELETE_ACCOUNT_OPERATION, () => this.#deleteAccount(input, options));
+  }
+
+  /**
+   * Oturum sahibinin görünen adını Open Play'de değiştirir ve sunucunun kaydettiği adı döndürür.
+   *
+   * **Neden yazıldı:** Consumer'lar `POST /v1/auth/session/display-name` ucunu SDK'nın origin
+   * lock'u, CSRF token'ı ve tek retry politikası dışında ham `fetch` ile çağırıyordu; bu, SDK'nın
+   * elindeki strict CSRF token'ını habersizce eskitiyordu (SPEC-0367).
+   * **Kullanım:** Yalnız `authenticated` state'te çağrılır. Başarıda sunucunun döndürdüğü ad, aynı
+   * oyuncunun güncel `AuthenticatedSession`'ına `displayName` olarak yazılır ve dinleyiciler bir kez
+   * bildirilir (ad değişmediyse yeni state yayınlanmaz; SPEC-0370). Scope (oyuncu, session),
+   * generation, plugin binding'leri ve realtime bağlantısı değişmez; SDK adı normalize etmez — arayüz
+   * dönen veya state'teki `displayName`'i göstermelidir. Aynı ad sunucuda no-op'tur, aynı çağrı güvenle tekrarlanır.
+   * Rotated CSRF token'ı taşıyan 403 (CSRF katmanı isteği kabul etmiş, ret handler'dan) yeniden
+   * denenmez; yalnız token'sız 403 tek bir taze grant ile bir kez yeniden denenir.
+   *
+   * # Parametreler
+   * - `input: RenameInput` — ham görünen ad (1..256 UTF-16 birimi, C0/DEL yok); asıl kural sunucudadır.
+   * - `options: SessionOperationOptions` — her HTTP isteği için ayrı deadline (`timeoutMs`) ve caller
+   *   iptali; lock bekleyişi ve CSRF grant isteği caller sinyaliyle kesilmez (bekleyişte gelen iptal,
+   *   lock alınınca istek gönderilmeden `Cancelled` olur).
+   *
+   * # Dönüş
+   * - `RenameResult` — sunucunun döndürdüğü normalize görünen ad.
+   *
+   * # Hatalar
+   * Her hata `operation: "rename"` taşır; ham sunucu metni ve girdi taşınmaz.
+   * - `CrxError(Contract)` — girdi taşıma sınırı dışındaysa (istek yok), 200 gövdesi bozuksa veya
+   *   yanıt 200 dışında bir 2xx ise (`status` ile).
+   * - `CrxError(Cancelled)` — sinyal çağrıdan önce ya da origin lock beklenirken iptal edilmişse (istek yok).
+   * - `CrxError(Auth)` — state `authenticated` değilse (`status: null`), 401 (isteği gönderen session hâlâ
+   *   güncelse state `reauthRequired`) veya 403.
+   * - `CrxError(ScopeChanged)` — istek öncesinde oturum başka oyuncuya geçmişse (istek yok) ya da yanıt
+   *   geldiğinde state artık aynı oyuncu için `authenticated` değilse (başka oyuncu ya da aynı oyuncunun
+   *   uçuştaki `refresh`/`restore`'u); ikinci durumda ad sunucuda kaydedilmiş olabilir, aynı adla tekrar no-op'tur.
+   * - `CrxError(Http)` — 400 (ad kuralı), 422, 429 (saatlik sınır), 5xx ve diğer HTTP retleri.
+   * - `CrxError(UnknownOutcome)` — POST gönderildikten sonra yanıt kaybı/timeout/iptal;
+   *   `deliveryState: "uncertain"`.
+   * - POST gönderilmeden CSRF grant isteği başarısız olursa o isteğin hatası (`Network`/`Timeout`/`Http`)
+   *   olduğu gibi döner; ad gönderilmemiştir, state değişmez.
+   * - `CrxError(Disposed)` — client kapalıysa veya uçuşta kapatıldıysa.
+   */
+  async rename(input: RenameInput, options: SessionOperationOptions = {}): Promise<RenameResult> {
+    return this.#labelled(RENAME_OPERATION, () => this.#rename(input, options));
   }
 
   /**
@@ -2715,6 +2772,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     method = "POST",
     policy: MutationPolicy = {},
   ): Promise<HttpResult> {
+    const sent = (options as AttemptOptions).attempt ?? 1;
     const attempt = (freshGrant: boolean): Promise<HttpResult> => this.#locks.runExclusive(originLockName(this.#origin), async () => {
       policy.beforeAttempt?.();
       // Token mode sends no cookie, so the server asks for no CSRF double-submit and `/v1/auth/csrf` is never called.
@@ -2729,7 +2787,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
         }
       }
       policy.beforeSend?.();
-      const result = await this.#request(path, method, body, options, token, extraHeaders, "include", [], policy.acceptEmptyOk === true);
+      const tuned: RequestOptions & AttemptOptions = freshGrant ? { ...options, attempt: sent + 1 } : options;
+      const result = await this.#request(path, method, body, tuned, token, extraHeaders, "include", [], policy.acceptEmptyOk === true);
       policy.afterResponse?.(result);
       return result;
     });
@@ -2966,7 +3025,8 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     } catch (error: unknown) {
       if (held === undefined || !(error instanceof CrxError) || error.status !== 401 || !refreshRetryable(path)) throw error;
       if (!(await this.#tryRotateTokens(options, held.sessionToken))) throw error;
-      return this.#requestOnce(path, method, body, options, csrfToken, extraHeaders, credentials, acceptedStatuses, acceptEmptyOk, legacy);
+      const again: RequestOptions & AttemptOptions = { ...options, attempt: ((options as AttemptOptions).attempt ?? 1) + 1 };
+      return this.#requestOnce(path, method, body, again, csrfToken, extraHeaders, credentials, acceptedStatuses, acceptEmptyOk, legacy);
     }
   }
 
@@ -3093,9 +3153,11 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
     external?.addEventListener("abort", abort, { once: true });
     timer = setTimeout(() => { timedOut = true; abort(); }, timeout);
     this.#controllers.add(controller);
+    const trace = this.#diagnostics.request(method, path, (options as AttemptOptions).attempt);
+    let failure: unknown = null;
     try {
       if (controller.signal.aborted) throw new CrxError(timedOut ? ErrorKind.Timeout : ErrorKind.Cancelled);
-      const headers = new Headers({ Accept: "application/json", "x-crx-env": this.#environmentId as string });
+      const headers = identify(new Headers({ Accept: "application/json", "x-crx-env": this.#environmentId as string }));
       // Token mode: an ambient request (`credentials: "include"`) carries the session as a bearer token; an anonymous one
       // (`"omit"`, public plugin reads and the refresh call itself) carries nothing.
       const tokenMode = this.#tokens !== undefined && legacy === undefined;
@@ -3126,6 +3188,7 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       } catch {
         throw abortError(requestSignal, timedOut);
       }
+      trace.answered(response);
       const rotated = validateHeaderToken(response.headers.get("x-csrf-token"));
       if (rotated !== undefined && legacy === undefined) this.#setCsrfToken(rotated);
       if (response.redirected || response.status === 0) {
@@ -3167,12 +3230,13 @@ export class PlayerClientImpl implements PlayerClient, SessionControllerPort {
       }
       return { status: response.status, headers: response.headers, body: parsed };
     } catch (error: unknown) {
-      if (error instanceof CrxError) throw error;
-      throw new CrxError(ErrorKind.Contract);
+      failure = error instanceof CrxError ? error : new CrxError(ErrorKind.Contract);
+      throw failure;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       external?.removeEventListener("abort", abort);
       this.#controllers.delete(controller);
+      trace.end(failure);
     }
   }
 

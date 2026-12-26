@@ -90,6 +90,23 @@ export type {
   PlayerDataWritten,
 } from "./player-data.js";
 export type {
+  CreateCharacterInput,
+  InventoryChange,
+  InventorySlot,
+  ItemConsumed,
+  MerchantBuyInput,
+  MerchantSellInput,
+  MerchantTrade,
+  PlayerActionOptions,
+  PlayerCharacter,
+  PlayerCharacterActions,
+  PlayerInventoryActions,
+  PlayerItemActions,
+  PlayerItemInstance,
+  PlayerMerchantActions,
+  PlayerVersionedActionOptions,
+} from "./player-actions.js";
+export type {
   LoginRewardAmount,
   LoginRewardClaim,
   LoginRewardRequestOptions,

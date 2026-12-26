@@ -20,7 +20,7 @@ export enum ErrorKind {
 }
 
 /**
- * Sunucunun banlı hesap için JSON hata zarfında döndürdüğü makine kodu (SPEC-0372, Open Play SPEC-0159 K9b).
+ * Sunucunun banlı hesap için JSON hata zarfında döndürdüğü makine kodu.
  *
  * **Neden yazıldı:** Banlı oyuncunun girişi HTTP 403 + `{ "code": "account_banned" }` ile reddedilir;
  * SDK bunu genel `Auth` reddinden ayırıp `banned` oturum durumuna eşler ve yeni misafir açmaz.

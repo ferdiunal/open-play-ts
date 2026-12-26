@@ -13,6 +13,12 @@
       "@ferdiunal/open-play-ts/realtime": [
         "./src/realtime.ts"
       ],
+      "@ferdiunal/open-play-ts/multiplayer": [
+        "./src/multiplayer.ts"
+      ],
+      "@ferdiunal/open-play-ts/server": [
+        "./src/server.ts"
+      ],
       "@ferdiunal/open-play-ts/game": [
         "./src/game.ts"
       ],

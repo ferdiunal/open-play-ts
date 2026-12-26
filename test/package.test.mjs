@@ -33,11 +33,12 @@ test('packed SDK installs offline, resolves every export and stays SSR-safe', as
     const packageRoot = join(installDir, 'node_modules', '@ferdiunal', 'open-play-ts');
     const manifest = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'));
     assert.equal(manifest.sideEffects, false);
-    assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './browser', './codegen', './game', './player', './realtime']);
+    assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './browser', './codegen', './game', './multiplayer', './player', './realtime', './server']);
     await assert.rejects(access(join(packageRoot, 'test')));
+    assert.match(await readFile(join(packageRoot, 'THIRD-PARTY-NOTICES.md'), 'utf8'), /MIT License/);
 
     const probe = [
-      "const names=['@ferdiunal/open-play-ts','@ferdiunal/open-play-ts/player','@ferdiunal/open-play-ts/realtime','@ferdiunal/open-play-ts/game','@ferdiunal/open-play-ts/browser','@ferdiunal/open-play-ts/codegen'];",
+      "const names=['@ferdiunal/open-play-ts','@ferdiunal/open-play-ts/player','@ferdiunal/open-play-ts/realtime','@ferdiunal/open-play-ts/game','@ferdiunal/open-play-ts/browser','@ferdiunal/open-play-ts/codegen','@ferdiunal/open-play-ts/multiplayer','@ferdiunal/open-play-ts/server'];",
       'for (const name of names) { const module = await import(name); if (!module) throw new Error(name); }',
       "const root = await import('@ferdiunal/open-play-ts');",
       "for (const name of ['RealtimeClient','RealtimeAckStatus','RealtimeErrorCode','RealtimeClientErrorCode','REALTIME_PROTOCOL_VERSION','MAX_REALTIME_BUFFER_BYTES']) { if (!(name in root)) throw new Error(`missing root realtime export: ${name}`); }",
@@ -55,7 +56,7 @@ test('packed SDK installs offline, resolves every export and stays SSR-safe', as
 test('SDK browser entry graph excludes Node-only CLI/codegen modules and builtins', async () => {
   const packageRoot = resolve(root, 'dist');
   const seen = new Set();
-  const pending = ['index.js', 'player.js', 'realtime.js', 'browser.js'];
+  const pending = ['index.js', 'player.js', 'realtime.js', 'browser.js', 'game.js', 'multiplayer.js'];
   const importPattern = /(?:from\s*|import\s*\()(['"])([^'"]+)\1/g;
   while (pending.length > 0) {
     const relative = pending.pop();
@@ -71,7 +72,7 @@ test('SDK browser entry graph excludes Node-only CLI/codegen modules and builtin
       const childRelative = child.slice(packageRoot.length + 1).endsWith('.js')
         ? child.slice(packageRoot.length + 1)
         : `${child.slice(packageRoot.length + 1)}.js`;
-      assert.doesNotMatch(childRelative, /(?:^|\/)(?:cli|codegen)\.js$/);
+      assert.doesNotMatch(childRelative, /(?:^|\/)(?:cli|codegen|server)\.js$/);
       pending.push(childRelative);
     }
   }
