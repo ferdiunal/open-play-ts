@@ -4,7 +4,7 @@
 
 **Change ID:** CHG-0383 (Open Play SPEC-0262 / CHG-1262: maçlar, odalar, maç sunucusu ve ağ araçları)
 **Spec:** `docs/specs/SPEC-0383-sdk-0.2.0-matches-server.md`
-**Commit:** `pending`
+**Commit:** `459c5ce`
 
 - **`@ferdiunal/open-play-ts/multiplayer`.** `createMatchClient` (parti, kuyruk, maç kabulü, bilet, geçmiş, puan, rapor), `createRoomClient` (süzülebilen liste, `create`/`join`/`quickJoin`/`quickJoinOrCreate`, nabız ve koltuk takibi), `createRelayRoom` (sunucusuz odanın iki kanalı), `createNetClock` ve `createSmoothing` (düzensiz gelen durumları düzgün çizmek için), `createSimulatedLink` (testte kötü hat).
 - **`@ferdiunal/open-play-ts/server`.** Node üzerinde maç sunucusu: `createMatchServer` kayıt, nabız, atama ve biletin önce yerelde sonra sunucuda doğrulanması. Sunucu anahtarı taşır; tarayıcı paketine girmesini `check:bundle` engeller.
