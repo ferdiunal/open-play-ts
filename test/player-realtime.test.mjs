@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPlayerClient } from '../dist/player.js';
 import { createPluginBinding } from '../dist/plugin.js';
-import { MAX_REALTIME_BUFFER_BYTES, RealtimeClient, RealtimeAckStatus, RealtimeClientErrorCode } from '../dist/realtime.js';
+import { MAX_REALTIME_BUFFER_BYTES, MAX_REALTIME_PENDING_INPUTS, RealtimeClient, RealtimeAckStatus, RealtimeClientErrorCode } from '../dist/realtime.js';
 import { CrxError, ErrorKind } from '../dist/error.js';
 import { createBrowserAdapter } from '../dist/browser.js';
 import { fakeSessionStorage, withSessionStorage } from './fake-session-storage.mjs';
@@ -2040,14 +2040,15 @@ test('a descriptor without rate metadata has no client bucket and only the pipel
   await realtime.close();
 });
 
-test('maxPendingInputs accepts integers 1..8, rejects other values, and 1 restores one unresolved input', async () => {
+test('maxPendingInputs accepts integers 1..32, rejects other values, and 1 restores one unresolved input', async () => {
   const current = { value: { environmentId: env, playerId: player, generation: 1n } };
   const fetch = async () => jsonResponse({ ticket: 'one-use-ticket' });
-  for (const maxPendingInputs of [0, 9, 1.5, -1, Number.NaN, '4']) {
+  for (const maxPendingInputs of [0, MAX_REALTIME_PENDING_INPUTS + 1, 1.5, -1, Number.NaN, '4']) {
     assert.throws(() => new RealtimeClient({ ...realtimeOptions(current, fetch), maxPendingInputs }),
       (error) => error instanceof CrxError && error.kind === ErrorKind.Configuration);
   }
-  for (const maxPendingInputs of [1, 8]) new RealtimeClient({ ...realtimeOptions(current, fetch), maxPendingInputs }).dispose();
+  assert.equal(MAX_REALTIME_PENDING_INPUTS, 32);
+  for (const maxPendingInputs of [1, MAX_REALTIME_PENDING_INPUTS]) new RealtimeClient({ ...realtimeOptions(current, fetch), maxPendingInputs }).dispose();
 
   const { realtime, socket, joined } = await liveDrive({ maxPendingInputs: 1 });
   const first = joined.input.send({ x: 1 });

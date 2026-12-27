@@ -163,7 +163,7 @@ test('an input that finds no room says so at once and uses up no number', async 
     answer();
     assert.equal(joined.input.trySend({ body: 5 }).kind, ErrorKind.Contract, 'the payload is checked');
     assert.equal(joined.input.trySend({ body: '"'.repeat(3_000) }).reason, 'input_too_large');
-    for (const maxPendingInputs of [0, 9, 1.5]) assert.equal((await rejection(realtime.join(channel, scene(hostScene), { maxPendingInputs }))).kind, ErrorKind.Configuration);
+    for (const maxPendingInputs of [0, 33, 1.5]) assert.equal((await rejection(realtime.join(channel, scene(hostScene), { maxPendingInputs }))).kind, ErrorKind.Configuration);
   } finally { await realtime.close(); }
 });
 
