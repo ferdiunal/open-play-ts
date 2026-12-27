@@ -2,7 +2,7 @@
 
 ## Durum
 
-kod hazır — 2026-12-26 (`CHG-0384`); `main`'e alma ve yayım kullanıcının sözüyle. Kaynak: Open Play SPEC-0265 (CHG-1267; `sdks/typescript` kopyasından port).
+`main`'de — 2026-12-27 (`CHG-0384`); kullanıcı (2026-12-27, aynen): "ts'i main'e al". Yayım 0.2.0 ile birlikte, kullanıcının bilgisayarından. Kaynak: Open Play SPEC-0265 (CHG-1267; `sdks/typescript` kopyasından port).
 
 ## Amaç
 
@@ -19,7 +19,8 @@ kod hazır — 2026-12-26 (`CHG-0384`); `main`'e alma ve yayım kullanıcının 
 
 - [x] `src/realtime.ts`, `src/player.ts`, README; 32 kabul, 33 ret testleri.
 - [x] Kapılar: typecheck, build, `npm test`, `check:bundle`, `npm pack --dry-run`.
-- [ ] `main`'e alma; yayım 0.2.0 ile birlikte (SPEC-0383).
+- [x] `main`'e alma.
+- [ ] Yayım, 0.2.0 ile birlikte (SPEC-0383).
 
 ## Definition of Done
 

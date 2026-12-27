@@ -1,7 +1,7 @@
 # Open Play TypeScript SDK memory
 
 - **CHG-0384 / SPEC-0384 (2026-12-26):** 0.2.0 (unpublished) also carries Open Play SPEC-0265: `maxPendingInputs` up to 32, exported as
-  `MAX_REALTIME_PENDING_INPUTS`; default 4 unchanged. On `feat/spec0384-input-window-32`; must reach `main` before 0.2.0 is published. → CHG-0384
+  `MAX_REALTIME_PENDING_INPUTS`; default 4 unchanged. On `main` since 2026-12-27; ships with 0.2.0. → CHG-0384
 
 - **CHG-0383 / SPEC-0383 (2026-12-26):** 0.2.0 = Open Play SPEC-0262 (`main` after PR 247 + CHG-1262): `/multiplayer`, `/server`, `player.inventory|items|
   merchants|characters`, `profile`, `diagnostics`, `RealtimeClient.link`; source files are now byte-equal to Open Play except the package name, generated headers and
